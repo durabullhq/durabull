@@ -5,6 +5,7 @@ import { useAppTopBar } from '@/components/app-top-bar'
 import { PlanStatusBanner } from '@/components/billing/plan-status-banner'
 import { SeatPaused } from '@/components/billing/seat-paused'
 import { UpgradePromptHost } from '@/components/billing/upgrade-prompt-host'
+import { GitHubStarPrompt } from '@/components/github-star-prompt'
 import { PageTitle } from '@/components/page-title'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -143,6 +144,7 @@ function OrgSlugLayout() {
       <Outlet />
       <UpgradePromptHost orgSlug={orgSlug} />
       <PlanStatusBanner orgSlug={orgSlug} />
+      <GitHubStarPrompt />
     </>
   )
 }

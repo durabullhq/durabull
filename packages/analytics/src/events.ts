@@ -114,6 +114,11 @@ export const AnalyticsEvents = {
 
   // App Lifecycle Events
   APP_UPDATE_CLICKED: 'app_update_clicked',
+
+  // GitHub star prompt (open-source growth)
+  GITHUB_STAR_PROMPT_SHOWN: 'github_star_prompt_shown',
+  GITHUB_STAR_PROMPT_DISMISSED: 'github_star_prompt_dismissed',
+  GITHUB_STAR_CLICKED: 'github_star_clicked',
   /** Server heartbeat, once per UTC day per running process (restarts may repeat it). Counts active installs. */
   INSTANCE_ACTIVE: 'instance_active',
 
