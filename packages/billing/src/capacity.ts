@@ -26,8 +26,8 @@ export interface CapacityTransitionInput {
   /** When the previous adjustment window ended, if any. */
   lastWindowEndedAt: Date | null
   /**
-   * Grace already gave the customer time (failed renewal) or the change is an
-   * explicit end of a temporary grant: suspend immediately without a window.
+   * Payment grace already gave the customer time (failed renewal): suspend
+   * immediately without a window.
    */
   skipWindow: boolean
 }
