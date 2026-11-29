@@ -68,8 +68,10 @@ sandbox.
 ## Rollback
 
 Set `DURABULL_BILLING_PURCHASES_ENABLED=false` to stop new purchases while keeping known paid access
-and webhook ingestion. To unblock a wrongly restricted customer, use a time-boxed override (see
-**Wrongly locked customer**).
+and webhook ingestion. It only refuses new Checkout sessions: one opened before the switch can still
+be completed until it expires (at most 30 minutes), and that purchase is reconciled as usual. To
+stop those sooner, expire the open sessions in Stripe. To unblock a wrongly restricted customer,
+use a time-boxed override (see **Wrongly locked customer**).
 
 Turning `DURABULL_BILLING_ENABLED` off is a decommission, not a rollback: besides lifting every
 limit (at startup the API marks stored entitlements unenforced and lifts their suspensions, and
