@@ -2,7 +2,7 @@ import { AnalyticsEvents } from '@durabull/analytics/events'
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STAR_PROMPT_STORAGE_KEY, type StarPromptState } from '@/lib/github-star'
-import { GitHubStarPrompt } from './github-star-prompt'
+import { GitHubStarLink, GitHubStarPrompt } from './github-star-prompt'
 
 const mocks = vi.hoisted(() => ({
   trackEvent: vi.fn(),
@@ -123,5 +123,63 @@ describe('GitHubStarPrompt', () => {
     mocks.planStatus = { id: 'payment-grace' }
     renderPrompt()
     expect(prompt()).not.toBeInTheDocument()
+  })
+
+  it('closes and stops asking when the sidebar link is used', () => {
+    seed()
+    render(
+      <>
+        <GitHubStarLink />
+        <GitHubStarPrompt delayMs={10} />
+      </>
+    )
+    act(() => vi.advanceTimersByTime(20))
+    expect(prompt()).toBeInTheDocument()
+
+    const sidebarLink = screen
+      .getAllByRole('link', { name: /star on github/i })
+      .find((link) => !prompt()?.contains(link))
+    act(() => sidebarLink?.click())
+
+    expect(stored().done).toBe('starred')
+    expect(prompt()).not.toBeInTheDocument()
+    expect(mocks.trackEvent).toHaveBeenCalledWith(AnalyticsEvents.GITHUB_STAR_CLICKED, {
+      source: 'sidebar',
+    })
+  })
+
+  it('closes when another tab stars', () => {
+    seed()
+    renderPrompt()
+    expect(prompt()).toBeInTheDocument()
+
+    act(() => {
+      seed({ done: 'starred' })
+      window.dispatchEvent(new StorageEvent('storage', { key: STAR_PROMPT_STORAGE_KEY }))
+    })
+    expect(prompt()).not.toBeInTheDocument()
+  })
+
+  it('does not undo a star saved by another tab when dismissed', () => {
+    seed()
+    renderPrompt()
+    const dismiss = screen.getByRole('button', { name: /maybe later/i })
+    // Another tab stars without this tab hearing about it yet.
+    seed({ done: 'starred' })
+    act(() => dismiss.click())
+    expect(stored().done).toBe('starred')
+  })
+
+  it('counts a new day when a long-open tab returns to the foreground', () => {
+    vi.setSystemTime(new Date('2026-03-10T12:00:00Z'))
+    seed({ lastActiveDay: '2026-03-10', activeDays: 2 })
+    renderPrompt()
+    expect(prompt()).not.toBeInTheDocument()
+
+    vi.setSystemTime(new Date('2026-03-11T09:00:00Z'))
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    expect(stored().activeDays).toBe(3)
+    act(() => vi.advanceTimersByTime(20))
+    expect(prompt()).toBeInTheDocument()
   })
 })

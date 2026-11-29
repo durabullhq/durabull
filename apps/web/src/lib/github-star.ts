@@ -79,6 +79,8 @@ export function shouldShowStarPrompt(state: StarPromptState, now: number): boole
 }
 
 export function snoozeStarPrompt(state: StarPromptState, now: number): StarPromptState {
+  // Another tab may already have finished the prompt; never undo that.
+  if (state.done) return state
   const snoozes = state.snoozes + 1
   return {
     ...state,
@@ -105,10 +107,9 @@ function isStarPromptState(value: unknown): value is StarPromptState {
   )
 }
 
-export function readStarPromptState(): StarPromptState | null {
+function parseStarPromptState(raw: string | null): StarPromptState | null {
+  if (!raw) return null
   try {
-    const raw = window.localStorage.getItem(STAR_PROMPT_STORAGE_KEY)
-    if (!raw) return null
     const parsed: unknown = JSON.parse(raw)
     return isStarPromptState(parsed) ? parsed : null
   } catch {
@@ -116,10 +117,58 @@ export function readStarPromptState(): StarPromptState | null {
   }
 }
 
-export function writeStarPromptState(state: StarPromptState): void {
+/*
+ * The saved state is shared by every tab and by both the card and the sidebar
+ * link, so it lives in a tiny store over localStorage: changes always start
+ * from the latest saved state, and subscribers hear about writes from this
+ * tab (listeners) and from other tabs (the storage event).
+ */
+
+const listeners = new Set<() => void>()
+let snapshotRaw: string | null | undefined
+let snapshot: StarPromptState | null = null
+
+/** The saved state, as a stable object until the stored value changes. */
+export function getStarPromptSnapshot(): StarPromptState | null {
+  let raw: string | null = null
   try {
-    window.localStorage.setItem(STAR_PROMPT_STORAGE_KEY, JSON.stringify(state))
+    raw = window.localStorage.getItem(STAR_PROMPT_STORAGE_KEY)
+  } catch {
+    // Storage unavailable: the prompt never qualifies.
+  }
+  if (raw !== snapshotRaw) {
+    snapshotRaw = raw
+    snapshot = parseStarPromptState(raw)
+  }
+  return snapshot
+}
+
+export function subscribeStarPrompt(listener: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === STAR_PROMPT_STORAGE_KEY || event.key === null) listener()
+  }
+  listeners.add(listener)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    listeners.delete(listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+/** Applies `update` to the latest saved state (or a fresh one), saves it and notifies. */
+export function updateStarPromptState(
+  now: number,
+  update: (state: StarPromptState) => StarPromptState
+): StarPromptState {
+  const stored = getStarPromptSnapshot()
+  const current = stored ?? initialStarPromptState(now)
+  const next = update(current)
+  if (next === stored) return next
+  try {
+    window.localStorage.setItem(STAR_PROMPT_STORAGE_KEY, JSON.stringify(next))
   } catch {
     // The prompt is a convenience; without storage it simply never qualifies.
   }
+  for (const listener of listeners) listener()
+  return next
 }

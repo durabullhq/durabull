@@ -57,6 +57,11 @@ describe('github star prompt state', () => {
     expect(shouldShowStarPrompt(state, asked + 10 * STAR_PROMPT_SNOOZE_MS)).toBe(false)
   })
 
+  it('never undoes a finished prompt when snoozed', () => {
+    const starred = markStarred(engaged())
+    expect(snoozeStarPrompt(starred, START + 3 * DAY)).toBe(starred)
+  })
+
   it('never asks again once starred', () => {
     const state = markStarred(engaged())
     expect(shouldShowStarPrompt(state, START + 100 * DAY)).toBe(false)

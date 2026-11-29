@@ -1,7 +1,7 @@
 import { trackEvent } from '@durabull/analytics/browser'
 import { AnalyticsEvents } from '@durabull/analytics/events'
 import { Github, Star, X } from 'lucide-react'
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react'
 import { planStatus } from '@/components/billing/plan-status'
 import { Button } from '@/components/ui/button'
 import { useAppVersionCheck } from '@/hooks/use-app-version-check'
@@ -10,33 +10,41 @@ import { useGitHubStars } from '@/hooks/use-github-stars'
 import {
   formatStarCount,
   GITHUB_REPO_URL,
-  initialStarPromptState,
+  getStarPromptSnapshot,
   markStarred,
-  readStarPromptState,
   recordActiveDay,
   STAR_PROMPT_DELAY_MS,
-  type StarPromptState,
   shouldShowStarPrompt,
   snoozeStarPrompt,
-  writeStarPromptState,
+  subscribeStarPrompt,
+  updateStarPromptState,
 } from '@/lib/github-star'
 
-/** This visit's prompt state, with today counted as an active day. */
-function beginVisit() {
+/** Someone clicked through to the repository, from the card or the sidebar. */
+function recordStarClick(source: 'prompt' | 'sidebar') {
+  trackEvent(AnalyticsEvents.GITHUB_STAR_CLICKED, { source })
+  updateStarPromptState(Date.now(), markStarred)
+}
+
+/** "Maybe later" (or close): wait a while, or stop for good after the last snooze. */
+function snoozeFromPrompt() {
   const now = Date.now()
-  const stored = readStarPromptState()
-  const state = stored ? recordActiveDay(stored, now) : initialStarPromptState(now)
-  return { state, changed: state !== stored, eligible: shouldShowStarPrompt(state, now) }
+  const next = updateStarPromptState(now, (current) => snoozeStarPrompt(current, now))
+  trackEvent(AnalyticsEvents.GITHUB_STAR_PROMPT_DISMISSED, {
+    snoozes: next.snoozes,
+    final: next.done === 'declined',
+  })
 }
 
 /**
  * A once-in-a-while card asking engaged users to star the repository. It
- * records each day of use, waits until someone has returned on a few
- * different days, then appears partway into a session.
+ * counts each day of use (on load and whenever the tab returns to the
+ * foreground, since dashboards stay open for days), waits until someone has
+ * returned on a few different days, then appears partway into a session.
  */
 export function GitHubStarPrompt({ delayMs = STAR_PROMPT_DELAY_MS }: { delayMs?: number }) {
-  const [visit] = useState(beginVisit)
-  const [open, setOpen] = useState(false)
+  const saved = useSyncExternalStore(subscribeStarPrompt, getStarPromptSnapshot)
+  const [askedAt, setAskedAt] = useState<number | null>(null)
   const { updateRequired } = useAppVersionCheck()
   const { plan } = useEntitlement()
   const stars = formatStarCount(useGitHubStars())
@@ -45,41 +53,46 @@ export function GitHubStarPrompt({ delayMs = STAR_PROMPT_DELAY_MS }: { delayMs?:
   // corner, and nobody should be asked for a star during a billing problem.
   const blocked = updateRequired || (plan !== null && planStatus(plan) !== null)
 
-  // When the delay is up, ask only if nothing more important is showing;
-  // otherwise skip this session and try again on the next one.
+  // When the delay is up, ask only if the saved state (which another tab or
+  // the sidebar link may have changed) still allows it and nothing more
+  // important is showing; otherwise wait for a later check-in.
   const onDue = useEffectEvent(() => {
-    if (blocked) return
+    if (askedAt !== null) return
+    const now = Date.now()
+    const latest = getStarPromptSnapshot()
+    if (blocked || !latest || !shouldShowStarPrompt(latest, now)) return
     trackEvent(AnalyticsEvents.GITHUB_STAR_PROMPT_SHOWN)
-    setOpen(true)
+    setAskedAt(now)
   })
 
   useEffect(() => {
-    if (visit.changed) writeStarPromptState(visit.state)
-    if (!visit.eligible) return
-    const timer = window.setTimeout(onDue, delayMs)
-    return () => window.clearTimeout(timer)
-  }, [visit, delayMs])
+    let timer: number | undefined
+    const checkIn = () => {
+      const now = Date.now()
+      const state = updateStarPromptState(now, (current) => recordActiveDay(current, now))
+      if (timer !== undefined || !shouldShowStarPrompt(state, now)) return
+      timer = window.setTimeout(() => {
+        timer = undefined
+        onDue()
+      }, delayMs)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') checkIn()
+    }
 
-  if (!open || blocked) return null
+    checkIn()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.clearTimeout(timer)
+    }
+  }, [delayMs])
 
-  const finish = (next: StarPromptState) => {
-    writeStarPromptState(next)
-    setOpen(false)
-  }
-
-  const handleStar = () => {
-    trackEvent(AnalyticsEvents.GITHUB_STAR_CLICKED, { source: 'prompt' })
-    finish(markStarred(visit.state))
-  }
-
-  const handleLater = () => {
-    const next = snoozeStarPrompt(visit.state, Date.now())
-    trackEvent(AnalyticsEvents.GITHUB_STAR_PROMPT_DISMISSED, {
-      snoozes: next.snoozes,
-      final: next.done === 'declined',
-    })
-    finish(next)
-  }
+  // Starring or snoozing anywhere (this card, the sidebar, another tab) saves
+  // a state that no longer qualifies, which closes the card.
+  const visible =
+    askedAt !== null && !blocked && saved !== null && shouldShowStarPrompt(saved, askedAt)
+  if (!visible) return null
 
   return (
     <aside
@@ -105,7 +118,7 @@ export function GitHubStarPrompt({ delayMs = STAR_PROMPT_DELAY_MS }: { delayMs?:
         </div>
         <button
           type="button"
-          onClick={handleLater}
+          onClick={snoozeFromPrompt}
           aria-label="Close"
           className="-mt-1 -mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
@@ -113,11 +126,16 @@ export function GitHubStarPrompt({ delayMs = STAR_PROMPT_DELAY_MS }: { delayMs?:
         </button>
       </div>
       <div className="mt-4 flex items-center justify-end gap-2">
-        <Button size="sm" variant="ghost" onClick={handleLater}>
+        <Button size="sm" variant="ghost" onClick={snoozeFromPrompt}>
           Maybe later
         </Button>
         <Button size="sm" asChild>
-          <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer" onClick={handleStar}>
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => recordStarClick('prompt')}
+          >
             <Github className="h-3.5 w-3.5" aria-hidden="true" />
             Star on GitHub
             {stars ? (
@@ -145,7 +163,7 @@ export function GitHubStarLink() {
       href={GITHUB_REPO_URL}
       target="_blank"
       rel="noreferrer"
-      onClick={() => trackEvent(AnalyticsEvents.GITHUB_STAR_CLICKED, { source: 'sidebar' })}
+      onClick={() => recordStarClick('sidebar')}
       className="group flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       <Github
