@@ -390,7 +390,12 @@ function readFixture(path: string, url: URL): unknown {
     return { ...queues[0], workers, scheduledJobsCount: 1, flowControls: flowControlLimits }
   throw new Error(`Missing Storybook fixture: ${path}`)
 }
+/** Public repository metadata behind the GitHub star count. */
+export const githubStargazers = 2_480
 export const worker = setupWorker(
+  http.get('https://api.github.com/repos/:owner/:repo', () =>
+    HttpResponse.json({ stargazers_count: githubStargazers })
+  ),
   http.all('*/api/*', async ({ request }) => {
     const url = new URL(request.url)
     const path = decodeURIComponent(url.pathname.slice(4))

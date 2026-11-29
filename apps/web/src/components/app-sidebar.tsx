@@ -21,6 +21,7 @@ import { useCommandPalette } from '@/components/command-palette'
 import { useConnection } from '@/components/connection-provider'
 import { ConnectionSelector } from '@/components/connection-selector'
 import { DurabullLogo } from '@/components/durabull-logo'
+import { GitHubStarLink } from '@/components/github-star-prompt'
 import { MacDesktopSidebarControls } from '@/components/mac-desktop-sidebar-controls'
 import { NavUser } from '@/components/nav-user'
 import { OrganizationSelector } from '@/components/organization-selector'
@@ -200,6 +201,7 @@ export function AppSidebar({ orgSlug, user, onNavigate, variant = 'desktop' }: A
         </nav>
 
         <div className="shrink-0 space-y-0.5 border-t px-3 py-3">
+          <GitHubStarLink />
           <SidebarLink to={settingsPath} icon={Settings} onNavigate={onNavigate}>
             Settings
           </SidebarLink>
