@@ -359,6 +359,7 @@ describe('Slack integration', () => {
     clearSlackChannelCache()
     clearSlackEventDedupe()
     invalidateEntitlementCache()
+    setBillingConfigForTests({ enabled: false })
     await closeDb()
     slack = new FakeSlack()
   })
