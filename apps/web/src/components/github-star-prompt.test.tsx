@@ -2,7 +2,7 @@ import { AnalyticsEvents } from '@durabull/analytics/events'
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STAR_PROMPT_STORAGE_KEY, type StarPromptState } from '@/lib/github-star'
-import { formatStarCount, GitHubStarPrompt } from './github-star-prompt'
+import { GitHubStarPrompt } from './github-star-prompt'
 
 const mocks = vi.hoisted(() => ({
   trackEvent: vi.fn(),
@@ -123,13 +123,5 @@ describe('GitHubStarPrompt', () => {
     mocks.planStatus = { id: 'payment-grace' }
     renderPrompt()
     expect(prompt()).not.toBeInTheDocument()
-  })
-})
-
-describe('formatStarCount', () => {
-  it('hides small or unknown counts', () => {
-    expect(formatStarCount(null)).toBeNull()
-    expect(formatStarCount(40)).toBeNull()
-    expect(formatStarCount(2500)).toBe('2.5k')
   })
 })

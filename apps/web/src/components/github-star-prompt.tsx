@@ -1,34 +1,32 @@
 import { trackEvent } from '@durabull/analytics/browser'
 import { AnalyticsEvents } from '@durabull/analytics/events'
 import { Github, Star, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { planStatus } from '@/components/billing/plan-status'
 import { Button } from '@/components/ui/button'
 import { useAppVersionCheck } from '@/hooks/use-app-version-check'
 import { useEntitlement } from '@/hooks/use-entitlement'
 import { useGitHubStars } from '@/hooks/use-github-stars'
 import {
+  formatStarCount,
   GITHUB_REPO_URL,
   initialStarPromptState,
   markStarred,
   readStarPromptState,
   recordActiveDay,
+  STAR_PROMPT_DELAY_MS,
   type StarPromptState,
   shouldShowStarPrompt,
   snoozeStarPrompt,
   writeStarPromptState,
 } from '@/lib/github-star'
-import { formatCompactNumber } from '@/lib/utils'
 
-/** Wait into the session so the ask never greets someone on page load. */
-export const STAR_PROMPT_DELAY_MS = 45_000
-
-/** Below this a star count reads as "nobody uses this", so it's left out. */
-export const STAR_COUNT_DISPLAY_MIN = 100
-
-export function formatStarCount(stars: number | null): string | null {
-  if (stars === null || stars < STAR_COUNT_DISPLAY_MIN) return null
-  return formatCompactNumber(stars)
+/** This visit's prompt state, with today counted as an active day. */
+function beginVisit() {
+  const now = Date.now()
+  const stored = readStarPromptState()
+  const state = stored ? recordActiveDay(stored, now) : initialStarPromptState(now)
+  return { state, changed: state !== stored, eligible: shouldShowStarPrompt(state, now) }
 }
 
 /**
@@ -37,48 +35,45 @@ export function formatStarCount(stars: number | null): string | null {
  * different days, then appears partway into a session.
  */
 export function GitHubStarPrompt({ delayMs = STAR_PROMPT_DELAY_MS }: { delayMs?: number }) {
-  const [state, setState] = useState<StarPromptState | null>(null)
-  const [due, setDue] = useState(false)
+  const [visit] = useState(beginVisit)
+  const [open, setOpen] = useState(false)
   const { updateRequired } = useAppVersionCheck()
   const { plan } = useEntitlement()
   const stars = formatStarCount(useGitHubStars())
 
-  useEffect(() => {
-    const now = Date.now()
-    const stored = readStarPromptState()
-    const next = stored ? recordActiveDay(stored, now) : initialStarPromptState(now)
-    if (next !== stored) writeStarPromptState(next)
-    setState(next)
-    if (!shouldShowStarPrompt(next, now)) return
-
-    const timer = window.setTimeout(() => setDue(true), delayMs)
-    return () => window.clearTimeout(timer)
-  }, [delayMs])
-
   // Step aside for notices that matter more: the update card shares this
   // corner, and nobody should be asked for a star during a billing problem.
   const blocked = updateRequired || (plan !== null && planStatus(plan) !== null)
-  const visible = due && !blocked
+
+  // When the delay is up, ask only if nothing more important is showing;
+  // otherwise skip this session and try again on the next one.
+  const onDue = useEffectEvent(() => {
+    if (blocked) return
+    trackEvent(AnalyticsEvents.GITHUB_STAR_PROMPT_SHOWN)
+    setOpen(true)
+  })
 
   useEffect(() => {
-    if (visible) trackEvent(AnalyticsEvents.GITHUB_STAR_PROMPT_SHOWN)
-  }, [visible])
+    if (visit.changed) writeStarPromptState(visit.state)
+    if (!visit.eligible) return
+    const timer = window.setTimeout(onDue, delayMs)
+    return () => window.clearTimeout(timer)
+  }, [visit, delayMs])
 
-  if (!visible || !state) return null
+  if (!open || blocked) return null
 
   const finish = (next: StarPromptState) => {
     writeStarPromptState(next)
-    setState(next)
-    setDue(false)
+    setOpen(false)
   }
 
   const handleStar = () => {
     trackEvent(AnalyticsEvents.GITHUB_STAR_CLICKED, { source: 'prompt' })
-    finish(markStarred(state))
+    finish(markStarred(visit.state))
   }
 
   const handleLater = () => {
-    const next = snoozeStarPrompt(state, Date.now())
+    const next = snoozeStarPrompt(visit.state, Date.now())
     trackEvent(AnalyticsEvents.GITHUB_STAR_PROMPT_DISMISSED, {
       snoozes: next.snoozes,
       final: next.done === 'declined',

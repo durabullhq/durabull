@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  formatStarCount,
   initialStarPromptState,
   markStarred,
   recordActiveDay,
@@ -59,5 +60,13 @@ describe('github star prompt state', () => {
   it('never asks again once starred', () => {
     const state = markStarred(engaged())
     expect(shouldShowStarPrompt(state, START + 100 * DAY)).toBe(false)
+  })
+})
+
+describe('formatStarCount', () => {
+  it('hides small or unknown counts', () => {
+    expect(formatStarCount(null)).toBeNull()
+    expect(formatStarCount(40)).toBeNull()
+    expect(formatStarCount(2500)).toBe('2.5k')
   })
 })

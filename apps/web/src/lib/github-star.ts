@@ -9,6 +9,8 @@
  * most twice.
  */
 
+import { formatCompactNumber } from '@/lib/utils'
+
 export const GITHUB_REPO = 'durabullhq/durabull'
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`
 
@@ -24,6 +26,17 @@ export const STAR_PROMPT_SNOOZE_MS = 21 * DAY_MS
 export const STAR_PROMPT_MAX_SNOOZES = 2
 
 export const STAR_PROMPT_STORAGE_KEY = 'durabull:github-star-prompt'
+
+/** Wait into the session so the ask never greets someone on page load. */
+export const STAR_PROMPT_DELAY_MS = 45_000
+
+/** Below this a star count reads as "nobody uses this", so it's left out. */
+export const STAR_COUNT_DISPLAY_MIN = 100
+
+export function formatStarCount(stars: number | null): string | null {
+  if (stars === null || stars < STAR_COUNT_DISPLAY_MIN) return null
+  return formatCompactNumber(stars)
+}
 
 export interface StarPromptState {
   firstSeenAt: number
