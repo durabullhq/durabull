@@ -27,12 +27,14 @@ let tempPgliteDir = ''
 interface ConnectionResponseBody {
   connection: {
     id: string
+    name: string
+    environment: string
     prefix: string
     allowSelfSignedCerts?: boolean
   }
 }
 
-describe('connections prefix API', () => {
+describe('connections API', () => {
   beforeEach(async () => {
     tempPgliteDir = await mkdtemp(join(tmpdir(), 'durabull-connections-prefix-'))
     process.env.DURABULL_PGLITE_DIR = tempPgliteDir
@@ -43,6 +45,62 @@ describe('connections prefix API', () => {
     mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY
     resetAuthlessStateForTests()
     await closeDb()
+  })
+
+  it('scopes connection names to their environment on creation and updates', async () => {
+    const { app } = await createApiApp({ enableLogging: false })
+    const create = (name: string, environment?: string) =>
+      app.request('/api/connections', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, environment, url: 'redis://localhost:6379/0' }),
+      })
+    const update = (id: string, body: { name?: string; environment?: string }) =>
+      app.request(`/api/connections/${id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+
+    const development = await create('Shared Redis')
+    expect(development.status).toBe(201)
+    const { connection: dev } = (await development.json()) as ConnectionResponseBody
+    expect(dev.environment).toBe('development')
+
+    const production = await create('Shared Redis', 'production')
+    expect(production.status).toBe(201)
+    const { connection: prod } = (await production.json()) as ConnectionResponseBody
+
+    expect((await create('Shared Redis', 'development')).status).toBe(400)
+    expect((await create('Shared Redis')).status).toBe(400)
+    expect((await create('Shared Redis', 'production')).status).toBe(400)
+
+    // An unchanged name must not conflict with the connection itself.
+    expect((await update(dev.id, { name: dev.name })).status).toBe(200)
+    expect((await update(dev.id, { environment: 'development' })).status).toBe(200)
+
+    // Moving a connection must validate the destination environment.
+    expect((await update(prod.id, { environment: 'development' })).status).toBe(400)
+    expect((await update(prod.id, { environment: 'staging' })).status).toBe(200)
+    expect((await update(prod.id, { environment: 'production' })).status).toBe(200)
+
+    const other = await create('Other Redis', 'production')
+    expect(other.status).toBe(201)
+    const { connection: otherConnection } = (await other.json()) as ConnectionResponseBody
+    expect((await update(otherConnection.id, { name: dev.name })).status).toBe(400)
+    expect(
+      (await update(otherConnection.id, { name: dev.name, environment: 'development' })).status
+    ).toBe(400)
+    expect(
+      (await update(otherConnection.id, { name: dev.name, environment: 'staging' })).status
+    ).toBe(200)
+
+    // Rejected moves must leave the saved environment intact.
+    const saved = await app.request(`/api/connections/${prod.id}`)
+    expect(saved.status).toBe(200)
+    expect(((await saved.json()) as ConnectionResponseBody).connection.environment).toBe(
+      'production'
+    )
   })
 
   afterEach(async () => {

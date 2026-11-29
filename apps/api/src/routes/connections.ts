@@ -135,10 +135,18 @@ const app = new Hono()
       // trigger re-checks atomically, so concurrent creates cannot overshoot.
       if (body.enabled !== false) await assertCapacity(organizationId, 'connections.enabled')
 
-      // Check if name already exists within the organization
-      const existsByName = await redisConnectionRepository.existsByName(body.name, organizationId)
+      // Connection names are unique within an organization's environment.
+      const environment = body.environment ?? 'development'
+      const existsByName = await redisConnectionRepository.existsByNameInEnvironment(
+        body.name,
+        organizationId,
+        environment
+      )
       if (existsByName) {
-        return c.json({ error: 'A connection with this name already exists' }, 400)
+        return c.json(
+          { error: 'A connection with this name already exists in this environment' },
+          400
+        )
       }
 
       // If this is set as default, we need to clear other defaults first
@@ -154,7 +162,7 @@ const app = new Hono()
       const conn = await redisConnectionRepository.create({
         name: body.name,
         url: body.url,
-        environment: body.environment ?? 'development',
+        environment,
         isDefault: body.isDefault ?? false,
         prefix: body.prefix,
         allowSelfSignedCerts: body.allowSelfSignedCerts ?? false,
@@ -225,11 +233,20 @@ const app = new Hono()
         }
       }
 
-      // Check if name is being changed to an existing name
-      if (body.name && body.name !== existing.name) {
-        const existsByName = await redisConnectionRepository.existsByName(body.name, organizationId)
+      // Validate the resulting name/environment pair, including environment-only changes.
+      const name = body.name ?? existing.name
+      const environment = body.environment ?? existing.environment ?? 'development'
+      if (name !== existing.name || environment !== (existing.environment ?? 'development')) {
+        const existsByName = await redisConnectionRepository.existsByNameInEnvironment(
+          name,
+          organizationId,
+          environment
+        )
         if (existsByName) {
-          return c.json({ error: 'A connection with this name already exists' }, 400)
+          return c.json(
+            { error: 'A connection with this name already exists in this environment' },
+            400
+          )
         }
       }
 

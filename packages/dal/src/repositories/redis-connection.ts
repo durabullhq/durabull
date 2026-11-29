@@ -1,5 +1,5 @@
 import { uuidv7 } from '@durabull/utils/uuid'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import {
   getEnvRedisConnectionIdsForOrganization,
@@ -9,6 +9,7 @@ import {
 import { decryptRedisUrl, encryptRedisUrl } from '../db/redis-url-encryption'
 import { alertRule } from '../db/schemas/alert-rule/schema'
 import { organization } from '../db/schemas/organization/schema'
+import type { ConnectionEnvironment } from '../db/schemas/redis-connection/schema'
 import { redisConnection } from '../db/schemas/redis-connection/schema'
 import type { NewRedisConnection, RedisConnection } from '../db/schemas/redis-connection/types'
 
@@ -287,16 +288,25 @@ export const redisConnectionRepository = {
   },
 
   /**
-   * Check if a connection with the given name exists within an organization.
+   * Check if a connection name exists in an organization's environment.
+   * Legacy connections without an environment belong to development.
    */
-  async existsByName(name: string, organizationId: string): Promise<boolean> {
+  async existsByNameInEnvironment(
+    name: string,
+    organizationId: string,
+    environment: ConnectionEnvironment
+  ): Promise<boolean> {
     const db = await getDbForOrganization(organizationId)
 
     const result = await db
       .select({ id: redisConnection.id })
       .from(redisConnection)
       .where(
-        and(eq(redisConnection.name, name), eq(redisConnection.organizationId, organizationId))
+        and(
+          eq(redisConnection.name, name),
+          eq(redisConnection.organizationId, organizationId),
+          eq(sql`coalesce(${redisConnection.environment}, 'development')`, environment)
+        )
       )
       .limit(1)
 
