@@ -10,7 +10,7 @@ const config: StorybookConfig = {
   stories: ['../src/stories/**/*.stories.@(ts|tsx)'],
   addons: ['@storybook/addon-docs', '@storybook/addon-a11y'],
   framework: '@storybook/react-vite',
-  staticDirs: ['../public', '../../docs/public', '../../web/public'],
+  staticDirs: ['../public', '../../web/public-marketing', '../../web/public'],
   core: { disableTelemetry: true },
   typescript: { reactDocgen: 'react-docgen' },
   async viteFinal(config) {
@@ -18,23 +18,15 @@ const config: StorybookConfig = {
     config.resolve = {
       ...config.resolve,
       alias: [
+        // The catalog previews dashboard routes via the SPA route tree.
+        {
+          find: '@/routeTree.gen',
+          replacement: path.join(root, 'apps/web/src/routeTree.spa.gen.ts'),
+        },
         { find: '@/hooks/use-electron-shell', replacement: local('desktop.ts') },
         { find: '@durabull/auth/client', replacement: local('auth.ts') },
         { find: /^@durabull\/analytics\/(browser|client)$/, replacement: local('analytics.ts') },
-        { find: 'next/link', replacement: local('next-link.tsx') },
-        { find: 'next/image', replacement: local('next-image.tsx') },
-        { find: 'next/navigation', replacement: local('next-navigation.ts') },
-        { find: /^@docs\//, replacement: `${root}/apps/docs/src/` },
-        {
-          find: /^@\//,
-          replacement: '@/',
-          customResolver(source, importer) {
-            const folder = importer?.includes('/apps/docs/') ? 'docs' : 'web'
-            return this.resolve(path.join(root, `apps/${folder}/src`, source.slice(2)), importer, {
-              skipSelf: true,
-            })
-          },
-        },
+        { find: /^@\//, replacement: `${root}/apps/web/src/` },
       ],
       dedupe: ['react', 'react-dom'],
     }

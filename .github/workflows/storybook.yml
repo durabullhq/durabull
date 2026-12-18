@@ -5,7 +5,8 @@ on:
       - 'apps/storybook/**'
       - 'apps/web/src/**'
       - 'apps/web/public/**'
-      - 'apps/docs/**'
+      - 'apps/web/public-marketing/**'
+      - 'apps/web/content/**'
       - 'packages/mcp/**'
       - 'packages/email/**'
       - 'packages/auth/**'
@@ -34,7 +35,7 @@ jobs:
       - run: bunx playwright install --with-deps chromium
         working-directory: apps/storybook
       - run: bun run --cwd apps/storybook test:browser
-      - run: bun run build:docs
+      - run: bun run build:start
       - run: bun run --cwd apps/storybook test:hosting
       - uses: actions/upload-artifact@v4
         with:

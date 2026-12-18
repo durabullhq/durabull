@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "storybook dev -p 6006 --no-open",
     "build": "storybook build -o dist --disable-telemetry",
-    "build:marketing": "storybook build -o ../docs/out/ui --disable-telemetry",
+    "build:marketing": "storybook build -o ../web/.marketing-public/ui --disable-telemetry",
     "preview": "vite preview --port 6006 --outDir dist",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint .storybook src scripts tests playwright*.config.ts",
@@ -21,10 +21,9 @@
   },
   "dependencies": {
     "@durabull/web": "workspace:*",
-    "@durabull/docs": "workspace:*",
     "@durabull/mcp": "workspace:*",
     "@tanstack/react-query": "^5.90.0",
-    "@tanstack/react-router": "^1.146.0",
+    "@tanstack/react-router": "1.170.42",
     "@modelcontextprotocol/ext-apps": "2.0.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

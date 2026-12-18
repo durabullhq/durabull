@@ -6,3 +6,8 @@
 /blob-report/
 /playwright/.cache/
 /e2e/.auth/
+
+# TanStack migration build outputs
+dist-start/
+.marketing-source/
+.marketing-public/

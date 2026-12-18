@@ -17,7 +17,8 @@
       "packages/**/*.js",
       "packages/**/*.jsx",
       "packages/**/*.json",
-      "!**/routeTree.gen.ts"
+      "!**/routeTree.gen.ts",
+      "!**/routeTree.spa.gen.ts"
     ]
   },
   "formatter": {

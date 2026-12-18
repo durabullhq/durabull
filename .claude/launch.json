@@ -8,10 +8,10 @@
       "port": 5173
     },
     {
-      "name": "docs",
+      "name": "unified-dev",
       "runtimeExecutable": "bun",
-      "runtimeArgs": ["run", "--cwd", "apps/docs", "dev"],
-      "port": 3002
+      "runtimeArgs": ["run", "dev:unified"],
+      "port": 5173
     },
     {
       "name": "storybook",

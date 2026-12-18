@@ -1,5 +1,5 @@
 import { createMiddleware } from 'hono/factory'
-import { isBillingEnabled } from '../billing/config'
+import { shouldCheckStoredBillingProtections } from '../billing/config'
 import { isMemberSuspended } from '../billing/entitlements'
 import { getAuth } from '../lib/auth'
 import { MEMBER_SUSPENDED_BODY } from './auth'
@@ -34,7 +34,7 @@ export function isDeniedWhileSuspended(method: string, action: string): boolean 
  * and accepting invitations elsewhere stay available.
  */
 export const suspendedMemberAuthGuard = createMiddleware(async (c, next) => {
-  if (!isBillingEnabled()) return next()
+  if (!shouldCheckStoredBillingProtections()) return next()
   const action = c.req.path.split('/organization/')[1]
   if (!action || !isDeniedWhileSuspended(c.req.method, action)) return next()
 

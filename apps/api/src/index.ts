@@ -1,16 +1,26 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { closeDb, getEnvRedisConnections, shouldUseEnvConnections } from '@durabull/dal'
+import {
+  closeDb,
+  getEnvRedisConnections,
+  redisConnectionRepository,
+  shouldUseEnvConnections,
+  verifySecretEncryptionKeyParity,
+} from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
 import { serveStatic } from 'hono/bun'
-
 import { createApiApp } from './app'
 import { getBillingConfig } from './billing/config'
 import { syncStoredEnforcement } from './billing/entitlements'
 import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
 import { isAuthlessMode } from './lib/authless'
+import {
+  drainBackgroundTasks,
+  runGracefulShutdown,
+  startBackgroundOwnership,
+} from './lib/background-tasks'
 import { startRedisHealthCleanupJob, stopRedisHealthCleanupJob } from './lib/redis-health-cleanup'
 import {
   getRedisHealthRetentionDays,
@@ -36,16 +46,19 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
     console.log(`[shutdown] Received ${reason}, stopping alert monitor...`)
 
     try {
-      stopAlertMonitor()
-      stopRedisHealthCleanupJob()
-      stopBillingLifecycle()
-      stopTelemetryHeartbeat()
-      console.log('[shutdown] Alert monitor stopped.')
-      await shutdownMcpAnalytics()
-
-      console.log('[shutdown] Closing database...')
-      await closeDb()
-      console.log('[shutdown] Database closed cleanly.')
+      await runGracefulShutdown({
+        stopLoops: () => {
+          stopAlertMonitor()
+          stopRedisHealthCleanupJob()
+          stopBillingLifecycle()
+          stopTelemetryHeartbeat()
+        },
+        drain: drainBackgroundTasks,
+        shutdownAnalytics: shutdownMcpAnalytics,
+        closeDb,
+        drainTimeoutMs: 3_000,
+        analyticsTimeoutMs: 1_000,
+      })
       process.exit(0)
     } catch (error) {
       console.error('[shutdown] Failed to close database cleanly:', error)
@@ -73,14 +86,18 @@ if (!process.stdin.isTTY) {
 
 // Create the API app
 const { app } = await createApiApp()
-const relaxedEnforcement = await syncStoredEnforcement()
-if (relaxedEnforcement > 0) {
-  console.log(`[billing] Stopped enforcing plan limits for ${relaxedEnforcement} organization(s)`)
+if (env.DATABASE_URL && env.DURABULL_CLOUD) {
+  await redisConnectionRepository.verifyEncryptionKeyParity()
+  await verifySecretEncryptionKeyParity()
 }
-startAlertMonitor()
-startRedisHealthCleanupJob()
-startBillingLifecycle()
-startTelemetryHeartbeat()
+const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false
+await startBackgroundOwnership(backgroundEnabled, {
+  syncStoredEnforcement,
+  startAlertMonitor,
+  startRedisHealthCleanupJob,
+  startBillingLifecycle,
+  startTelemetryHeartbeat,
+})
 
 // Serve static files from web app build (for production)
 const webDistPath = join(import.meta.dir, '../../web/dist')
@@ -141,13 +158,16 @@ const authBanner = isAuthlessMode() ? '🔐 Auth:   Authless' : '🔐 Auth:   Be
 const connectionsBanner = shouldUseEnvConnections()
   ? `🔌 Connections: Env (${envConnectionCount})`
   : '🔌 Connections: DB'
-const alertBanner =
-  env.DURABULL_ALERT_ENABLED === false
+const alertBanner = !backgroundEnabled
+  ? '🔔 Alerts: Disabled (standby mode)'
+  : env.DURABULL_ALERT_ENABLED === false
     ? '🔔 Alerts: Disabled'
     : `🔔 Alerts: Monitor active (${Math.round((env.DURABULL_ALERT_POLL_INTERVAL_MS ?? 60000) / 1000)}s)`
-const redisHealthBanner = isRedisHealthHistoryEnabled()
-  ? `📈 Redis health: History active (${getRedisHealthRetentionDays()}d retention)`
-  : '📈 Redis health: History disabled'
+const redisHealthBanner = !backgroundEnabled
+  ? '📈 Redis health: Cleanup disabled (standby mode)'
+  : isRedisHealthHistoryEnabled()
+    ? `📈 Redis health: History active (${getRedisHealthRetentionDays()}d retention)`
+    : '📈 Redis health: History disabled'
 const billingConfig = getBillingConfig()
 const billingBanner = billingConfig.enabled
   ? `💳 Billing: Stripe ${billingConfig.stripe.livemode ? 'live' : 'sandbox'}${billingConfig.purchasesEnabled ? '' : ' (purchases paused)'}`

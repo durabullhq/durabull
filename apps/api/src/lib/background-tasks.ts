@@ -1,0 +1,134 @@
+const pending = new Set<Promise<unknown>>()
+const shutdownHooks = new Set<() => void | Promise<void>>()
+
+/** Track work that must finish before its database pool is closed. */
+export function trackBackgroundTask<T>(task: () => Promise<T>): Promise<T> {
+  const work = Promise.resolve().then(task)
+  pending.add(work)
+  void work.then(
+    () => pending.delete(work),
+    () => pending.delete(work)
+  )
+  return work
+}
+
+export function onServerShutdown(hook: () => void | Promise<void>) {
+  shutdownHooks.add(hook)
+}
+
+/**
+ * Timers must be stopped before draining. Rejects on timeout so callers can
+ * log the incomplete drain and still close the database cleanly.
+ */
+export async function drainBackgroundTasks(timeoutMs = 3_000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      (async () => {
+        await Promise.all([...shutdownHooks].map((hook) => hook()))
+        while (pending.size) await Promise.allSettled([...pending])
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out draining in-flight work')), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+export interface BackgroundOwnershipDeps {
+  syncStoredEnforcement: () => Promise<number>
+  startAlertMonitor: () => void
+  startRedisHealthCleanupJob: () => void
+  startBillingLifecycle: () => void
+  startTelemetryHeartbeat: () => void
+  log?: (message: string) => void
+}
+
+/**
+ * Only the single background owner reconciles stored billing enforcement and
+ * starts periodic loops. Standby/preview instances sharing a production
+ * database must skip all startup reconciliation writes and background timers.
+ */
+export async function startBackgroundOwnership(
+  backgroundEnabled: boolean,
+  deps: BackgroundOwnershipDeps
+): Promise<{ started: boolean; relaxedEnforcement: number }> {
+  const log = deps.log ?? console.log
+  if (!backgroundEnabled) {
+    log('[background] Disabled for standby/preview; foreground APIs remain enabled.')
+    return { started: false, relaxedEnforcement: 0 }
+  }
+
+  const relaxedEnforcement = await deps.syncStoredEnforcement()
+  if (relaxedEnforcement > 0) {
+    log(`[billing] Stopped enforcing plan limits for ${relaxedEnforcement} organization(s)`)
+  }
+  deps.startAlertMonitor()
+  deps.startRedisHealthCleanupJob()
+  deps.startBillingLifecycle()
+  deps.startTelemetryHeartbeat()
+  return { started: true, relaxedEnforcement }
+}
+
+export interface GracefulShutdownDeps {
+  stopLoops: () => void
+  drain: (timeoutMs: number) => Promise<void>
+  shutdownAnalytics: () => Promise<void>
+  closeDb: () => Promise<void>
+  drainTimeoutMs?: number
+  analyticsTimeoutMs?: number
+  log?: (message: string) => void
+  warn?: (message: string, error?: unknown) => void
+}
+
+async function runBounded(task: () => Promise<void>, timeoutMs: number, label: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      task(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out ${label}`)), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * Stops loops, drains in-flight work within a bounded budget, flushes
+ * analytics, and always closes the database (protecting PGlite/desktop from
+ * SIGKILL corruption even when a remote Redis poll hangs).
+ */
+export async function runGracefulShutdown(deps: GracefulShutdownDeps): Promise<{ clean: boolean }> {
+  const log = deps.log ?? console.log
+  const warn = deps.warn ?? console.warn
+  let clean = true
+
+  try {
+    deps.stopLoops()
+
+    try {
+      await deps.drain(deps.drainTimeoutMs ?? 3_000)
+      log('[shutdown] Background and HTTP work drained.')
+    } catch (error) {
+      clean = false
+      warn('[shutdown] Proceeding to database close after drain timeout:', error)
+    }
+
+    try {
+      await runBounded(deps.shutdownAnalytics, deps.analyticsTimeoutMs ?? 1_000, 'analytics flush')
+    } catch (error) {
+      clean = false
+      warn('[shutdown] Analytics shutdown failed or timed out:', error)
+    }
+  } finally {
+    log('[shutdown] Closing database...')
+    await deps.closeDb()
+    log('[shutdown] Database closed cleanly.')
+  }
+
+  return { clean }
+}

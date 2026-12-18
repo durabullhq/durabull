@@ -129,6 +129,22 @@ export function isBillingEnabled(): boolean {
   return getBillingConfig().enabled
 }
 
+/**
+ * In Cloud standby (DURABULL_CLOUD=true, DURABULL_BACKGROUND_ENABLED=false,
+ * DURABULL_BILLING_ENABLED=false), Beta shares production PostgreSQL with
+ * Render without running billing writes or Stripe calls. Read-only guards
+ * still enforce stored suspensions and block deleting subscribed organizations.
+ */
+export function isCloudStandbyBillingGuardActive(): boolean {
+  return (
+    !isBillingEnabled() && env.DURABULL_CLOUD === true && env.DURABULL_BACKGROUND_ENABLED === false
+  )
+}
+
+export function shouldCheckStoredBillingProtections(): boolean {
+  return isBillingEnabled() || isCloudStandbyBillingGuardActive()
+}
+
 export function getBillingUrl(orgSlug?: string | null): string {
   const base = getBillingConfig().appBaseUrl
   // Without a slug, /settings redirects to the active organization's billing page.

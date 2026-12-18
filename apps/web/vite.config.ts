@@ -1,7 +1,8 @@
-import path from 'node:path'
 import { createRequire } from 'node:module'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
+import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import viteReact from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import tsConfigPaths from 'vite-tsconfig-paths'
@@ -40,7 +41,17 @@ const appBuildTime = firstNonEmpty(process.env.DURABULL_BUILD_TIME)
  *   - `bun run build` outputs static files to dist/
  *   - API server serves these static files on port 3000
  */
+export function createSharedWebPlugins() {
+  return [
+    tailwindcss(),
+    tsConfigPaths({
+      projects: ['./tsconfig.json'],
+    }),
+  ]
+}
+
 export default defineConfig({
+  resolve: { alias: { './routeTree.gen': path.resolve(__dirname, 'src/routeTree.spa.gen.ts') } },
   envDir: path.resolve(__dirname, '../..'),
   define: {
     __DURABULL_APP_VERSION__: JSON.stringify(appVersion),
@@ -73,10 +84,11 @@ export default defineConfig({
     },
   },
   plugins: [
-    tailwindcss(),
-    tsConfigPaths({
-      projects: ['./tsconfig.json'],
+    tanstackRouter({
+      generatedRouteTree: './src/routeTree.spa.gen.ts',
+      routeFileIgnorePattern: '(\\.(test|spec)\\.|~marketing)',
     }),
+    ...createSharedWebPlugins(),
     viteReact(),
   ],
 })

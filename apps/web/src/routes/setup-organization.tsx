@@ -203,10 +203,26 @@ function SetupOrganizationPage() {
       })
 
       if (result?.id) {
-        // Set the new organization as active
+        // Set the new organization as active and refresh the cached organization list
+        // before navigating so the index route cannot read a stale empty list.
         await setActiveOrganization.mutateAsync(result.id)
+        let hasCreatedOrgInCache = false
+        try {
+          await queryClient.refetchQueries({ queryKey: organizationKeys.list() })
+          const cached = queryClient.getQueryData<Array<{ id?: string; slug?: string }>>(
+            organizationKeys.list()
+          )
+          hasCreatedOrgInCache = Boolean(
+            cached?.some((org) => org.id === result.id || (result.slug && org.slug === result.slug))
+          )
+        } catch {
+          // Non-fatal: the organization is already created and active; fall back to '/'
+          // so the index route resolves the updated organization list cleanly.
+        }
         if (continueTo) navigate({ href: continueTo })
-        else navigate({ to: '/' })
+        else if (result.slug && hasCreatedOrgInCache) {
+          navigate({ to: '/$orgSlug', params: { orgSlug: result.slug } })
+        } else navigate({ to: '/' })
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create organization')

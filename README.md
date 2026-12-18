@@ -70,15 +70,15 @@ It covers `.env` setup, secret generation, Docker ports, sample login credential
 - [HTTP API reference](https://durabull.io/documentation/reference/http-api)
 - [Troubleshooting](https://durabull.io/documentation/operations/troubleshooting)
 
-To preview documentation changes, run `bun run dev:docs` and open
-**http://localhost:3002/documentation**.
+To preview documentation changes, run `bun run dev:unified` and open
+**http://localhost:5173/documentation**.
 
 ## UI catalog
 
 Run `bun run storybook` to browse the full UI at **http://localhost:6006**.
 `bun run build:storybook` produces a standalone static site in `apps/storybook/dist`.
 The catalog uses local demo fixtures for web screens, desktop controls, marketing,
-email, and MCP apps. `bun run build:docs` also includes it in the marketing export
+email, and MCP apps. `bun run build:start` also includes it in the unified web build
 at `/ui/`, with links in the marketing footer. See [the Storybook package guide](apps/storybook/README.md)
 for coverage checks and public hosting instructions.
 
@@ -99,8 +99,7 @@ for details.
 | Path | Purpose |
 | --- | --- |
 | `apps/api` | Bun + Hono API, BullMQ operations, and MCP ingress |
-| `apps/web` | React dashboard |
-| `apps/docs` | Next.js documentation and marketing site |
+| `apps/web` | Unified TanStack Start app (React dashboard + public marketing & documentation) |
 | [apps/storybook](apps/storybook/README.md) | Public static UI catalog with local fixtures |
 | [apps/desktop](apps/desktop/README.md) | Electron shell and desktop build guide |
 | [packages/auth](packages/auth/README.md) | Better Auth configuration and client helpers |

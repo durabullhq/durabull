@@ -15,7 +15,7 @@ Use this checklist when enabling or announcing MCP GA on Durabull Cloud or self-
 - [ ] Staging: `cd apps/web && bun run test:e2e e2e/mcp-oauth.spec.ts` (browser OAuth consent path).
 - [ ] Staging: alert or edge rate limit on `POST /api/auth/mcp/register` (SEC-04).
 - [ ] Production config: `APP_BASE_URL` matches public URL; `DURABULL_AUTHLESS=false`.
-- [ ] Verify docs published: [MCP Server](https://github.com/durabullhq/durabull/blob/main/apps/docs/content/documentation/integrations/mcp-server.mdx) (consent flow), [GA index](./mcp-ga-index.md), [OAuth operator guide](./mcp-oauth-operator.md).
+- [ ] Verify docs published: [MCP Server](https://github.com/durabullhq/durabull/blob/main/apps/web/content/documentation/integrations/mcp-server.mdx) (consent flow), [GA index](./mcp-ga-index.md), [OAuth operator guide](./mcp-oauth-operator.md).
 
 ## Release steps
 
