@@ -5,6 +5,7 @@ import { SiteLayout } from '@/marketing/components/v2/site-layout'
 export default function MarketingErrorPage({ reset }: { reset?: () => void }) {
   return (
     <SiteLayout>
+      <title>Something Went Wrong | Durabull</title>
       <PageHeading label="Error" title="Something went wrong.">
         <p>We hit an unexpected problem loading this page.</p>
         <div className="mt-8 flex flex-wrap gap-3">

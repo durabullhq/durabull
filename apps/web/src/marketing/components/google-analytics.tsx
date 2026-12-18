@@ -1,9 +1,27 @@
 import { useEffect } from 'react'
+import { SITE_URL } from '@/marketing/lib/config'
 
 declare global {
   interface Window {
     dataLayer?: unknown[]
     gtag?: (...args: unknown[]) => void
+  }
+}
+
+export function isCanonicalAnalyticsHost(hostname: string, siteUrl = SITE_URL): boolean {
+  try {
+    return hostname.trim().toLowerCase() === new URL(siteUrl).hostname.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+export function createGtagShim(target: Window = window): (...args: unknown[]) => void {
+  target.dataLayer ??= []
+  // gtag.js inspects Arguments objects in dataLayer and silently ignores plain Arrays.
+  return function gtag() {
+    // biome-ignore lint/complexity/noArguments: gtag.js requires Arguments objects in dataLayer
+    target.dataLayer?.push(arguments)
   }
 }
 
@@ -13,6 +31,7 @@ export function MarketingGoogleAnalytics() {
 
   useEffect(() => {
     if (!enabled || !gaId) return
+    if (!isCanonicalAnalyticsHost(window.location.hostname)) return
     if (document.getElementById('durabull-google-analytics')) return
 
     const script = document.createElement('script')
@@ -21,10 +40,7 @@ export function MarketingGoogleAnalytics() {
     script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}`
     document.head.append(script)
 
-    window.dataLayer ??= []
-    window.gtag = (...args: unknown[]) => {
-      window.dataLayer?.push(args)
-    }
+    window.gtag = createGtagShim(window)
     window.gtag('js', new Date())
     window.gtag('config', gaId)
   }, [enabled, gaId])

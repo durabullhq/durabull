@@ -231,9 +231,9 @@ After rotation, run `mcp:e2e` on **staging/local** before closing the change.
 
 ## Related documentation
 
-- User-facing: [MCP Server](../apps/docs/content/documentation/integrations/mcp-server.mdx)
+- User-facing: [MCP Server](../apps/web/content/documentation/integrations/mcp-server.mdx)
 - OAuth: [mcp-oauth-operator.md](./mcp-oauth-operator.md)
-- Security: [Security and Hardening](../apps/docs/content/documentation/operations/security-and-hardening.mdx)
+- Security: [Security and Hardening](../apps/web/content/documentation/operations/security-and-hardening.mdx)
 
 ### MCP PostHog coverage
 

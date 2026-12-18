@@ -51,11 +51,10 @@ Cloudflare deployment uses a minimal infrastructure-only Worker + Durable Object
 # Validate staging + Docker build + Wrangler bundle locally (no live Cloudflare mutations)
 bun run deploy:cloudflare -- --dry-run
 
-# Deploy standby worker (no production custom domains, DURABULL_BACKGROUND_ENABLED=false)
-bun run deploy:cloudflare
+- `bun run deploy:cloudflare`: deploys standalone Beta / standby (`durabull-unified`, `DURABULL_BACKGROUND_ENABLED=false`, `DURABULL_BILLING_ENABLED=false`, `APP_BASE_URL=https://app-beta.durabull.io`, custom-domain routes commented until approved)
+- `bun run deploy:cloudflare -- --env production`: explicit production cutover (`durabull-production`, `DURABULL_BACKGROUND_ENABLED=true`, `DURABULL_BILLING_ENABLED=true`, custom domains `durabull.io`, `www.durabull.io`, `app.durabull.io`)
 
-# Explicit production cutover (ONLY after cutover review and Render background handoff)
-bun run deploy:cloudflare -- --env production
+Note: `workers.dev` cannot exercise full Better Auth, OAuth callbacks, or MCP host/origin validation when `APP_BASE_URL` is `https://app-beta.durabull.io`. For interactive Beta verification, uncomment the Beta custom-domain routes (`beta.durabull.io` and `app-beta.durabull.io`) after explicit DNS approval and register Beta OAuth callback URLs independently of production. Slack install and Stripe webhook callbacks remain on `app.durabull.io` (Render) until cutover; MCP OAuth tokens issued on Beta carry the `app-beta.durabull.io` resource audience.
 ```
 
 ### Cloudflare Resources Created on Deploy
@@ -66,14 +65,24 @@ bun run deploy:cloudflare -- --env production
 | Durable Object | `DurabullAppContainer` (`DURABULL_APP`, SQLite class migration `v1`) | Singleton `'primary'` container lifecycle coordinator |
 | Cloudflare Container | `instance_type: "basic"` (0.25 vCPU, 1 GiB RAM, 4 GB disk), `max_instances: 1`, `rollout_step_percentage: 100`, `rollout_active_grace_period: 15` | Runs `tooling/unified-app/Dockerfile` (`bun apps/web/server.ts` on port 3000) with `enableInternet = true` |
 | Cron Trigger | `*/5 * * * *` | Probes `/api/health` every 5 minutes when `DURABULL_BACKGROUND_ENABLED !== 'false'` to keep the singleton awake and auto-recover after deploys/restarts |
-| Custom Domains (`--env production` only) | `durabull.io`, `www.durabull.io`, `app.durabull.io` | Not attached by default; Render keeps serving production until cutover approval |
+| Custom Domains | Commented Beta routes (`beta.durabull.io`, `app-beta.durabull.io`); `--env production` attaches `durabull.io`, `www.durabull.io`, `app.durabull.io` | Beta routes stay commented until explicit DNS approval; Render keeps serving production until cutover approval |
 
 ### Secrets Management
 
-Never commit secrets to `wrangler.jsonc`. Provision runtime secrets onto the target Worker via `wrangler secret put` (reusing Durabull's existing Cloudflare profile):
+Never commit secrets to `wrangler.jsonc`. Provision runtime secrets onto the target Worker via `wrangler secret put` with explicit `--config` and `--env` flags (reusing Durabull's existing Cloudflare profile):
 
-- Required: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `DURABULL_REDIS_URL_ENCRYPTION_KEY`, `DURABULL_SECRET_ENCRYPTION_KEY`
-- Optional / Cloud integrations (as configured on Render): `DATABASE_MIGRATION_URL`, `RESEND_API_KEY`, `EMAIL_FROM`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PORTAL_CONFIGURATION_ID`, `STRIPE_PAYMENT_METHOD_CONFIGURATION_ID`, `STRIPE_PRICE_*`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`, `SLACK_APP_ID`, `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `POSTHOG_KEY`, `POSTHOG_HOST`, `DURABULL_TELEMETRY_*`, `DURABULL_BILLING_*`
+```sh
+# Standby / Beta worker (durabull-unified)
+./tooling/unified-app/node_modules/.bin/wrangler secret put DATABASE_URL --config tooling/unified-app/wrangler.jsonc --env=""
+
+# Production worker (durabull-production)
+./tooling/unified-app/node_modules/.bin/wrangler secret put DATABASE_URL --config tooling/unified-app/wrangler.jsonc --env production
+```
+
+- Required on both standby and production: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `DURABULL_REDIS_URL_ENCRYPTION_KEY`, `DURABULL_SECRET_ENCRYPTION_KEY` (the encryption keys **must** match Render's keys; the server verifies Redis URL key parity on boot and fails closed if mismatched).
+- Required on `--env production` (`DURABULL_BILLING_ENABLED=true`): Stripe secrets (`STRIPE_API_KEY` or `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_TEAM_MONTHLY`, `STRIPE_PRICE_TEAM_ANNUAL`, `STRIPE_PRICE_BUSINESS_MONTHLY`, `STRIPE_PRICE_BUSINESS_ANNUAL`, plus optional portal/payment-method IDs). Standby keeps `DURABULL_BILLING_ENABLED=false` so Beta makes zero billing writes against the shared PostgreSQL database.
+- Optional / Cloud integrations (as configured on Render): `DATABASE_MIGRATION_URL`, `RESEND_API_KEY`, `EMAIL_FROM`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`, `SLACK_APP_ID`, `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `POSTHOG_KEY`, `POSTHOG_HOST`, `DURABULL_TELEMETRY_*`
+- Build-time marketing environment variables (passed to `bun run build:start` / `bun run build:unified`, never loaded from repo-root `.env` `APP_BASE_URL`): `NEXT_PUBLIC_SITE_URL` (default `https://durabull.io`), `NEXT_PUBLIC_WEB_APP_URL` (default `https://app.durabull.io`), `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_GA_MEASUREMENT_ID`.
 
 The container always requires external PostgreSQL (`DURABULL_REQUIRE_DATABASE=1`); ephemeral container disk is never used for application data.
 
@@ -94,6 +103,16 @@ See [`.scratch/cloudflare-start/rollback.md`](../../.scratch/cloudflare-start/ro
 
 ### Quick Rollback Options
 
-1. **Dashboard-only fallback (no container redeploy):** set `DURABULL_WEB_RUNTIME=spa` to serve the legacy SPA dashboard while keeping public SSR on Start.
-2. **Full cloud rollback to Render:** set `DURABULL_BACKGROUND_ENABLED=false` (or stop the Cloudflare Worker routes/crons), restore DNS to Render, resume Render's app/background loops, verify `/api/health`, login, API/MCP, and alert recovery. Do not restore a stale DB snapshot as an application rollback.
-3. **Standby cleanup (if removing a test/standby Worker):** `bunx wrangler delete --config tooling/unified-app/wrangler.jsonc` removes the standby Worker and its Durable Object/Container app without touching Render or production DNS.
+Because `@cloudflare/containers` injects `envVars` only when a container starts, changing vars or removing routes/crons alone does **not** stop an already-running production container. Always verify the container instance is terminated before resuming Render background loops:
+
+1. **Dashboard-only fallback (requires container replacement):** deploy with `DURABULL_WEB_RUNTIME=spa` and verify the container instance restarts with the new environment so the legacy SPA dashboard is served while public SSR stays on Start.
+2. **Full cloud rollback to Render:**
+   1. Fence and stop the Cloudflare production container by deploying `--env production` with `DURABULL_CONTAINER_FENCED=true` and `DURABULL_BACKGROUND_ENABLED=false`, then trigger a single request/cron probe so the Durable Object executes `stopForRollback()` (`SIGTERM` → monitor deadline → `destroy()`).
+   2. Verify zero active container instances before resuming Render:
+      ```sh
+      ./tooling/unified-app/node_modules/.bin/wrangler containers list --json
+      ./tooling/unified-app/node_modules/.bin/wrangler containers instances "$APPLICATION_ID" --json
+      ```
+   3. Restore DNS for `durabull.io`, `www.durabull.io`, and `app.durabull.io` to Render and resume Render's pinned app image and static docs site.
+   4. Verify `/api/health`, login, API/MCP, and alert recovery. Do not restore a stale DB snapshot as an application rollback.
+3. **Standby cleanup (if removing a test/standby Worker):** `./tooling/unified-app/node_modules/.bin/wrangler delete --config tooling/unified-app/wrangler.jsonc --env=""` removes the standby Worker and its Durable Object/Container app without touching Render or production DNS.

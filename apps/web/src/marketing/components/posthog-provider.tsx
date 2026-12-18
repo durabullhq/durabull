@@ -2,6 +2,7 @@
 
 import { PostHogProvider as PHProvider } from 'posthog-js/react'
 import type { ReactNode } from 'react'
+import { isCanonicalAnalyticsHost } from '@/marketing/components/google-analytics'
 
 const normalizeUrl = (value: string | undefined) => value?.trim()?.replace(/\/$/, '')
 
@@ -19,9 +20,17 @@ function warnMissingPosthogConfig() {
 }
 
 export function PostHogProvider({ children }: { children: ReactNode }) {
-  // Don't wrap with provider if PostHog isn't configured
+  // Don't wrap with provider if PostHog isn't configured or when running on a non-canonical
+  // preview/beta host (prevents beta traffic from polluting production analytics).
   if (!posthogKey || !posthogHost) {
     warnMissingPosthogConfig()
+    return <>{children}</>
+  }
+  if (
+    typeof window !== 'undefined' &&
+    isProd &&
+    !isCanonicalAnalyticsHost(window.location.hostname)
+  ) {
     return <>{children}</>
   }
 

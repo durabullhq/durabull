@@ -5,6 +5,7 @@ import { SiteLayout } from '@/marketing/components/v2/site-layout'
 export default function MarketingNotFoundPage() {
   return (
     <SiteLayout>
+      <title>404 — Page Not Found | Durabull</title>
       <PageHeading label="404 · Not found" title="That page isn’t here.">
         <p>The link may be out of date or the address may have moved.</p>
         <div className="mt-8 flex flex-wrap gap-3">

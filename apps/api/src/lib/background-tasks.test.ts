@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { drainBackgroundTasks, trackBackgroundTask } from './background-tasks'
+import {
+  drainBackgroundTasks,
+  runGracefulShutdown,
+  startBackgroundOwnership,
+  trackBackgroundTask,
+} from './background-tasks'
 
 test('drain waits for in-flight and nested work before allowing database shutdown', async () => {
   let release!: () => void
@@ -36,5 +41,82 @@ test('a stuck task prevents premature pool closure and can be drained after reco
   await expect(drainBackgroundTasks(5)).rejects.toThrow('Timed out')
   release()
   await task
+  await drainBackgroundTasks()
+})
+
+test('standby mode skips syncStoredEnforcement and all background timers', async () => {
+  const calls: string[] = []
+  const result = await startBackgroundOwnership(false, {
+    syncStoredEnforcement: async () => {
+      calls.push('syncStoredEnforcement')
+      return 3
+    },
+    startAlertMonitor: () => calls.push('alertMonitor'),
+    startRedisHealthCleanupJob: () => calls.push('redisHealthCleanup'),
+    startBillingLifecycle: () => calls.push('billingLifecycle'),
+    startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
+    log: () => {},
+  })
+
+  expect(result).toEqual({ started: false, relaxedEnforcement: 0 })
+  expect(calls).toEqual([])
+})
+
+test('active background mode runs syncStoredEnforcement before starting timers', async () => {
+  const calls: string[] = []
+  const result = await startBackgroundOwnership(true, {
+    syncStoredEnforcement: async () => {
+      calls.push('syncStoredEnforcement')
+      return 1
+    },
+    startAlertMonitor: () => calls.push('alertMonitor'),
+    startRedisHealthCleanupJob: () => calls.push('redisHealthCleanup'),
+    startBillingLifecycle: () => calls.push('billingLifecycle'),
+    startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
+    log: () => {},
+  })
+
+  expect(result).toEqual({ started: true, relaxedEnforcement: 1 })
+  expect(calls).toEqual([
+    'syncStoredEnforcement',
+    'alertMonitor',
+    'redisHealthCleanup',
+    'billingLifecycle',
+    'telemetryHeartbeat',
+  ])
+})
+
+test('graceful shutdown still closes the database when a background task never settles', async () => {
+  let release!: () => void
+  const hungTask = trackBackgroundTask(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      })
+  )
+  let dbClosed = false
+  let loopsStopped = false
+
+  const { clean } = await runGracefulShutdown({
+    stopLoops: () => {
+      loopsStopped = true
+    },
+    drain: drainBackgroundTasks,
+    shutdownAnalytics: () => new Promise<void>(() => {}),
+    closeDb: async () => {
+      dbClosed = true
+    },
+    drainTimeoutMs: 15,
+    analyticsTimeoutMs: 15,
+    log: () => {},
+    warn: () => {},
+  })
+
+  expect(loopsStopped).toBe(true)
+  expect(clean).toBe(false)
+  expect(dbClosed).toBe(true)
+
+  release()
+  await hungTask
   await drainBackgroundTasks()
 })

@@ -32,9 +32,10 @@ all current URLs and functionality. Keep Render serving production until cutover
 
 ## Remaining human review & cutover gates
 
-- Register local SSH signing key (`/Users/gregg/.ssh/id_rsa.pub`) as a GitHub SSH Signing Key
-  (or re-sign with a registered key) so commits satisfy `main`'s `required_signatures` ruleset
-  (`13162796`) without weakening repository rules (GitHub currently reports `unknown_key`).
-- Review and approve live Cloudflare cutover, secrets provisioning, external PostgreSQL
-  connectivity from Cloudflare Containers, callback URLs, DNS reversal, and Render background
-  ownership handoff.
+- Ensure commits are signed with a GitHub-registered SSH/GPG signing key so they satisfy
+  `main`'s `required_signatures` rule without weakening repository rules.
+- Pin Render's static docs site and application image (and pause automated Render deploys)
+  before merging to `main` while Render remains a rollback target.
+- Review and approve live Cloudflare Beta/production cutover, secrets provisioning, external
+  PostgreSQL connectivity from Cloudflare Containers, callback URLs, DNS reversal, and Render
+  background ownership handoff.

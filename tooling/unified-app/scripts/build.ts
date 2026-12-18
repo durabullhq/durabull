@@ -1,19 +1,50 @@
-import { cp, mkdir, readdir, rm } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 const root = resolve(import.meta.dir, '../../..')
 const unifiedDir = resolve(root, 'tooling/unified-app')
 const staging = resolve(unifiedDir, '.build')
 
-async function run(args: string[], cwd = root) {
-  const child = Bun.spawn(args, { cwd, stdout: 'inherit', stderr: 'inherit' })
+async function run(args: string[], cwd = root, extraEnv?: Record<string, string>) {
+  const child = Bun.spawn(args, {
+    cwd,
+    stdout: 'inherit',
+    stderr: 'inherit',
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+  })
   if (await child.exited) throw new Error(`Failed: ${args.join(' ')}`)
+}
+
+async function resolveGitSha(): Promise<string | undefined> {
+  const child = Bun.spawn(['git', 'rev-parse', 'HEAD'], {
+    cwd: root,
+    stdout: 'pipe',
+    stderr: 'ignore',
+  })
+  const output = (await new Response(child.stdout).text()).trim()
+  return (await child.exited) === 0 && output.length > 0 ? output : undefined
+}
+
+const rootPackage = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')) as {
+  version?: string
+}
+const buildMetadata = {
+  DURABULL_APP_VERSION:
+    process.env.DURABULL_APP_VERSION?.trim() || rootPackage.version || '0.0.0',
+  DURABULL_BUILD_ID:
+    process.env.DURABULL_BUILD_ID?.trim() ||
+    process.env.GITHUB_SHA?.trim() ||
+    (await resolveGitSha()) ||
+    rootPackage.version ||
+    '0.0.0',
+  DURABULL_BUILD_TIME: process.env.DURABULL_BUILD_TIME?.trim() || new Date().toISOString(),
+  DURABULL_RELEASE_CHANNEL: process.env.DURABULL_RELEASE_CHANNEL?.trim() || 'stable',
 }
 
 // Build both artifacts: existing Render/Electron SPA and the unified Start public+dashboard app.
 if (!process.argv.includes('--reuse-verified-ui')) {
-  await run(['bun', 'run', 'build'], resolve(root, 'apps/web'))
-  await run(['bun', 'run', 'build:start'], resolve(root, 'apps/web'))
+  await run(['bun', 'run', 'build'], resolve(root, 'apps/web'), buildMetadata)
+  await run(['bun', 'run', 'build:start'], resolve(root, 'apps/web'), buildMetadata)
 }
 
 await rm(staging, { recursive: true, force: true })
@@ -34,6 +65,10 @@ for (const artifact of ['dist', 'dist-start']) {
     recursive: true,
   })
 }
+await Bun.write(
+  resolve(staging, 'artifacts/web/dist-start/build-info.json'),
+  JSON.stringify(buildMetadata, null, 2)
+)
 
 // Keep Render's schema intact until its rollback window is explicitly retired.
 // Do not edit historical SQL or mark the deferred destructive migration as applied.

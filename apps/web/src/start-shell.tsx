@@ -6,7 +6,12 @@ export function StartShell({ children }: { children: ReactNode }) {
     select: (matches) => matches.some((match) => match.routeId.startsWith('/~marketing')),
   })
   return (
-    <html lang="en" className={marketing ? 'dark' : undefined} suppressHydrationWarning>
+    <html
+      lang="en"
+      className={marketing ? 'dark' : undefined}
+      data-surface={marketing ? 'marketing' : 'dashboard'}
+      suppressHydrationWarning
+    >
       <head>
         <HeadContent />
         {!marketing && (

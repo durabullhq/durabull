@@ -19,10 +19,19 @@ export function isMarketingHost(hostname: string): boolean {
   return configuredMarketingHosts().includes(normalized)
 }
 
+function isMarketingSurface(hostname: string): boolean {
+  if (typeof document !== 'undefined') {
+    const surface = document.documentElement?.dataset?.surface
+    if (surface === 'marketing') return true
+    if (surface === 'dashboard') return false
+  }
+  return isMarketingHost(hostname)
+}
+
 export const marketingRewrite = {
   input: ({ url }: { url: URL }) => {
     if (
-      isMarketingHost(url.hostname) &&
+      isMarketingSurface(url.hostname) &&
       !url.pathname.startsWith(`${MARKETING_ROUTE_PREFIX}/`) &&
       url.pathname !== MARKETING_ROUTE_PREFIX
     ) {

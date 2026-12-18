@@ -90,9 +90,7 @@ export async function generateEditorialImages(outputRoot: string) {
           position: 'relative',
         }}
       >
-        <div
-          style={{ display: 'flex', flexDirection: 'column', width: 800, position: 'relative' }}
-        >
+        <div style={{ display: 'flex', flexDirection: 'column', width: 800, position: 'relative' }}>
           <div
             style={{
               display: 'flex',

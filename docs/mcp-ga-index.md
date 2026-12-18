@@ -23,7 +23,7 @@ completed production gates. Run the release checklist for each release.
 | 6 | [Operations runbook](./mcp-operations-runbook.md) | Operators (day 2) |
 | 7 | [OAuth operator guide](./mcp-oauth-operator.md) | Operators, integrators |
 
-User-facing tool/scopes table: [MCP Server](../apps/docs/content/documentation/integrations/mcp-server.mdx).
+User-facing tool/scopes table: [MCP Server](../apps/web/content/documentation/integrations/mcp-server.mdx).
 
 ## Quick links
 

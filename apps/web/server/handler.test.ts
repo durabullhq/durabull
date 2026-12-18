@@ -107,3 +107,103 @@ test('hashed assets, HEAD, missing files and traversal stay separate from page f
   }
   expect((await handler(new Request('http://localhost/%ZZ'))).status).toBe(400)
 })
+
+test('marketing blocks open redirects, redirects www to apex in one hop, and marks non-canonical hosts noindex', async () => {
+  const marketing = join(directory, 'marketing-security')
+  await mkdir(marketing, { recursive: true })
+  await writeFile(join(marketing, 'video.mp4'), '0123456789abcdef')
+
+  const previousHosts = process.env.DURABULL_MARKETING_HOSTS
+  process.env.DURABULL_MARKETING_HOSTS = 'durabull.io,www.durabull.io,beta.durabull.io'
+  try {
+    const handler = createUnifiedHandler({
+      clientDirectory: directory,
+      marketingDirectory: marketing,
+      api: () => new Response('backend'),
+      pages: () => Response.redirect('https://durabull.io/pricing/', 302),
+    })
+
+    for (const evilPath of [
+      '//evil',
+      '//example.invalid/landing?x=1',
+      '//3232235777',
+      '/\\evil',
+      '/%2f%2fevil',
+      '/%5cevil',
+    ]) {
+      const response = await handler(new Request(`https://durabull.io${evilPath}`))
+      expect(response.status).toBe(404)
+      expect(response.headers.get('Location')).toBeNull()
+    }
+
+    const wwwRoot = await handler(new Request('https://www.durabull.io/pricing?ref=nav'))
+    expect(wwwRoot.status).toBe(301)
+    expect(wwwRoot.headers.get('Location')).toBe('https://durabull.io/pricing/?ref=nav')
+
+    // Immutable Response.redirect from pages() must not throw when headers are set.
+    const betaPage = await handler(new Request('https://beta.durabull.io/about/'))
+    expect(betaPage.status).toBe(302)
+    expect(betaPage.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(betaPage.headers.get('X-Robots-Tag')).toBe('noindex, nofollow')
+
+    const canonicalPage = await handler(new Request('https://durabull.io/about/'))
+    expect(canonicalPage.headers.get('X-Robots-Tag')).toBeNull()
+  } finally {
+    if (previousHosts === undefined) delete process.env.DURABULL_MARKETING_HOSTS
+    else process.env.DURABULL_MARKETING_HOSTS = previousHosts
+  }
+})
+
+test('static files support ETag/304 and HTTP Range/206/416', async () => {
+  const marketing = join(directory, 'marketing-range')
+  await mkdir(marketing, { recursive: true })
+  await writeFile(join(marketing, 'sample.mp4'), '0123456789abcdef')
+
+  const handler = createUnifiedHandler({
+    clientDirectory: directory,
+    marketingDirectory: marketing,
+    api: () => new Response('backend'),
+    pages: () => new Response('page'),
+  })
+
+  const full = await handler(new Request('https://durabull.io/sample.mp4'))
+  expect(full.status).toBe(200)
+  expect(full.headers.get('Accept-Ranges')).toBe('bytes')
+  const etag = full.headers.get('ETag')
+  expect(etag).toMatch(/^W\/"16-\d+"$/)
+
+  const notModified = await handler(
+    new Request('https://durabull.io/sample.mp4', { headers: { 'If-None-Match': etag! } })
+  )
+  expect(notModified.status).toBe(304)
+  expect(notModified.headers.get('ETag')).toBe(etag)
+
+  const partial = await handler(
+    new Request('https://durabull.io/sample.mp4', { headers: { Range: 'bytes=2-5' } })
+  )
+  expect(partial.status).toBe(206)
+  expect(partial.headers.get('Content-Range')).toBe('bytes 2-5/16')
+  expect(await partial.text()).toBe('2345')
+
+  const suffix = await handler(
+    new Request('https://durabull.io/sample.mp4', { headers: { Range: 'bytes=-4' } })
+  )
+  expect(suffix.status).toBe(206)
+  expect(suffix.headers.get('Content-Range')).toBe('bytes 12-15/16')
+  expect(await suffix.text()).toBe('cdef')
+
+  const headPartial = await handler(
+    new Request('https://durabull.io/sample.mp4', {
+      method: 'HEAD',
+      headers: { Range: 'bytes=0-3' },
+    })
+  )
+  expect(headPartial.status).toBe(206)
+  expect(await headPartial.text()).toBe('')
+
+  const unsatisfiable = await handler(
+    new Request('https://durabull.io/sample.mp4', { headers: { Range: 'bytes=99-120' } })
+  )
+  expect(unsatisfiable.status).toBe(416)
+  expect(unsatisfiable.headers.get('Content-Range')).toBe('bytes */16')
+})

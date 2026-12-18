@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { collectContainerEnv, shouldKeepContainerAwake } from './env-allowlist'
+import {
+  collectContainerEnv,
+  isContainerFenced,
+  sanitizeForwardRequest,
+  shouldKeepContainerAwake,
+} from './env-allowlist'
 
 describe('Cloudflare container lifecycle helpers', () => {
   test('forwards only allowlisted string env vars and defaults safety flags', () => {
@@ -30,10 +35,34 @@ describe('Cloudflare container lifecycle helpers', () => {
     expect(collected.DURABULL_WEB_RUNTIME).toBe('spa')
   })
 
-  test('keeps container awake by default and allows sleep only in background-disabled standby', () => {
+  test('keeps container awake by default and allows sleep in standby or fenced rollback', () => {
     expect(shouldKeepContainerAwake({})).toBe(true)
     expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: 'true' })).toBe(true)
     expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: 'false' })).toBe(false)
     expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: '0' })).toBe(false)
+    expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: 'n' })).toBe(false)
+    expect(shouldKeepContainerAwake({ DURABULL_CONTAINER_FENCED: 'true' })).toBe(false)
+    expect(isContainerFenced({ DURABULL_CONTAINER_FENCED: 'true' })).toBe(true)
+    expect(isContainerFenced({})).toBe(false)
+  })
+
+  test('strips cf-container-target-port at Worker ingress without mutating auth or body', async () => {
+    const original = new Request('https://app-beta.durabull.io/api/billing/webhook', {
+      method: 'POST',
+      headers: {
+        'cf-container-target-port': '9999',
+        authorization: 'Bearer test-token',
+        cookie: 'session=abc',
+      },
+      body: '{"raw": true}',
+    })
+    const sanitized = sanitizeForwardRequest(original)
+    expect(sanitized.headers.has('cf-container-target-port')).toBe(false)
+    expect(sanitized.headers.get('authorization')).toBe('Bearer test-token')
+    expect(sanitized.headers.get('cookie')).toBe('session=abc')
+    expect(await sanitized.text()).toBe('{"raw": true}')
+
+    const clean = new Request('https://app-beta.durabull.io/api/health')
+    expect(sanitizeForwardRequest(clean)).toBe(clean)
   })
 })

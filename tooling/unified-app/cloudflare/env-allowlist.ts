@@ -86,8 +86,28 @@ export function collectContainerEnv(
 }
 
 export function shouldKeepContainerAwake(env: Record<string, unknown>): boolean {
+  if (isContainerFenced(env)) return false
   const raw = env.DURABULL_BACKGROUND_ENABLED
   if (typeof raw !== 'string') return true
   const normalized = raw.trim().toLowerCase()
-  return !['false', '0', 'no', 'off'].includes(normalized)
+  return !['false', '0', 'no', 'n', 'off'].includes(normalized)
+}
+
+export function isContainerFenced(env: Record<string, unknown>): boolean {
+  const raw = env.DURABULL_CONTAINER_FENCED
+  if (typeof raw !== 'string') return false
+  return ['true', '1', 'yes', 'y', 'on'].includes(raw.trim().toLowerCase())
+}
+
+/**
+ * Strip internal @cloudflare/containers routing headers at Worker ingress so
+ * untrusted callers cannot redirect requests away from defaultPort (3000).
+ */
+export function sanitizeForwardRequest(request: Request): Request {
+  if (!request.headers.has('cf-container-target-port')) {
+    return request
+  }
+  const headers = new Headers(request.headers)
+  headers.delete('cf-container-target-port')
+  return new Request(request, { headers })
 }

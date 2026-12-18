@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "test:docker": "bun scripts/local-proof.ts",
     "test:browser": "node scripts/browser-proof.cjs",
     "test:worker": "bun test cloudflare/worker.test.ts",

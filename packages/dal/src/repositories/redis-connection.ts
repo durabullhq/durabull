@@ -337,4 +337,17 @@ export const redisConnectionRepository = {
       )
     return result.length
   },
+
+  /**
+   * Verify that the configured DURABULL_REDIS_URL_ENCRYPTION_KEY can decrypt an
+   * existing connection row. Fails fast on startup when a secondary/beta deployment
+   * connects to a shared PostgreSQL database with a mismatched encryption key.
+   */
+  async verifyEncryptionKeyParity(): Promise<void> {
+    if (shouldUseEnvConnections()) return
+    const db = await getDb()
+    const [sample] = await db.select({ url: redisConnection.url }).from(redisConnection).limit(1)
+    if (!sample) return
+    decryptRedisUrl(sample.url)
+  },
 }

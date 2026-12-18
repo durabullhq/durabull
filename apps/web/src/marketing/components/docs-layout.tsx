@@ -5,7 +5,6 @@ import { RootProvider } from 'fumadocs-ui/provider/base'
 import type { ReactNode } from 'react'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 import { docsSource } from '@/marketing/lib/docs-source'
-import '@/marketing/styles/docs-overrides.css'
 
 const fumadocsFramework = {
   usePathname: () => useLocation().pathname.replace(/^\/~marketing/, '') || '/',
