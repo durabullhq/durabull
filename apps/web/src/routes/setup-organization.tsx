@@ -203,9 +203,12 @@ function SetupOrganizationPage() {
       })
 
       if (result?.id) {
-        // Set the new organization as active
+        // Set the new organization as active and refresh the cached organization list
+        // before navigating so the index route cannot read a stale empty list.
         await setActiveOrganization.mutateAsync(result.id)
+        await queryClient.refetchQueries({ queryKey: organizationKeys.all })
         if (continueTo) navigate({ href: continueTo })
+        else if (result.slug) navigate({ to: '/$orgSlug', params: { orgSlug: result.slug } })
         else navigate({ to: '/' })
       }
     } catch (err) {

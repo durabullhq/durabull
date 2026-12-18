@@ -149,7 +149,7 @@ try {
       '--platform',
       'linux/amd64',
       '--memory',
-      '2g',
+      '1g',
       '--cpus',
       '1',
       '-p',
@@ -230,6 +230,99 @@ try {
         publicPage.ok && (await publicPage.text()).includes('Agentic operations'),
         'Combined image public SSR failed'
       )
+      // Verify background alert monitor fires inside the unified container and persists across restart
+      const ruleRes = await actor(`/api/c/${connectionId}/alerts/rules`, {
+        name: 'Unified Background Proof',
+        type: 'redis_health',
+        config: { metric: 'used_memory_megabytes', threshold: 0.1 },
+        cooldownMinutes: 1,
+        enabled: true,
+      })
+      assert(ruleRes.status === 201, `Could not create alert rule: ${ruleRes.status}`)
+      const { rule } = (await ruleRes.json()) as { rule: { id: string } }
+      let fired = false
+      // Alert monitor includes up to 30s random startup jitter (MAX_STARTUP_JITTER_MS).
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const eventsRes = await actor(`/api/c/${connectionId}/alerts/events`)
+        if (eventsRes.ok) {
+          const payload = (await eventsRes.json()) as {
+            events?: Array<{ alertRuleId?: string }>
+          }
+          if (payload.events?.some((e) => e.alertRuleId === rule.id)) {
+            fired = true
+            break
+          }
+        }
+        await Bun.sleep(500)
+      }
+      assert(fired, 'Background alert monitor did not fire within 40s')
+      // Clean restart recovery check on the unified candidate image
+      await stop()
+      await start(candidate)
+      const postRestartEvents = await actor(`/api/c/${connectionId}/alerts/events`)
+      assert(postRestartEvents.ok, 'Alert events unavailable after container restart')
+      const postRestartPayload = (await postRestartEvents.json()) as {
+        events?: Array<{ alertRuleId?: string }>
+      }
+      assert(
+        postRestartPayload.events?.some((e) => e.alertRuleId === rule.id),
+        'Alert event lost after restart'
+      )
+      console.log('PASS background alert monitoring + clean restart recovery')
+
+      // Verify SEO, LLM, search, editorial images, Storybook /ui/, redirects, and 404 parity
+      const robots = await fetch(marketingOrigin + '/robots.txt')
+      assert(robots.ok && (await robots.text()).includes('sitemap.xml'), '/robots.txt failed')
+      const sitemap = await fetch(marketingOrigin + '/sitemap.xml')
+      assert(sitemap.ok && (await sitemap.text()).includes('<urlset'), '/sitemap.xml failed')
+      const llms = await fetch(marketingOrigin + '/llms.txt')
+      assert(llms.ok && (await llms.text()).includes('# Durabull'), '/llms.txt failed')
+      const llmsFull = await fetch(marketingOrigin + '/llms-full.txt')
+      assert(llmsFull.ok && (await llmsFull.text()).length > 1000, '/llms-full.txt failed')
+      const searchApi = await fetch(marketingOrigin + '/api/search')
+      assert(
+        searchApi.ok && searchApi.headers.get('content-type')?.includes('application/json'),
+        '/api/search failed'
+      )
+      await searchApi.json()
+      const searchJson = await fetch(marketingOrigin + '/search-index.json')
+      assert(searchJson.ok, '/search-index.json failed')
+      await searchJson.json()
+      const mcpHtml = await fetch(marketingOrigin + '/mcp-app.html')
+      assert(mcpHtml.ok && (await mcpHtml.text()).includes('<html'), '/mcp-app.html failed')
+      const ogPng = await fetch(marketingOrigin + '/images/editorial/compare.png')
+      assert(
+        ogPng.ok && ogPng.headers.get('content-type')?.includes('image/png'),
+        '/images/editorial/compare.png failed'
+      )
+      const uiRedirect = await fetch(marketingOrigin + '/ui?path=/story/x', { redirect: 'manual' })
+      assert(
+        uiRedirect.status === 308 && uiRedirect.headers.get('location') === '/ui/?path=/story/x',
+        '/ui redirect failed'
+      )
+      const uiIndex = await fetch(marketingOrigin + '/ui/')
+      assert(uiIndex.ok && (await uiIndex.text()).includes('<!DOCTYPE html'), '/ui/ failed')
+      const uiMeta = await fetch(marketingOrigin + '/ui/index.json')
+      assert(uiMeta.ok, '/ui/index.json failed')
+      const mcpRedirect = await fetch(marketingOrigin + '/mcp?source=proof', { redirect: 'manual' })
+      assert(
+        mcpRedirect.status === 308 &&
+          mcpRedirect.headers.get('location') === '/mcp/?source=proof',
+        '/mcp trailing-slash redirect failed'
+      )
+      const missingPublic = await fetch(marketingOrigin + '/nonexistent-public-route/')
+      assert(missingPublic.status === 404, `Expected 404 on unknown public route, got ${missingPublic.status}`)
+      const internalPrefix = await fetch(marketingOrigin + '/~marketing/')
+      assert(internalPrefix.status === 404, 'Internal /~marketing/ prefix should return 404')
+      const memUsage = await command([
+        'docker',
+        'stats',
+        '--no-stream',
+        '--format',
+        '{{.MemUsage}}',
+        backend,
+      ])
+      console.log('PASS public artifacts, /ui/, redirects, 404; container memory:', memUsage)
     },
   })
   await exerciseApi(origin, tlsRedisUrl, 'unused-local-token', {

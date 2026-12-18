@@ -1,11 +1,9 @@
-import { pages } from 'virtual:durabull-marketing'
 import { createFileRoute } from '@tanstack/react-router'
-import { marketingHead } from '../../marketing/metadata'
+import { marketingHead } from '@/marketing/lib/metadata'
+import HomePage, { metadata } from '@/marketing/pages/home'
+
 export const Route = createFileRoute('/~marketing/')({
   ssr: true,
-  head: () => marketingHead(pages['/'].metadata),
-  component: () => {
-    const Page = pages['/'].component
-    return <Page />
-  },
+  head: () => marketingHead(metadata),
+  component: HomePage,
 })

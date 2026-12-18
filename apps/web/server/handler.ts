@@ -1,5 +1,5 @@
 import { resolve, sep } from 'node:path'
-import { isMarketingHost } from '../marketing/hosts'
+import { isMarketingHost } from '../src/marketing/lib/hosts'
 
 type FetchHandler = (request: Request) => Response | Promise<Response>
 

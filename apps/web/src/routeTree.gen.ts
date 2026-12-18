@@ -9,89 +9,81 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as Char126marketingRouteImport } from './routes/~marketing'
-import { Route as SignupRouteImport } from './routes/signup'
-import { Route as SetupOrganizationRouteImport } from './routes/setup-organization'
-import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as LoginRouteImport } from './routes/login'
-import { Route as ConsentRouteImport } from './routes/consent'
-import { Route as AuthErrorRouteImport } from './routes/auth-error'
-import { Route as OrgSlugRouteImport } from './routes/$orgSlug'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as Char126marketingIndexRouteImport } from './routes/~marketing.index'
+import { Route as OrgSlugRouteImport } from './routes/$orgSlug'
+import { Route as AuthErrorRouteImport } from './routes/auth-error'
+import { Route as ConsentRouteImport } from './routes/consent'
+import { Route as LoginRouteImport } from './routes/login'
+import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SetupOrganizationRouteImport } from './routes/setup-organization'
+import { Route as SignupRouteImport } from './routes/signup'
+import { Route as Char126marketingRouteImport } from './routes/~marketing'
 import { Route as OrgSlugIndexRouteImport } from './routes/$orgSlug.index'
-import { Route as Char126marketingSplatRouteImport } from './routes/~marketing.$'
-import { Route as SlackInstallRouteImport } from './routes/slack.install'
-import { Route as InviteInvitationIdRouteImport } from './routes/invite.$invitationId'
-import { Route as OrgSlugWorkersRouteImport } from './routes/$orgSlug.workers'
-import { Route as OrgSlugTeamRouteImport } from './routes/$orgSlug.team'
-import { Route as OrgSlugSettingsRouteImport } from './routes/$orgSlug.settings'
-import { Route as OrgSlugScheduledJobsRouteImport } from './routes/$orgSlug.scheduled-jobs'
-import { Route as OrgSlugRedisKeysRouteImport } from './routes/$orgSlug.redis-keys'
-import { Route as OrgSlugConnectionsRouteImport } from './routes/$orgSlug.connections'
-import { Route as OrgSlugAnalyticsRouteImport } from './routes/$orgSlug.analytics'
 import { Route as OrgSlugAlertsRouteImport } from './routes/$orgSlug.alerts'
-import { Route as OrgSlugSettingsIndexRouteImport } from './routes/$orgSlug.settings.index'
-import { Route as OrgSlugSettingsTeamRouteImport } from './routes/$orgSlug.settings.team'
-import { Route as OrgSlugSettingsServiceAccountsRouteImport } from './routes/$orgSlug.settings.service-accounts'
-import { Route as OrgSlugSettingsIntegrationsRouteImport } from './routes/$orgSlug.settings.integrations'
-import { Route as OrgSlugSettingsDestinationsRouteImport } from './routes/$orgSlug.settings.destinations'
-import { Route as OrgSlugSettingsConnectionsRouteImport } from './routes/$orgSlug.settings.connections'
-import { Route as OrgSlugSettingsBillingRouteImport } from './routes/$orgSlug.settings.billing'
-import { Route as OrgSlugSettingsAuthenticationRouteImport } from './routes/$orgSlug.settings.authentication'
-import { Route as OrgSlugSettingsAppearanceRouteImport } from './routes/$orgSlug.settings.appearance'
-import { Route as OrgSlugSettingsAboutRouteImport } from './routes/$orgSlug.settings.about'
+import { Route as OrgSlugAnalyticsRouteImport } from './routes/$orgSlug.analytics'
+import { Route as OrgSlugConnectionsRouteImport } from './routes/$orgSlug.connections'
+import { Route as OrgSlugRedisKeysRouteImport } from './routes/$orgSlug.redis-keys'
+import { Route as OrgSlugScheduledJobsRouteImport } from './routes/$orgSlug.scheduled-jobs'
+import { Route as OrgSlugSettingsRouteImport } from './routes/$orgSlug.settings'
+import { Route as OrgSlugTeamRouteImport } from './routes/$orgSlug.team'
+import { Route as OrgSlugWorkersRouteImport } from './routes/$orgSlug.workers'
+import { Route as InviteInvitationIdRouteImport } from './routes/invite.$invitationId'
+import { Route as SlackInstallRouteImport } from './routes/slack.install'
+import { Route as Char126marketingIndexRouteImport } from './routes/~marketing.index'
+import { Route as Char126marketingAboutRouteImport } from './routes/~marketing.about'
+import { Route as Char126marketingApiReferenceRouteImport } from './routes/~marketing.api-reference'
+import { Route as Char126marketingChangelogRouteImport } from './routes/~marketing.changelog'
+import { Route as Char126marketingCommunityRouteImport } from './routes/~marketing.community'
+import { Route as Char126marketingContactRouteImport } from './routes/~marketing.contact'
+import { Route as Char126marketingDocsRouteImport } from './routes/~marketing.docs'
+import { Route as Char126marketingDocumentationRouteImport } from './routes/~marketing.documentation'
+import { Route as Char126marketingFaqRouteImport } from './routes/~marketing.faq'
+import { Route as Char126marketingFeaturesRouteImport } from './routes/~marketing.features'
+import { Route as Char126marketingMcpRouteImport } from './routes/~marketing.mcp'
+import { Route as Char126marketingPricingRouteImport } from './routes/~marketing.pricing'
+import { Route as Char126marketingPrivacyRouteImport } from './routes/~marketing.privacy'
+import { Route as Char126marketingProductRouteImport } from './routes/~marketing.product'
+import { Route as Char126marketingRoadmapRouteImport } from './routes/~marketing.roadmap'
+import { Route as Char126marketingTermsRouteImport } from './routes/~marketing.terms'
 import { Route as OrgSlugCConnectionIdRouteImport } from './routes/$orgSlug.c.$connectionId'
+import { Route as OrgSlugSettingsIndexRouteImport } from './routes/$orgSlug.settings.index'
+import { Route as OrgSlugSettingsAboutRouteImport } from './routes/$orgSlug.settings.about'
+import { Route as OrgSlugSettingsAppearanceRouteImport } from './routes/$orgSlug.settings.appearance'
+import { Route as OrgSlugSettingsAuthenticationRouteImport } from './routes/$orgSlug.settings.authentication'
+import { Route as OrgSlugSettingsBillingRouteImport } from './routes/$orgSlug.settings.billing'
+import { Route as OrgSlugSettingsConnectionsRouteImport } from './routes/$orgSlug.settings.connections'
+import { Route as OrgSlugSettingsDestinationsRouteImport } from './routes/$orgSlug.settings.destinations'
+import { Route as OrgSlugSettingsIntegrationsRouteImport } from './routes/$orgSlug.settings.integrations'
+import { Route as OrgSlugSettingsServiceAccountsRouteImport } from './routes/$orgSlug.settings.service-accounts'
+import { Route as OrgSlugSettingsTeamRouteImport } from './routes/$orgSlug.settings.team'
+import { Route as Char126marketingAlternativesSlugRouteImport } from './routes/~marketing.alternatives.$slug'
+import { Route as Char126marketingBlogIndexRouteImport } from './routes/~marketing.blog.index'
+import { Route as Char126marketingBlogSlugRouteImport } from './routes/~marketing.blog.$slug'
+import { Route as Char126marketingCompareIndexRouteImport } from './routes/~marketing.compare.index'
+import { Route as Char126marketingCompareSlugRouteImport } from './routes/~marketing.compare.$slug'
+import { Route as Char126marketingDocumentationIndexRouteImport } from './routes/~marketing.documentation.index'
+import { Route as Char126marketingDocumentationSplatRouteImport } from './routes/~marketing.documentation.$'
+import { Route as Char126marketingIntegrationsSlackRouteImport } from './routes/~marketing.integrations.slack'
 import { Route as OrgSlugCConnectionIdIndexRouteImport } from './routes/$orgSlug.c.$connectionId.index'
-import { Route as OrgSlugCConnectionIdWorkersRouteImport } from './routes/$orgSlug.c.$connectionId.workers'
-import { Route as OrgSlugCConnectionIdScheduledJobsRouteImport } from './routes/$orgSlug.c.$connectionId.scheduled-jobs'
-import { Route as OrgSlugCConnectionIdRedisKeysRouteImport } from './routes/$orgSlug.c.$connectionId.redis-keys'
-import { Route as OrgSlugCConnectionIdAnalyticsRouteImport } from './routes/$orgSlug.c.$connectionId.analytics'
 import { Route as OrgSlugCConnectionIdAlertsRouteImport } from './routes/$orgSlug.c.$connectionId.alerts'
+import { Route as OrgSlugCConnectionIdAnalyticsRouteImport } from './routes/$orgSlug.c.$connectionId.analytics'
+import { Route as OrgSlugCConnectionIdRedisKeysRouteImport } from './routes/$orgSlug.c.$connectionId.redis-keys'
+import { Route as OrgSlugCConnectionIdScheduledJobsRouteImport } from './routes/$orgSlug.c.$connectionId.scheduled-jobs'
+import { Route as OrgSlugCConnectionIdWorkersRouteImport } from './routes/$orgSlug.c.$connectionId.workers'
 import { Route as OrgSlugCConnectionIdAlertsIndexRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.index'
-import { Route as OrgSlugCConnectionIdQueuesQueueNameRouteImport } from './routes/$orgSlug.c.$connectionId.queues.$queueName'
-import { Route as OrgSlugCConnectionIdAlertsNewRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.new'
-import { Route as OrgSlugCConnectionIdAlertsDestinationsRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.destinations'
 import { Route as OrgSlugCConnectionIdAlertsRuleIdRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.$ruleId'
+import { Route as OrgSlugCConnectionIdAlertsDestinationsRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.destinations'
+import { Route as OrgSlugCConnectionIdAlertsNewRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.new'
+import { Route as OrgSlugCConnectionIdQueuesQueueNameRouteImport } from './routes/$orgSlug.c.$connectionId.queues.$queueName'
 import { Route as OrgSlugCConnectionIdAlertsRulesIndexRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.rules.index'
 import { Route as OrgSlugCConnectionIdAlertsRulesRuleIdRouteImport } from './routes/$orgSlug.c.$connectionId.alerts.rules.$ruleId'
-import { Route as OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRouteImport } from './routes/$orgSlug.c.$connectionId.queues.$queueName_.scheduled-jobs.new'
-import { Route as OrgSlugCConnectionIdQueuesQueueNameScheduledJobsSchedulerIdRouteImport } from './routes/$orgSlug.c.$connectionId.queues.$queueName_.scheduled-jobs.$schedulerId'
 import { Route as OrgSlugCConnectionIdQueuesQueueNameJobsJobIdRouteImport } from './routes/$orgSlug.c.$connectionId.queues.$queueName_.jobs.$jobId'
+import { Route as OrgSlugCConnectionIdQueuesQueueNameScheduledJobsSchedulerIdRouteImport } from './routes/$orgSlug.c.$connectionId.queues.$queueName_.scheduled-jobs.$schedulerId'
+import { Route as OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRouteImport } from './routes/$orgSlug.c.$connectionId.queues.$queueName_.scheduled-jobs.new'
 
-const Char126marketingRoute = Char126marketingRouteImport.update({
-  id: '/~marketing',
-  path: '/~marketing',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SignupRoute = SignupRouteImport.update({
-  id: '/signup',
-  path: '/signup',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SetupOrganizationRoute = SetupOrganizationRouteImport.update({
-  id: '/setup-organization',
-  path: '/setup-organization',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SettingsRoute = SettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LoginRoute = LoginRouteImport.update({
-  id: '/login',
-  path: '/login',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ConsentRoute = ConsentRouteImport.update({
-  id: '/consent',
-  path: '/consent',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AuthErrorRoute = AuthErrorRouteImport.update({
-  id: '/auth-error',
-  path: '/auth-error',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OrgSlugRoute = OrgSlugRouteImport.update({
@@ -99,69 +91,44 @@ const OrgSlugRoute = OrgSlugRouteImport.update({
   path: '/$orgSlug',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const AuthErrorRoute = AuthErrorRouteImport.update({
+  id: '/auth-error',
+  path: '/auth-error',
   getParentRoute: () => rootRouteImport,
 } as any)
-const Char126marketingIndexRoute = Char126marketingIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => Char126marketingRoute,
+const ConsentRoute = ConsentRouteImport.update({
+  id: '/consent',
+  path: '/consent',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetupOrganizationRoute = SetupOrganizationRouteImport.update({
+  id: '/setup-organization',
+  path: '/setup-organization',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignupRoute = SignupRouteImport.update({
+  id: '/signup',
+  path: '/signup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const Char126marketingRoute = Char126marketingRouteImport.update({
+  id: '/~marketing',
+  path: '/~marketing',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const OrgSlugIndexRoute = OrgSlugIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
-const Char126marketingSplatRoute = Char126marketingSplatRouteImport.update({
-  id: '/$',
-  path: '/$',
-  getParentRoute: () => Char126marketingRoute,
-} as any)
-const SlackInstallRoute = SlackInstallRouteImport.update({
-  id: '/slack/install',
-  path: '/slack/install',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InviteInvitationIdRoute = InviteInvitationIdRouteImport.update({
-  id: '/invite/$invitationId',
-  path: '/invite/$invitationId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const OrgSlugWorkersRoute = OrgSlugWorkersRouteImport.update({
-  id: '/workers',
-  path: '/workers',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
-const OrgSlugTeamRoute = OrgSlugTeamRouteImport.update({
-  id: '/team',
-  path: '/team',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
-const OrgSlugSettingsRoute = OrgSlugSettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
-const OrgSlugScheduledJobsRoute = OrgSlugScheduledJobsRouteImport.update({
-  id: '/scheduled-jobs',
-  path: '/scheduled-jobs',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
-const OrgSlugRedisKeysRoute = OrgSlugRedisKeysRouteImport.update({
-  id: '/redis-keys',
-  path: '/redis-keys',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
-const OrgSlugConnectionsRoute = OrgSlugConnectionsRouteImport.update({
-  id: '/connections',
-  path: '/connections',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
-const OrgSlugAnalyticsRoute = OrgSlugAnalyticsRouteImport.update({
-  id: '/analytics',
-  path: '/analytics',
   getParentRoute: () => OrgSlugRoute,
 } as any)
 const OrgSlugAlertsRoute = OrgSlugAlertsRouteImport.update({
@@ -169,26 +136,172 @@ const OrgSlugAlertsRoute = OrgSlugAlertsRouteImport.update({
   path: '/alerts',
   getParentRoute: () => OrgSlugRoute,
 } as any)
+const OrgSlugAnalyticsRoute = OrgSlugAnalyticsRouteImport.update({
+  id: '/analytics',
+  path: '/analytics',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
+const OrgSlugConnectionsRoute = OrgSlugConnectionsRouteImport.update({
+  id: '/connections',
+  path: '/connections',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
+const OrgSlugRedisKeysRoute = OrgSlugRedisKeysRouteImport.update({
+  id: '/redis-keys',
+  path: '/redis-keys',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
+const OrgSlugScheduledJobsRoute = OrgSlugScheduledJobsRouteImport.update({
+  id: '/scheduled-jobs',
+  path: '/scheduled-jobs',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
+const OrgSlugSettingsRoute = OrgSlugSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
+const OrgSlugTeamRoute = OrgSlugTeamRouteImport.update({
+  id: '/team',
+  path: '/team',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
+const OrgSlugWorkersRoute = OrgSlugWorkersRouteImport.update({
+  id: '/workers',
+  path: '/workers',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
+const InviteInvitationIdRoute = InviteInvitationIdRouteImport.update({
+  id: '/invite/$invitationId',
+  path: '/invite/$invitationId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SlackInstallRoute = SlackInstallRouteImport.update({
+  id: '/slack/install',
+  path: '/slack/install',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const Char126marketingIndexRoute = Char126marketingIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingAboutRoute = Char126marketingAboutRouteImport.update({
+  id: '/about',
+  path: '/about',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingApiReferenceRoute =
+  Char126marketingApiReferenceRouteImport.update({
+    id: '/api-reference',
+    path: '/api-reference',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingChangelogRoute =
+  Char126marketingChangelogRouteImport.update({
+    id: '/changelog',
+    path: '/changelog',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingCommunityRoute =
+  Char126marketingCommunityRouteImport.update({
+    id: '/community',
+    path: '/community',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingContactRoute = Char126marketingContactRouteImport.update({
+  id: '/contact',
+  path: '/contact',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingDocsRoute = Char126marketingDocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingDocumentationRoute =
+  Char126marketingDocumentationRouteImport.update({
+    id: '/documentation',
+    path: '/documentation',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingFaqRoute = Char126marketingFaqRouteImport.update({
+  id: '/faq',
+  path: '/faq',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingFeaturesRoute =
+  Char126marketingFeaturesRouteImport.update({
+    id: '/features',
+    path: '/features',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingMcpRoute = Char126marketingMcpRouteImport.update({
+  id: '/mcp',
+  path: '/mcp',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingPricingRoute = Char126marketingPricingRouteImport.update({
+  id: '/pricing',
+  path: '/pricing',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingPrivacyRoute = Char126marketingPrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingProductRoute = Char126marketingProductRouteImport.update({
+  id: '/product',
+  path: '/product',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingRoadmapRoute = Char126marketingRoadmapRouteImport.update({
+  id: '/roadmap',
+  path: '/roadmap',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const Char126marketingTermsRoute = Char126marketingTermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
+  getParentRoute: () => Char126marketingRoute,
+} as any)
+const OrgSlugCConnectionIdRoute = OrgSlugCConnectionIdRouteImport.update({
+  id: '/c/$connectionId',
+  path: '/c/$connectionId',
+  getParentRoute: () => OrgSlugRoute,
+} as any)
 const OrgSlugSettingsIndexRoute = OrgSlugSettingsIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => OrgSlugSettingsRoute,
 } as any)
-const OrgSlugSettingsTeamRoute = OrgSlugSettingsTeamRouteImport.update({
-  id: '/team',
-  path: '/team',
+const OrgSlugSettingsAboutRoute = OrgSlugSettingsAboutRouteImport.update({
+  id: '/about',
+  path: '/about',
   getParentRoute: () => OrgSlugSettingsRoute,
 } as any)
-const OrgSlugSettingsServiceAccountsRoute =
-  OrgSlugSettingsServiceAccountsRouteImport.update({
-    id: '/service-accounts',
-    path: '/service-accounts',
+const OrgSlugSettingsAppearanceRoute =
+  OrgSlugSettingsAppearanceRouteImport.update({
+    id: '/appearance',
+    path: '/appearance',
     getParentRoute: () => OrgSlugSettingsRoute,
   } as any)
-const OrgSlugSettingsIntegrationsRoute =
-  OrgSlugSettingsIntegrationsRouteImport.update({
-    id: '/integrations',
-    path: '/integrations',
+const OrgSlugSettingsAuthenticationRoute =
+  OrgSlugSettingsAuthenticationRouteImport.update({
+    id: '/authentication',
+    path: '/authentication',
+    getParentRoute: () => OrgSlugSettingsRoute,
+  } as any)
+const OrgSlugSettingsBillingRoute = OrgSlugSettingsBillingRouteImport.update({
+  id: '/billing',
+  path: '/billing',
+  getParentRoute: () => OrgSlugSettingsRoute,
+} as any)
+const OrgSlugSettingsConnectionsRoute =
+  OrgSlugSettingsConnectionsRouteImport.update({
+    id: '/connections',
+    path: '/connections',
     getParentRoute: () => OrgSlugSettingsRoute,
   } as any)
 const OrgSlugSettingsDestinationsRoute =
@@ -197,67 +310,75 @@ const OrgSlugSettingsDestinationsRoute =
     path: '/destinations',
     getParentRoute: () => OrgSlugSettingsRoute,
   } as any)
-const OrgSlugSettingsConnectionsRoute =
-  OrgSlugSettingsConnectionsRouteImport.update({
-    id: '/connections',
-    path: '/connections',
+const OrgSlugSettingsIntegrationsRoute =
+  OrgSlugSettingsIntegrationsRouteImport.update({
+    id: '/integrations',
+    path: '/integrations',
     getParentRoute: () => OrgSlugSettingsRoute,
   } as any)
-const OrgSlugSettingsBillingRoute = OrgSlugSettingsBillingRouteImport.update({
-  id: '/billing',
-  path: '/billing',
+const OrgSlugSettingsServiceAccountsRoute =
+  OrgSlugSettingsServiceAccountsRouteImport.update({
+    id: '/service-accounts',
+    path: '/service-accounts',
+    getParentRoute: () => OrgSlugSettingsRoute,
+  } as any)
+const OrgSlugSettingsTeamRoute = OrgSlugSettingsTeamRouteImport.update({
+  id: '/team',
+  path: '/team',
   getParentRoute: () => OrgSlugSettingsRoute,
 } as any)
-const OrgSlugSettingsAuthenticationRoute =
-  OrgSlugSettingsAuthenticationRouteImport.update({
-    id: '/authentication',
-    path: '/authentication',
-    getParentRoute: () => OrgSlugSettingsRoute,
+const Char126marketingAlternativesSlugRoute =
+  Char126marketingAlternativesSlugRouteImport.update({
+    id: '/alternatives/$slug',
+    path: '/alternatives/$slug',
+    getParentRoute: () => Char126marketingRoute,
   } as any)
-const OrgSlugSettingsAppearanceRoute =
-  OrgSlugSettingsAppearanceRouteImport.update({
-    id: '/appearance',
-    path: '/appearance',
-    getParentRoute: () => OrgSlugSettingsRoute,
+const Char126marketingBlogIndexRoute =
+  Char126marketingBlogIndexRouteImport.update({
+    id: '/blog/',
+    path: '/blog/',
+    getParentRoute: () => Char126marketingRoute,
   } as any)
-const OrgSlugSettingsAboutRoute = OrgSlugSettingsAboutRouteImport.update({
-  id: '/about',
-  path: '/about',
-  getParentRoute: () => OrgSlugSettingsRoute,
-} as any)
-const OrgSlugCConnectionIdRoute = OrgSlugCConnectionIdRouteImport.update({
-  id: '/c/$connectionId',
-  path: '/c/$connectionId',
-  getParentRoute: () => OrgSlugRoute,
-} as any)
+const Char126marketingBlogSlugRoute =
+  Char126marketingBlogSlugRouteImport.update({
+    id: '/blog/$slug',
+    path: '/blog/$slug',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingCompareIndexRoute =
+  Char126marketingCompareIndexRouteImport.update({
+    id: '/compare/',
+    path: '/compare/',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingCompareSlugRoute =
+  Char126marketingCompareSlugRouteImport.update({
+    id: '/compare/$slug',
+    path: '/compare/$slug',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
+const Char126marketingDocumentationIndexRoute =
+  Char126marketingDocumentationIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => Char126marketingDocumentationRoute,
+  } as any)
+const Char126marketingDocumentationSplatRoute =
+  Char126marketingDocumentationSplatRouteImport.update({
+    id: '/$',
+    path: '/$',
+    getParentRoute: () => Char126marketingDocumentationRoute,
+  } as any)
+const Char126marketingIntegrationsSlackRoute =
+  Char126marketingIntegrationsSlackRouteImport.update({
+    id: '/integrations/slack',
+    path: '/integrations/slack',
+    getParentRoute: () => Char126marketingRoute,
+  } as any)
 const OrgSlugCConnectionIdIndexRoute =
   OrgSlugCConnectionIdIndexRouteImport.update({
     id: '/',
     path: '/',
-    getParentRoute: () => OrgSlugCConnectionIdRoute,
-  } as any)
-const OrgSlugCConnectionIdWorkersRoute =
-  OrgSlugCConnectionIdWorkersRouteImport.update({
-    id: '/workers',
-    path: '/workers',
-    getParentRoute: () => OrgSlugCConnectionIdRoute,
-  } as any)
-const OrgSlugCConnectionIdScheduledJobsRoute =
-  OrgSlugCConnectionIdScheduledJobsRouteImport.update({
-    id: '/scheduled-jobs',
-    path: '/scheduled-jobs',
-    getParentRoute: () => OrgSlugCConnectionIdRoute,
-  } as any)
-const OrgSlugCConnectionIdRedisKeysRoute =
-  OrgSlugCConnectionIdRedisKeysRouteImport.update({
-    id: '/redis-keys',
-    path: '/redis-keys',
-    getParentRoute: () => OrgSlugCConnectionIdRoute,
-  } as any)
-const OrgSlugCConnectionIdAnalyticsRoute =
-  OrgSlugCConnectionIdAnalyticsRouteImport.update({
-    id: '/analytics',
-    path: '/analytics',
     getParentRoute: () => OrgSlugCConnectionIdRoute,
   } as any)
 const OrgSlugCConnectionIdAlertsRoute =
@@ -266,22 +387,40 @@ const OrgSlugCConnectionIdAlertsRoute =
     path: '/alerts',
     getParentRoute: () => OrgSlugCConnectionIdRoute,
   } as any)
+const OrgSlugCConnectionIdAnalyticsRoute =
+  OrgSlugCConnectionIdAnalyticsRouteImport.update({
+    id: '/analytics',
+    path: '/analytics',
+    getParentRoute: () => OrgSlugCConnectionIdRoute,
+  } as any)
+const OrgSlugCConnectionIdRedisKeysRoute =
+  OrgSlugCConnectionIdRedisKeysRouteImport.update({
+    id: '/redis-keys',
+    path: '/redis-keys',
+    getParentRoute: () => OrgSlugCConnectionIdRoute,
+  } as any)
+const OrgSlugCConnectionIdScheduledJobsRoute =
+  OrgSlugCConnectionIdScheduledJobsRouteImport.update({
+    id: '/scheduled-jobs',
+    path: '/scheduled-jobs',
+    getParentRoute: () => OrgSlugCConnectionIdRoute,
+  } as any)
+const OrgSlugCConnectionIdWorkersRoute =
+  OrgSlugCConnectionIdWorkersRouteImport.update({
+    id: '/workers',
+    path: '/workers',
+    getParentRoute: () => OrgSlugCConnectionIdRoute,
+  } as any)
 const OrgSlugCConnectionIdAlertsIndexRoute =
   OrgSlugCConnectionIdAlertsIndexRouteImport.update({
     id: '/',
     path: '/',
     getParentRoute: () => OrgSlugCConnectionIdAlertsRoute,
   } as any)
-const OrgSlugCConnectionIdQueuesQueueNameRoute =
-  OrgSlugCConnectionIdQueuesQueueNameRouteImport.update({
-    id: '/queues/$queueName',
-    path: '/queues/$queueName',
-    getParentRoute: () => OrgSlugCConnectionIdRoute,
-  } as any)
-const OrgSlugCConnectionIdAlertsNewRoute =
-  OrgSlugCConnectionIdAlertsNewRouteImport.update({
-    id: '/new',
-    path: '/new',
+const OrgSlugCConnectionIdAlertsRuleIdRoute =
+  OrgSlugCConnectionIdAlertsRuleIdRouteImport.update({
+    id: '/$ruleId',
+    path: '/$ruleId',
     getParentRoute: () => OrgSlugCConnectionIdAlertsRoute,
   } as any)
 const OrgSlugCConnectionIdAlertsDestinationsRoute =
@@ -290,11 +429,17 @@ const OrgSlugCConnectionIdAlertsDestinationsRoute =
     path: '/destinations',
     getParentRoute: () => OrgSlugCConnectionIdAlertsRoute,
   } as any)
-const OrgSlugCConnectionIdAlertsRuleIdRoute =
-  OrgSlugCConnectionIdAlertsRuleIdRouteImport.update({
-    id: '/$ruleId',
-    path: '/$ruleId',
+const OrgSlugCConnectionIdAlertsNewRoute =
+  OrgSlugCConnectionIdAlertsNewRouteImport.update({
+    id: '/new',
+    path: '/new',
     getParentRoute: () => OrgSlugCConnectionIdAlertsRoute,
+  } as any)
+const OrgSlugCConnectionIdQueuesQueueNameRoute =
+  OrgSlugCConnectionIdQueuesQueueNameRouteImport.update({
+    id: '/queues/$queueName',
+    path: '/queues/$queueName',
+    getParentRoute: () => OrgSlugCConnectionIdRoute,
   } as any)
 const OrgSlugCConnectionIdAlertsRulesIndexRoute =
   OrgSlugCConnectionIdAlertsRulesIndexRouteImport.update({
@@ -308,10 +453,10 @@ const OrgSlugCConnectionIdAlertsRulesRuleIdRoute =
     path: '/rules/$ruleId',
     getParentRoute: () => OrgSlugCConnectionIdAlertsRoute,
   } as any)
-const OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRoute =
-  OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRouteImport.update({
-    id: '/queues/$queueName_/scheduled-jobs/new',
-    path: '/queues/$queueName/scheduled-jobs/new',
+const OrgSlugCConnectionIdQueuesQueueNameJobsJobIdRoute =
+  OrgSlugCConnectionIdQueuesQueueNameJobsJobIdRouteImport.update({
+    id: '/queues/$queueName_/jobs/$jobId',
+    path: '/queues/$queueName/jobs/$jobId',
     getParentRoute: () => OrgSlugCConnectionIdRoute,
   } as any)
 const OrgSlugCConnectionIdQueuesQueueNameScheduledJobsSchedulerIdRoute =
@@ -322,10 +467,10 @@ const OrgSlugCConnectionIdQueuesQueueNameScheduledJobsSchedulerIdRoute =
       getParentRoute: () => OrgSlugCConnectionIdRoute,
     } as any,
   )
-const OrgSlugCConnectionIdQueuesQueueNameJobsJobIdRoute =
-  OrgSlugCConnectionIdQueuesQueueNameJobsJobIdRouteImport.update({
-    id: '/queues/$queueName_/jobs/$jobId',
-    path: '/queues/$queueName/jobs/$jobId',
+const OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRoute =
+  OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRouteImport.update({
+    id: '/queues/$queueName_/scheduled-jobs/new',
+    path: '/queues/$queueName/scheduled-jobs/new',
     getParentRoute: () => OrgSlugCConnectionIdRoute,
   } as any)
 
@@ -349,7 +494,21 @@ export interface FileRoutesByFullPath {
   '/$orgSlug/workers': typeof OrgSlugWorkersRoute
   '/invite/$invitationId': typeof InviteInvitationIdRoute
   '/slack/install': typeof SlackInstallRoute
-  '/~marketing/$': typeof Char126marketingSplatRoute
+  '/~marketing/about': typeof Char126marketingAboutRoute
+  '/~marketing/api-reference': typeof Char126marketingApiReferenceRoute
+  '/~marketing/changelog': typeof Char126marketingChangelogRoute
+  '/~marketing/community': typeof Char126marketingCommunityRoute
+  '/~marketing/contact': typeof Char126marketingContactRoute
+  '/~marketing/docs': typeof Char126marketingDocsRoute
+  '/~marketing/documentation': typeof Char126marketingDocumentationRouteWithChildren
+  '/~marketing/faq': typeof Char126marketingFaqRoute
+  '/~marketing/features': typeof Char126marketingFeaturesRoute
+  '/~marketing/mcp': typeof Char126marketingMcpRoute
+  '/~marketing/pricing': typeof Char126marketingPricingRoute
+  '/~marketing/privacy': typeof Char126marketingPrivacyRoute
+  '/~marketing/product': typeof Char126marketingProductRoute
+  '/~marketing/roadmap': typeof Char126marketingRoadmapRoute
+  '/~marketing/terms': typeof Char126marketingTermsRoute
   '/$orgSlug/': typeof OrgSlugIndexRoute
   '/~marketing/': typeof Char126marketingIndexRoute
   '/$orgSlug/c/$connectionId': typeof OrgSlugCConnectionIdRouteWithChildren
@@ -362,7 +521,15 @@ export interface FileRoutesByFullPath {
   '/$orgSlug/settings/integrations': typeof OrgSlugSettingsIntegrationsRoute
   '/$orgSlug/settings/service-accounts': typeof OrgSlugSettingsServiceAccountsRoute
   '/$orgSlug/settings/team': typeof OrgSlugSettingsTeamRoute
+  '/~marketing/alternatives/$slug': typeof Char126marketingAlternativesSlugRoute
+  '/~marketing/blog/$slug': typeof Char126marketingBlogSlugRoute
+  '/~marketing/compare/$slug': typeof Char126marketingCompareSlugRoute
+  '/~marketing/documentation/$': typeof Char126marketingDocumentationSplatRoute
+  '/~marketing/integrations/slack': typeof Char126marketingIntegrationsSlackRoute
   '/$orgSlug/settings/': typeof OrgSlugSettingsIndexRoute
+  '/~marketing/blog/': typeof Char126marketingBlogIndexRoute
+  '/~marketing/compare/': typeof Char126marketingCompareIndexRoute
+  '/~marketing/documentation/': typeof Char126marketingDocumentationIndexRoute
   '/$orgSlug/c/$connectionId/alerts': typeof OrgSlugCConnectionIdAlertsRouteWithChildren
   '/$orgSlug/c/$connectionId/analytics': typeof OrgSlugCConnectionIdAnalyticsRoute
   '/$orgSlug/c/$connectionId/redis-keys': typeof OrgSlugCConnectionIdRedisKeysRoute
@@ -397,7 +564,20 @@ export interface FileRoutesByTo {
   '/$orgSlug/workers': typeof OrgSlugWorkersRoute
   '/invite/$invitationId': typeof InviteInvitationIdRoute
   '/slack/install': typeof SlackInstallRoute
-  '/~marketing/$': typeof Char126marketingSplatRoute
+  '/~marketing/about': typeof Char126marketingAboutRoute
+  '/~marketing/api-reference': typeof Char126marketingApiReferenceRoute
+  '/~marketing/changelog': typeof Char126marketingChangelogRoute
+  '/~marketing/community': typeof Char126marketingCommunityRoute
+  '/~marketing/contact': typeof Char126marketingContactRoute
+  '/~marketing/docs': typeof Char126marketingDocsRoute
+  '/~marketing/faq': typeof Char126marketingFaqRoute
+  '/~marketing/features': typeof Char126marketingFeaturesRoute
+  '/~marketing/mcp': typeof Char126marketingMcpRoute
+  '/~marketing/pricing': typeof Char126marketingPricingRoute
+  '/~marketing/privacy': typeof Char126marketingPrivacyRoute
+  '/~marketing/product': typeof Char126marketingProductRoute
+  '/~marketing/roadmap': typeof Char126marketingRoadmapRoute
+  '/~marketing/terms': typeof Char126marketingTermsRoute
   '/$orgSlug': typeof OrgSlugIndexRoute
   '/~marketing': typeof Char126marketingIndexRoute
   '/$orgSlug/settings/about': typeof OrgSlugSettingsAboutRoute
@@ -409,7 +589,15 @@ export interface FileRoutesByTo {
   '/$orgSlug/settings/integrations': typeof OrgSlugSettingsIntegrationsRoute
   '/$orgSlug/settings/service-accounts': typeof OrgSlugSettingsServiceAccountsRoute
   '/$orgSlug/settings/team': typeof OrgSlugSettingsTeamRoute
+  '/~marketing/alternatives/$slug': typeof Char126marketingAlternativesSlugRoute
+  '/~marketing/blog/$slug': typeof Char126marketingBlogSlugRoute
+  '/~marketing/compare/$slug': typeof Char126marketingCompareSlugRoute
+  '/~marketing/documentation/$': typeof Char126marketingDocumentationSplatRoute
+  '/~marketing/integrations/slack': typeof Char126marketingIntegrationsSlackRoute
   '/$orgSlug/settings': typeof OrgSlugSettingsIndexRoute
+  '/~marketing/blog': typeof Char126marketingBlogIndexRoute
+  '/~marketing/compare': typeof Char126marketingCompareIndexRoute
+  '/~marketing/documentation': typeof Char126marketingDocumentationIndexRoute
   '/$orgSlug/c/$connectionId/analytics': typeof OrgSlugCConnectionIdAnalyticsRoute
   '/$orgSlug/c/$connectionId/redis-keys': typeof OrgSlugCConnectionIdRedisKeysRoute
   '/$orgSlug/c/$connectionId/scheduled-jobs': typeof OrgSlugCConnectionIdScheduledJobsRoute
@@ -447,7 +635,21 @@ export interface FileRoutesById {
   '/$orgSlug/workers': typeof OrgSlugWorkersRoute
   '/invite/$invitationId': typeof InviteInvitationIdRoute
   '/slack/install': typeof SlackInstallRoute
-  '/~marketing/$': typeof Char126marketingSplatRoute
+  '/~marketing/about': typeof Char126marketingAboutRoute
+  '/~marketing/api-reference': typeof Char126marketingApiReferenceRoute
+  '/~marketing/changelog': typeof Char126marketingChangelogRoute
+  '/~marketing/community': typeof Char126marketingCommunityRoute
+  '/~marketing/contact': typeof Char126marketingContactRoute
+  '/~marketing/docs': typeof Char126marketingDocsRoute
+  '/~marketing/documentation': typeof Char126marketingDocumentationRouteWithChildren
+  '/~marketing/faq': typeof Char126marketingFaqRoute
+  '/~marketing/features': typeof Char126marketingFeaturesRoute
+  '/~marketing/mcp': typeof Char126marketingMcpRoute
+  '/~marketing/pricing': typeof Char126marketingPricingRoute
+  '/~marketing/privacy': typeof Char126marketingPrivacyRoute
+  '/~marketing/product': typeof Char126marketingProductRoute
+  '/~marketing/roadmap': typeof Char126marketingRoadmapRoute
+  '/~marketing/terms': typeof Char126marketingTermsRoute
   '/$orgSlug/': typeof OrgSlugIndexRoute
   '/~marketing/': typeof Char126marketingIndexRoute
   '/$orgSlug/c/$connectionId': typeof OrgSlugCConnectionIdRouteWithChildren
@@ -460,7 +662,15 @@ export interface FileRoutesById {
   '/$orgSlug/settings/integrations': typeof OrgSlugSettingsIntegrationsRoute
   '/$orgSlug/settings/service-accounts': typeof OrgSlugSettingsServiceAccountsRoute
   '/$orgSlug/settings/team': typeof OrgSlugSettingsTeamRoute
+  '/~marketing/alternatives/$slug': typeof Char126marketingAlternativesSlugRoute
+  '/~marketing/blog/$slug': typeof Char126marketingBlogSlugRoute
+  '/~marketing/compare/$slug': typeof Char126marketingCompareSlugRoute
+  '/~marketing/documentation/$': typeof Char126marketingDocumentationSplatRoute
+  '/~marketing/integrations/slack': typeof Char126marketingIntegrationsSlackRoute
   '/$orgSlug/settings/': typeof OrgSlugSettingsIndexRoute
+  '/~marketing/blog/': typeof Char126marketingBlogIndexRoute
+  '/~marketing/compare/': typeof Char126marketingCompareIndexRoute
+  '/~marketing/documentation/': typeof Char126marketingDocumentationIndexRoute
   '/$orgSlug/c/$connectionId/alerts': typeof OrgSlugCConnectionIdAlertsRouteWithChildren
   '/$orgSlug/c/$connectionId/analytics': typeof OrgSlugCConnectionIdAnalyticsRoute
   '/$orgSlug/c/$connectionId/redis-keys': typeof OrgSlugCConnectionIdRedisKeysRoute
@@ -500,7 +710,21 @@ export interface FileRouteTypes {
     | '/$orgSlug/workers'
     | '/invite/$invitationId'
     | '/slack/install'
-    | '/~marketing/$'
+    | '/~marketing/about'
+    | '/~marketing/api-reference'
+    | '/~marketing/changelog'
+    | '/~marketing/community'
+    | '/~marketing/contact'
+    | '/~marketing/docs'
+    | '/~marketing/documentation'
+    | '/~marketing/faq'
+    | '/~marketing/features'
+    | '/~marketing/mcp'
+    | '/~marketing/pricing'
+    | '/~marketing/privacy'
+    | '/~marketing/product'
+    | '/~marketing/roadmap'
+    | '/~marketing/terms'
     | '/$orgSlug/'
     | '/~marketing/'
     | '/$orgSlug/c/$connectionId'
@@ -513,7 +737,15 @@ export interface FileRouteTypes {
     | '/$orgSlug/settings/integrations'
     | '/$orgSlug/settings/service-accounts'
     | '/$orgSlug/settings/team'
+    | '/~marketing/alternatives/$slug'
+    | '/~marketing/blog/$slug'
+    | '/~marketing/compare/$slug'
+    | '/~marketing/documentation/$'
+    | '/~marketing/integrations/slack'
     | '/$orgSlug/settings/'
+    | '/~marketing/blog/'
+    | '/~marketing/compare/'
+    | '/~marketing/documentation/'
     | '/$orgSlug/c/$connectionId/alerts'
     | '/$orgSlug/c/$connectionId/analytics'
     | '/$orgSlug/c/$connectionId/redis-keys'
@@ -548,7 +780,20 @@ export interface FileRouteTypes {
     | '/$orgSlug/workers'
     | '/invite/$invitationId'
     | '/slack/install'
-    | '/~marketing/$'
+    | '/~marketing/about'
+    | '/~marketing/api-reference'
+    | '/~marketing/changelog'
+    | '/~marketing/community'
+    | '/~marketing/contact'
+    | '/~marketing/docs'
+    | '/~marketing/faq'
+    | '/~marketing/features'
+    | '/~marketing/mcp'
+    | '/~marketing/pricing'
+    | '/~marketing/privacy'
+    | '/~marketing/product'
+    | '/~marketing/roadmap'
+    | '/~marketing/terms'
     | '/$orgSlug'
     | '/~marketing'
     | '/$orgSlug/settings/about'
@@ -560,7 +805,15 @@ export interface FileRouteTypes {
     | '/$orgSlug/settings/integrations'
     | '/$orgSlug/settings/service-accounts'
     | '/$orgSlug/settings/team'
+    | '/~marketing/alternatives/$slug'
+    | '/~marketing/blog/$slug'
+    | '/~marketing/compare/$slug'
+    | '/~marketing/documentation/$'
+    | '/~marketing/integrations/slack'
     | '/$orgSlug/settings'
+    | '/~marketing/blog'
+    | '/~marketing/compare'
+    | '/~marketing/documentation'
     | '/$orgSlug/c/$connectionId/analytics'
     | '/$orgSlug/c/$connectionId/redis-keys'
     | '/$orgSlug/c/$connectionId/scheduled-jobs'
@@ -597,7 +850,21 @@ export interface FileRouteTypes {
     | '/$orgSlug/workers'
     | '/invite/$invitationId'
     | '/slack/install'
-    | '/~marketing/$'
+    | '/~marketing/about'
+    | '/~marketing/api-reference'
+    | '/~marketing/changelog'
+    | '/~marketing/community'
+    | '/~marketing/contact'
+    | '/~marketing/docs'
+    | '/~marketing/documentation'
+    | '/~marketing/faq'
+    | '/~marketing/features'
+    | '/~marketing/mcp'
+    | '/~marketing/pricing'
+    | '/~marketing/privacy'
+    | '/~marketing/product'
+    | '/~marketing/roadmap'
+    | '/~marketing/terms'
     | '/$orgSlug/'
     | '/~marketing/'
     | '/$orgSlug/c/$connectionId'
@@ -610,7 +877,15 @@ export interface FileRouteTypes {
     | '/$orgSlug/settings/integrations'
     | '/$orgSlug/settings/service-accounts'
     | '/$orgSlug/settings/team'
+    | '/~marketing/alternatives/$slug'
+    | '/~marketing/blog/$slug'
+    | '/~marketing/compare/$slug'
+    | '/~marketing/documentation/$'
+    | '/~marketing/integrations/slack'
     | '/$orgSlug/settings/'
+    | '/~marketing/blog/'
+    | '/~marketing/compare/'
+    | '/~marketing/documentation/'
     | '/$orgSlug/c/$connectionId/alerts'
     | '/$orgSlug/c/$connectionId/analytics'
     | '/$orgSlug/c/$connectionId/redis-keys'
@@ -645,53 +920,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/~marketing': {
-      id: '/~marketing'
-      path: '/~marketing'
-      fullPath: '/~marketing'
-      preLoaderRoute: typeof Char126marketingRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/signup': {
-      id: '/signup'
-      path: '/signup'
-      fullPath: '/signup'
-      preLoaderRoute: typeof SignupRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/setup-organization': {
-      id: '/setup-organization'
-      path: '/setup-organization'
-      fullPath: '/setup-organization'
-      preLoaderRoute: typeof SetupOrganizationRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/settings': {
-      id: '/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/login': {
-      id: '/login'
-      path: '/login'
-      fullPath: '/login'
-      preLoaderRoute: typeof LoginRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/consent': {
-      id: '/consent'
-      path: '/consent'
-      fullPath: '/consent'
-      preLoaderRoute: typeof ConsentRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/auth-error': {
-      id: '/auth-error'
-      path: '/auth-error'
-      fullPath: '/auth-error'
-      preLoaderRoute: typeof AuthErrorRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/$orgSlug': {
@@ -701,95 +934,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/auth-error': {
+      id: '/auth-error'
+      path: '/auth-error'
+      fullPath: '/auth-error'
+      preLoaderRoute: typeof AuthErrorRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/~marketing/': {
-      id: '/~marketing/'
-      path: '/'
-      fullPath: '/~marketing/'
-      preLoaderRoute: typeof Char126marketingIndexRouteImport
-      parentRoute: typeof Char126marketingRoute
+    '/consent': {
+      id: '/consent'
+      path: '/consent'
+      fullPath: '/consent'
+      preLoaderRoute: typeof ConsentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setup-organization': {
+      id: '/setup-organization'
+      path: '/setup-organization'
+      fullPath: '/setup-organization'
+      preLoaderRoute: typeof SetupOrganizationRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/signup': {
+      id: '/signup'
+      path: '/signup'
+      fullPath: '/signup'
+      preLoaderRoute: typeof SignupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/~marketing': {
+      id: '/~marketing'
+      path: '/~marketing'
+      fullPath: '/~marketing'
+      preLoaderRoute: typeof Char126marketingRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/$orgSlug/': {
       id: '/$orgSlug/'
       path: '/'
       fullPath: '/$orgSlug/'
       preLoaderRoute: typeof OrgSlugIndexRouteImport
-      parentRoute: typeof OrgSlugRoute
-    }
-    '/~marketing/$': {
-      id: '/~marketing/$'
-      path: '/$'
-      fullPath: '/~marketing/$'
-      preLoaderRoute: typeof Char126marketingSplatRouteImport
-      parentRoute: typeof Char126marketingRoute
-    }
-    '/slack/install': {
-      id: '/slack/install'
-      path: '/slack/install'
-      fullPath: '/slack/install'
-      preLoaderRoute: typeof SlackInstallRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/invite/$invitationId': {
-      id: '/invite/$invitationId'
-      path: '/invite/$invitationId'
-      fullPath: '/invite/$invitationId'
-      preLoaderRoute: typeof InviteInvitationIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/$orgSlug/workers': {
-      id: '/$orgSlug/workers'
-      path: '/workers'
-      fullPath: '/$orgSlug/workers'
-      preLoaderRoute: typeof OrgSlugWorkersRouteImport
-      parentRoute: typeof OrgSlugRoute
-    }
-    '/$orgSlug/team': {
-      id: '/$orgSlug/team'
-      path: '/team'
-      fullPath: '/$orgSlug/team'
-      preLoaderRoute: typeof OrgSlugTeamRouteImport
-      parentRoute: typeof OrgSlugRoute
-    }
-    '/$orgSlug/settings': {
-      id: '/$orgSlug/settings'
-      path: '/settings'
-      fullPath: '/$orgSlug/settings'
-      preLoaderRoute: typeof OrgSlugSettingsRouteImport
-      parentRoute: typeof OrgSlugRoute
-    }
-    '/$orgSlug/scheduled-jobs': {
-      id: '/$orgSlug/scheduled-jobs'
-      path: '/scheduled-jobs'
-      fullPath: '/$orgSlug/scheduled-jobs'
-      preLoaderRoute: typeof OrgSlugScheduledJobsRouteImport
-      parentRoute: typeof OrgSlugRoute
-    }
-    '/$orgSlug/redis-keys': {
-      id: '/$orgSlug/redis-keys'
-      path: '/redis-keys'
-      fullPath: '/$orgSlug/redis-keys'
-      preLoaderRoute: typeof OrgSlugRedisKeysRouteImport
-      parentRoute: typeof OrgSlugRoute
-    }
-    '/$orgSlug/connections': {
-      id: '/$orgSlug/connections'
-      path: '/connections'
-      fullPath: '/$orgSlug/connections'
-      preLoaderRoute: typeof OrgSlugConnectionsRouteImport
-      parentRoute: typeof OrgSlugRoute
-    }
-    '/$orgSlug/analytics': {
-      id: '/$orgSlug/analytics'
-      path: '/analytics'
-      fullPath: '/$orgSlug/analytics'
-      preLoaderRoute: typeof OrgSlugAnalyticsRouteImport
       parentRoute: typeof OrgSlugRoute
     }
     '/$orgSlug/alerts': {
@@ -799,67 +997,193 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugAlertsRouteImport
       parentRoute: typeof OrgSlugRoute
     }
+    '/$orgSlug/analytics': {
+      id: '/$orgSlug/analytics'
+      path: '/analytics'
+      fullPath: '/$orgSlug/analytics'
+      preLoaderRoute: typeof OrgSlugAnalyticsRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
+    '/$orgSlug/connections': {
+      id: '/$orgSlug/connections'
+      path: '/connections'
+      fullPath: '/$orgSlug/connections'
+      preLoaderRoute: typeof OrgSlugConnectionsRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
+    '/$orgSlug/redis-keys': {
+      id: '/$orgSlug/redis-keys'
+      path: '/redis-keys'
+      fullPath: '/$orgSlug/redis-keys'
+      preLoaderRoute: typeof OrgSlugRedisKeysRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
+    '/$orgSlug/scheduled-jobs': {
+      id: '/$orgSlug/scheduled-jobs'
+      path: '/scheduled-jobs'
+      fullPath: '/$orgSlug/scheduled-jobs'
+      preLoaderRoute: typeof OrgSlugScheduledJobsRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
+    '/$orgSlug/settings': {
+      id: '/$orgSlug/settings'
+      path: '/settings'
+      fullPath: '/$orgSlug/settings'
+      preLoaderRoute: typeof OrgSlugSettingsRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
+    '/$orgSlug/team': {
+      id: '/$orgSlug/team'
+      path: '/team'
+      fullPath: '/$orgSlug/team'
+      preLoaderRoute: typeof OrgSlugTeamRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
+    '/$orgSlug/workers': {
+      id: '/$orgSlug/workers'
+      path: '/workers'
+      fullPath: '/$orgSlug/workers'
+      preLoaderRoute: typeof OrgSlugWorkersRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
+    '/invite/$invitationId': {
+      id: '/invite/$invitationId'
+      path: '/invite/$invitationId'
+      fullPath: '/invite/$invitationId'
+      preLoaderRoute: typeof InviteInvitationIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/slack/install': {
+      id: '/slack/install'
+      path: '/slack/install'
+      fullPath: '/slack/install'
+      preLoaderRoute: typeof SlackInstallRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/~marketing/': {
+      id: '/~marketing/'
+      path: '/'
+      fullPath: '/~marketing/'
+      preLoaderRoute: typeof Char126marketingIndexRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/about': {
+      id: '/~marketing/about'
+      path: '/about'
+      fullPath: '/~marketing/about'
+      preLoaderRoute: typeof Char126marketingAboutRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/api-reference': {
+      id: '/~marketing/api-reference'
+      path: '/api-reference'
+      fullPath: '/~marketing/api-reference'
+      preLoaderRoute: typeof Char126marketingApiReferenceRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/changelog': {
+      id: '/~marketing/changelog'
+      path: '/changelog'
+      fullPath: '/~marketing/changelog'
+      preLoaderRoute: typeof Char126marketingChangelogRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/community': {
+      id: '/~marketing/community'
+      path: '/community'
+      fullPath: '/~marketing/community'
+      preLoaderRoute: typeof Char126marketingCommunityRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/contact': {
+      id: '/~marketing/contact'
+      path: '/contact'
+      fullPath: '/~marketing/contact'
+      preLoaderRoute: typeof Char126marketingContactRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/docs': {
+      id: '/~marketing/docs'
+      path: '/docs'
+      fullPath: '/~marketing/docs'
+      preLoaderRoute: typeof Char126marketingDocsRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/documentation': {
+      id: '/~marketing/documentation'
+      path: '/documentation'
+      fullPath: '/~marketing/documentation'
+      preLoaderRoute: typeof Char126marketingDocumentationRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/faq': {
+      id: '/~marketing/faq'
+      path: '/faq'
+      fullPath: '/~marketing/faq'
+      preLoaderRoute: typeof Char126marketingFaqRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/features': {
+      id: '/~marketing/features'
+      path: '/features'
+      fullPath: '/~marketing/features'
+      preLoaderRoute: typeof Char126marketingFeaturesRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/mcp': {
+      id: '/~marketing/mcp'
+      path: '/mcp'
+      fullPath: '/~marketing/mcp'
+      preLoaderRoute: typeof Char126marketingMcpRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/pricing': {
+      id: '/~marketing/pricing'
+      path: '/pricing'
+      fullPath: '/~marketing/pricing'
+      preLoaderRoute: typeof Char126marketingPricingRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/privacy': {
+      id: '/~marketing/privacy'
+      path: '/privacy'
+      fullPath: '/~marketing/privacy'
+      preLoaderRoute: typeof Char126marketingPrivacyRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/product': {
+      id: '/~marketing/product'
+      path: '/product'
+      fullPath: '/~marketing/product'
+      preLoaderRoute: typeof Char126marketingProductRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/roadmap': {
+      id: '/~marketing/roadmap'
+      path: '/roadmap'
+      fullPath: '/~marketing/roadmap'
+      preLoaderRoute: typeof Char126marketingRoadmapRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/terms': {
+      id: '/~marketing/terms'
+      path: '/terms'
+      fullPath: '/~marketing/terms'
+      preLoaderRoute: typeof Char126marketingTermsRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/$orgSlug/c/$connectionId': {
+      id: '/$orgSlug/c/$connectionId'
+      path: '/c/$connectionId'
+      fullPath: '/$orgSlug/c/$connectionId'
+      preLoaderRoute: typeof OrgSlugCConnectionIdRouteImport
+      parentRoute: typeof OrgSlugRoute
+    }
     '/$orgSlug/settings/': {
       id: '/$orgSlug/settings/'
       path: '/'
       fullPath: '/$orgSlug/settings/'
       preLoaderRoute: typeof OrgSlugSettingsIndexRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/team': {
-      id: '/$orgSlug/settings/team'
-      path: '/team'
-      fullPath: '/$orgSlug/settings/team'
-      preLoaderRoute: typeof OrgSlugSettingsTeamRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/service-accounts': {
-      id: '/$orgSlug/settings/service-accounts'
-      path: '/service-accounts'
-      fullPath: '/$orgSlug/settings/service-accounts'
-      preLoaderRoute: typeof OrgSlugSettingsServiceAccountsRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/integrations': {
-      id: '/$orgSlug/settings/integrations'
-      path: '/integrations'
-      fullPath: '/$orgSlug/settings/integrations'
-      preLoaderRoute: typeof OrgSlugSettingsIntegrationsRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/destinations': {
-      id: '/$orgSlug/settings/destinations'
-      path: '/destinations'
-      fullPath: '/$orgSlug/settings/destinations'
-      preLoaderRoute: typeof OrgSlugSettingsDestinationsRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/connections': {
-      id: '/$orgSlug/settings/connections'
-      path: '/connections'
-      fullPath: '/$orgSlug/settings/connections'
-      preLoaderRoute: typeof OrgSlugSettingsConnectionsRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/billing': {
-      id: '/$orgSlug/settings/billing'
-      path: '/billing'
-      fullPath: '/$orgSlug/settings/billing'
-      preLoaderRoute: typeof OrgSlugSettingsBillingRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/authentication': {
-      id: '/$orgSlug/settings/authentication'
-      path: '/authentication'
-      fullPath: '/$orgSlug/settings/authentication'
-      preLoaderRoute: typeof OrgSlugSettingsAuthenticationRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/appearance': {
-      id: '/$orgSlug/settings/appearance'
-      path: '/appearance'
-      fullPath: '/$orgSlug/settings/appearance'
-      preLoaderRoute: typeof OrgSlugSettingsAppearanceRouteImport
       parentRoute: typeof OrgSlugSettingsRoute
     }
     '/$orgSlug/settings/about': {
@@ -869,46 +1193,123 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugSettingsAboutRouteImport
       parentRoute: typeof OrgSlugSettingsRoute
     }
-    '/$orgSlug/c/$connectionId': {
-      id: '/$orgSlug/c/$connectionId'
-      path: '/c/$connectionId'
-      fullPath: '/$orgSlug/c/$connectionId'
-      preLoaderRoute: typeof OrgSlugCConnectionIdRouteImport
-      parentRoute: typeof OrgSlugRoute
+    '/$orgSlug/settings/appearance': {
+      id: '/$orgSlug/settings/appearance'
+      path: '/appearance'
+      fullPath: '/$orgSlug/settings/appearance'
+      preLoaderRoute: typeof OrgSlugSettingsAppearanceRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/authentication': {
+      id: '/$orgSlug/settings/authentication'
+      path: '/authentication'
+      fullPath: '/$orgSlug/settings/authentication'
+      preLoaderRoute: typeof OrgSlugSettingsAuthenticationRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/billing': {
+      id: '/$orgSlug/settings/billing'
+      path: '/billing'
+      fullPath: '/$orgSlug/settings/billing'
+      preLoaderRoute: typeof OrgSlugSettingsBillingRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/connections': {
+      id: '/$orgSlug/settings/connections'
+      path: '/connections'
+      fullPath: '/$orgSlug/settings/connections'
+      preLoaderRoute: typeof OrgSlugSettingsConnectionsRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/destinations': {
+      id: '/$orgSlug/settings/destinations'
+      path: '/destinations'
+      fullPath: '/$orgSlug/settings/destinations'
+      preLoaderRoute: typeof OrgSlugSettingsDestinationsRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/integrations': {
+      id: '/$orgSlug/settings/integrations'
+      path: '/integrations'
+      fullPath: '/$orgSlug/settings/integrations'
+      preLoaderRoute: typeof OrgSlugSettingsIntegrationsRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/service-accounts': {
+      id: '/$orgSlug/settings/service-accounts'
+      path: '/service-accounts'
+      fullPath: '/$orgSlug/settings/service-accounts'
+      preLoaderRoute: typeof OrgSlugSettingsServiceAccountsRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/team': {
+      id: '/$orgSlug/settings/team'
+      path: '/team'
+      fullPath: '/$orgSlug/settings/team'
+      preLoaderRoute: typeof OrgSlugSettingsTeamRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/~marketing/alternatives/$slug': {
+      id: '/~marketing/alternatives/$slug'
+      path: '/alternatives/$slug'
+      fullPath: '/~marketing/alternatives/$slug'
+      preLoaderRoute: typeof Char126marketingAlternativesSlugRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/blog/': {
+      id: '/~marketing/blog/'
+      path: '/blog'
+      fullPath: '/~marketing/blog/'
+      preLoaderRoute: typeof Char126marketingBlogIndexRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/blog/$slug': {
+      id: '/~marketing/blog/$slug'
+      path: '/blog/$slug'
+      fullPath: '/~marketing/blog/$slug'
+      preLoaderRoute: typeof Char126marketingBlogSlugRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/compare/': {
+      id: '/~marketing/compare/'
+      path: '/compare'
+      fullPath: '/~marketing/compare/'
+      preLoaderRoute: typeof Char126marketingCompareIndexRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/compare/$slug': {
+      id: '/~marketing/compare/$slug'
+      path: '/compare/$slug'
+      fullPath: '/~marketing/compare/$slug'
+      preLoaderRoute: typeof Char126marketingCompareSlugRouteImport
+      parentRoute: typeof Char126marketingRoute
+    }
+    '/~marketing/documentation/': {
+      id: '/~marketing/documentation/'
+      path: '/'
+      fullPath: '/~marketing/documentation/'
+      preLoaderRoute: typeof Char126marketingDocumentationIndexRouteImport
+      parentRoute: typeof Char126marketingDocumentationRoute
+    }
+    '/~marketing/documentation/$': {
+      id: '/~marketing/documentation/$'
+      path: '/$'
+      fullPath: '/~marketing/documentation/$'
+      preLoaderRoute: typeof Char126marketingDocumentationSplatRouteImport
+      parentRoute: typeof Char126marketingDocumentationRoute
+    }
+    '/~marketing/integrations/slack': {
+      id: '/~marketing/integrations/slack'
+      path: '/integrations/slack'
+      fullPath: '/~marketing/integrations/slack'
+      preLoaderRoute: typeof Char126marketingIntegrationsSlackRouteImport
+      parentRoute: typeof Char126marketingRoute
     }
     '/$orgSlug/c/$connectionId/': {
       id: '/$orgSlug/c/$connectionId/'
       path: '/'
       fullPath: '/$orgSlug/c/$connectionId/'
       preLoaderRoute: typeof OrgSlugCConnectionIdIndexRouteImport
-      parentRoute: typeof OrgSlugCConnectionIdRoute
-    }
-    '/$orgSlug/c/$connectionId/workers': {
-      id: '/$orgSlug/c/$connectionId/workers'
-      path: '/workers'
-      fullPath: '/$orgSlug/c/$connectionId/workers'
-      preLoaderRoute: typeof OrgSlugCConnectionIdWorkersRouteImport
-      parentRoute: typeof OrgSlugCConnectionIdRoute
-    }
-    '/$orgSlug/c/$connectionId/scheduled-jobs': {
-      id: '/$orgSlug/c/$connectionId/scheduled-jobs'
-      path: '/scheduled-jobs'
-      fullPath: '/$orgSlug/c/$connectionId/scheduled-jobs'
-      preLoaderRoute: typeof OrgSlugCConnectionIdScheduledJobsRouteImport
-      parentRoute: typeof OrgSlugCConnectionIdRoute
-    }
-    '/$orgSlug/c/$connectionId/redis-keys': {
-      id: '/$orgSlug/c/$connectionId/redis-keys'
-      path: '/redis-keys'
-      fullPath: '/$orgSlug/c/$connectionId/redis-keys'
-      preLoaderRoute: typeof OrgSlugCConnectionIdRedisKeysRouteImport
-      parentRoute: typeof OrgSlugCConnectionIdRoute
-    }
-    '/$orgSlug/c/$connectionId/analytics': {
-      id: '/$orgSlug/c/$connectionId/analytics'
-      path: '/analytics'
-      fullPath: '/$orgSlug/c/$connectionId/analytics'
-      preLoaderRoute: typeof OrgSlugCConnectionIdAnalyticsRouteImport
       parentRoute: typeof OrgSlugCConnectionIdRoute
     }
     '/$orgSlug/c/$connectionId/alerts': {
@@ -918,6 +1319,34 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugCConnectionIdAlertsRouteImport
       parentRoute: typeof OrgSlugCConnectionIdRoute
     }
+    '/$orgSlug/c/$connectionId/analytics': {
+      id: '/$orgSlug/c/$connectionId/analytics'
+      path: '/analytics'
+      fullPath: '/$orgSlug/c/$connectionId/analytics'
+      preLoaderRoute: typeof OrgSlugCConnectionIdAnalyticsRouteImport
+      parentRoute: typeof OrgSlugCConnectionIdRoute
+    }
+    '/$orgSlug/c/$connectionId/redis-keys': {
+      id: '/$orgSlug/c/$connectionId/redis-keys'
+      path: '/redis-keys'
+      fullPath: '/$orgSlug/c/$connectionId/redis-keys'
+      preLoaderRoute: typeof OrgSlugCConnectionIdRedisKeysRouteImport
+      parentRoute: typeof OrgSlugCConnectionIdRoute
+    }
+    '/$orgSlug/c/$connectionId/scheduled-jobs': {
+      id: '/$orgSlug/c/$connectionId/scheduled-jobs'
+      path: '/scheduled-jobs'
+      fullPath: '/$orgSlug/c/$connectionId/scheduled-jobs'
+      preLoaderRoute: typeof OrgSlugCConnectionIdScheduledJobsRouteImport
+      parentRoute: typeof OrgSlugCConnectionIdRoute
+    }
+    '/$orgSlug/c/$connectionId/workers': {
+      id: '/$orgSlug/c/$connectionId/workers'
+      path: '/workers'
+      fullPath: '/$orgSlug/c/$connectionId/workers'
+      preLoaderRoute: typeof OrgSlugCConnectionIdWorkersRouteImport
+      parentRoute: typeof OrgSlugCConnectionIdRoute
+    }
     '/$orgSlug/c/$connectionId/alerts/': {
       id: '/$orgSlug/c/$connectionId/alerts/'
       path: '/'
@@ -925,18 +1354,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugCConnectionIdAlertsIndexRouteImport
       parentRoute: typeof OrgSlugCConnectionIdAlertsRoute
     }
-    '/$orgSlug/c/$connectionId/queues/$queueName': {
-      id: '/$orgSlug/c/$connectionId/queues/$queueName'
-      path: '/queues/$queueName'
-      fullPath: '/$orgSlug/c/$connectionId/queues/$queueName'
-      preLoaderRoute: typeof OrgSlugCConnectionIdQueuesQueueNameRouteImport
-      parentRoute: typeof OrgSlugCConnectionIdRoute
-    }
-    '/$orgSlug/c/$connectionId/alerts/new': {
-      id: '/$orgSlug/c/$connectionId/alerts/new'
-      path: '/new'
-      fullPath: '/$orgSlug/c/$connectionId/alerts/new'
-      preLoaderRoute: typeof OrgSlugCConnectionIdAlertsNewRouteImport
+    '/$orgSlug/c/$connectionId/alerts/$ruleId': {
+      id: '/$orgSlug/c/$connectionId/alerts/$ruleId'
+      path: '/$ruleId'
+      fullPath: '/$orgSlug/c/$connectionId/alerts/$ruleId'
+      preLoaderRoute: typeof OrgSlugCConnectionIdAlertsRuleIdRouteImport
       parentRoute: typeof OrgSlugCConnectionIdAlertsRoute
     }
     '/$orgSlug/c/$connectionId/alerts/destinations': {
@@ -946,12 +1368,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugCConnectionIdAlertsDestinationsRouteImport
       parentRoute: typeof OrgSlugCConnectionIdAlertsRoute
     }
-    '/$orgSlug/c/$connectionId/alerts/$ruleId': {
-      id: '/$orgSlug/c/$connectionId/alerts/$ruleId'
-      path: '/$ruleId'
-      fullPath: '/$orgSlug/c/$connectionId/alerts/$ruleId'
-      preLoaderRoute: typeof OrgSlugCConnectionIdAlertsRuleIdRouteImport
+    '/$orgSlug/c/$connectionId/alerts/new': {
+      id: '/$orgSlug/c/$connectionId/alerts/new'
+      path: '/new'
+      fullPath: '/$orgSlug/c/$connectionId/alerts/new'
+      preLoaderRoute: typeof OrgSlugCConnectionIdAlertsNewRouteImport
       parentRoute: typeof OrgSlugCConnectionIdAlertsRoute
+    }
+    '/$orgSlug/c/$connectionId/queues/$queueName': {
+      id: '/$orgSlug/c/$connectionId/queues/$queueName'
+      path: '/queues/$queueName'
+      fullPath: '/$orgSlug/c/$connectionId/queues/$queueName'
+      preLoaderRoute: typeof OrgSlugCConnectionIdQueuesQueueNameRouteImport
+      parentRoute: typeof OrgSlugCConnectionIdRoute
     }
     '/$orgSlug/c/$connectionId/alerts/rules/': {
       id: '/$orgSlug/c/$connectionId/alerts/rules/'
@@ -967,11 +1396,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugCConnectionIdAlertsRulesRuleIdRouteImport
       parentRoute: typeof OrgSlugCConnectionIdAlertsRoute
     }
-    '/$orgSlug/c/$connectionId/queues/$queueName_/scheduled-jobs/new': {
-      id: '/$orgSlug/c/$connectionId/queues/$queueName_/scheduled-jobs/new'
-      path: '/queues/$queueName/scheduled-jobs/new'
-      fullPath: '/$orgSlug/c/$connectionId/queues/$queueName/scheduled-jobs/new'
-      preLoaderRoute: typeof OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRouteImport
+    '/$orgSlug/c/$connectionId/queues/$queueName_/jobs/$jobId': {
+      id: '/$orgSlug/c/$connectionId/queues/$queueName_/jobs/$jobId'
+      path: '/queues/$queueName/jobs/$jobId'
+      fullPath: '/$orgSlug/c/$connectionId/queues/$queueName/jobs/$jobId'
+      preLoaderRoute: typeof OrgSlugCConnectionIdQueuesQueueNameJobsJobIdRouteImport
       parentRoute: typeof OrgSlugCConnectionIdRoute
     }
     '/$orgSlug/c/$connectionId/queues/$queueName_/scheduled-jobs/$schedulerId': {
@@ -981,11 +1410,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugCConnectionIdQueuesQueueNameScheduledJobsSchedulerIdRouteImport
       parentRoute: typeof OrgSlugCConnectionIdRoute
     }
-    '/$orgSlug/c/$connectionId/queues/$queueName_/jobs/$jobId': {
-      id: '/$orgSlug/c/$connectionId/queues/$queueName_/jobs/$jobId'
-      path: '/queues/$queueName/jobs/$jobId'
-      fullPath: '/$orgSlug/c/$connectionId/queues/$queueName/jobs/$jobId'
-      preLoaderRoute: typeof OrgSlugCConnectionIdQueuesQueueNameJobsJobIdRouteImport
+    '/$orgSlug/c/$connectionId/queues/$queueName_/scheduled-jobs/new': {
+      id: '/$orgSlug/c/$connectionId/queues/$queueName_/scheduled-jobs/new'
+      path: '/queues/$queueName/scheduled-jobs/new'
+      fullPath: '/$orgSlug/c/$connectionId/queues/$queueName/scheduled-jobs/new'
+      preLoaderRoute: typeof OrgSlugCConnectionIdQueuesQueueNameScheduledJobsNewRouteImport
       parentRoute: typeof OrgSlugCConnectionIdRoute
     }
   }
@@ -1112,14 +1541,74 @@ const OrgSlugRouteChildren: OrgSlugRouteChildren = {
 const OrgSlugRouteWithChildren =
   OrgSlugRoute._addFileChildren(OrgSlugRouteChildren)
 
+interface Char126marketingDocumentationRouteChildren {
+  Char126marketingDocumentationSplatRoute: typeof Char126marketingDocumentationSplatRoute
+  Char126marketingDocumentationIndexRoute: typeof Char126marketingDocumentationIndexRoute
+}
+
+const Char126marketingDocumentationRouteChildren: Char126marketingDocumentationRouteChildren =
+  {
+    Char126marketingDocumentationSplatRoute:
+      Char126marketingDocumentationSplatRoute,
+    Char126marketingDocumentationIndexRoute:
+      Char126marketingDocumentationIndexRoute,
+  }
+
+const Char126marketingDocumentationRouteWithChildren =
+  Char126marketingDocumentationRoute._addFileChildren(
+    Char126marketingDocumentationRouteChildren,
+  )
+
 interface Char126marketingRouteChildren {
-  Char126marketingSplatRoute: typeof Char126marketingSplatRoute
+  Char126marketingAboutRoute: typeof Char126marketingAboutRoute
+  Char126marketingApiReferenceRoute: typeof Char126marketingApiReferenceRoute
+  Char126marketingChangelogRoute: typeof Char126marketingChangelogRoute
+  Char126marketingCommunityRoute: typeof Char126marketingCommunityRoute
+  Char126marketingContactRoute: typeof Char126marketingContactRoute
+  Char126marketingDocsRoute: typeof Char126marketingDocsRoute
+  Char126marketingDocumentationRoute: typeof Char126marketingDocumentationRouteWithChildren
+  Char126marketingFaqRoute: typeof Char126marketingFaqRoute
+  Char126marketingFeaturesRoute: typeof Char126marketingFeaturesRoute
+  Char126marketingMcpRoute: typeof Char126marketingMcpRoute
+  Char126marketingPricingRoute: typeof Char126marketingPricingRoute
+  Char126marketingPrivacyRoute: typeof Char126marketingPrivacyRoute
+  Char126marketingProductRoute: typeof Char126marketingProductRoute
+  Char126marketingRoadmapRoute: typeof Char126marketingRoadmapRoute
+  Char126marketingTermsRoute: typeof Char126marketingTermsRoute
   Char126marketingIndexRoute: typeof Char126marketingIndexRoute
+  Char126marketingAlternativesSlugRoute: typeof Char126marketingAlternativesSlugRoute
+  Char126marketingBlogSlugRoute: typeof Char126marketingBlogSlugRoute
+  Char126marketingCompareSlugRoute: typeof Char126marketingCompareSlugRoute
+  Char126marketingIntegrationsSlackRoute: typeof Char126marketingIntegrationsSlackRoute
+  Char126marketingBlogIndexRoute: typeof Char126marketingBlogIndexRoute
+  Char126marketingCompareIndexRoute: typeof Char126marketingCompareIndexRoute
 }
 
 const Char126marketingRouteChildren: Char126marketingRouteChildren = {
-  Char126marketingSplatRoute: Char126marketingSplatRoute,
+  Char126marketingAboutRoute: Char126marketingAboutRoute,
+  Char126marketingApiReferenceRoute: Char126marketingApiReferenceRoute,
+  Char126marketingChangelogRoute: Char126marketingChangelogRoute,
+  Char126marketingCommunityRoute: Char126marketingCommunityRoute,
+  Char126marketingContactRoute: Char126marketingContactRoute,
+  Char126marketingDocsRoute: Char126marketingDocsRoute,
+  Char126marketingDocumentationRoute:
+    Char126marketingDocumentationRouteWithChildren,
+  Char126marketingFaqRoute: Char126marketingFaqRoute,
+  Char126marketingFeaturesRoute: Char126marketingFeaturesRoute,
+  Char126marketingMcpRoute: Char126marketingMcpRoute,
+  Char126marketingPricingRoute: Char126marketingPricingRoute,
+  Char126marketingPrivacyRoute: Char126marketingPrivacyRoute,
+  Char126marketingProductRoute: Char126marketingProductRoute,
+  Char126marketingRoadmapRoute: Char126marketingRoadmapRoute,
+  Char126marketingTermsRoute: Char126marketingTermsRoute,
   Char126marketingIndexRoute: Char126marketingIndexRoute,
+  Char126marketingAlternativesSlugRoute: Char126marketingAlternativesSlugRoute,
+  Char126marketingBlogSlugRoute: Char126marketingBlogSlugRoute,
+  Char126marketingCompareSlugRoute: Char126marketingCompareSlugRoute,
+  Char126marketingIntegrationsSlackRoute:
+    Char126marketingIntegrationsSlackRoute,
+  Char126marketingBlogIndexRoute: Char126marketingBlogIndexRoute,
+  Char126marketingCompareIndexRoute: Char126marketingCompareIndexRoute,
 }
 
 const Char126marketingRouteWithChildren =

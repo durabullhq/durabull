@@ -10,12 +10,12 @@
   "scripts": {
     "dev": "turbo dev --ui tui --filter=@durabull/api --filter=@durabull/web",
     "dev:authless": "bun tooling/scripts/authless-dev.ts",
-    "dev:docs": "turbo dev --filter=@durabull/docs",
+    "dev:unified": "bun run --cwd apps/web dev:start",
     "dev:demo": "turbo dev --ui tui --filter=@durabull/api --filter=@durabull/web --filter=@durabull/fleet-demo-workload",
     "dev:all": "turbo dev",
     "build": "turbo build",
     "build:desktop": "turbo run build --filter=@durabull/desktop",
-    "build:docs": "turbo build --filter=@durabull/docs",
+    "build:start": "bun run --cwd apps/web build:start",
     "build:prod": "turbo build",
     "dist:desktop": "turbo run dist --filter=@durabull/desktop",
     "dist:desktop:dir": "turbo run dist:dir --filter=@durabull/desktop",
@@ -58,7 +58,8 @@
     "build:storybook": "turbo build --filter=@durabull/storybook",
     "test:storybook": "bun run --cwd apps/storybook test && bun run --cwd apps/storybook test:browser",
     "build:unified": "bun run --cwd tooling/unified-app build:image",
-    "test:unified": "bun run --cwd tooling/unified-app test:docker"
+    "test:unified": "bun run --cwd tooling/unified-app test:docker",
+    "deploy:cloudflare": "bun run --cwd tooling/unified-app deploy:cloudflare"
   },
   "engines": {
     "node": ">=20.19.0 || >=22.12.0"

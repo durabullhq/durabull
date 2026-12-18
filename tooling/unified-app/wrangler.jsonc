@@ -1,0 +1,101 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "durabull-unified",
+  "main": "./cloudflare/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  // Keep the singleton production container awake and automatically recovered after
+  // restarts/deploys so in-process alert monitoring and billing lifecycle timers run 24/7.
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  // Single container instance ("basic": 0.25 vCPU, 1 GiB RAM, 4 GB disk) runs always-on
+  // while preserving native Bun + Redis/BullMQ TLS compatibility.
+  // Never scale max_instances > 1 without moving background monitoring to an external leader lock.
+  "containers": [
+    {
+      "class_name": "DurabullAppContainer",
+      "image": "./Dockerfile",
+      "instance_type": "basic",
+      "max_instances": 1,
+      "rollout_step_percentage": 100,
+      "rollout_active_grace_period": 15
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DURABULL_APP",
+        "class_name": "DurabullAppContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DurabullAppContainer"]
+    }
+  ],
+  // Non-secret runtime defaults. Secrets (DATABASE_URL, BETTER_AUTH_SECRET,
+  // DURABULL_REDIS_URL_ENCRYPTION_KEY, DURABULL_SECRET_ENCRYPTION_KEY, OAuth/Stripe/Slack/Resend)
+  // MUST be provisioned via `wrangler secret put` and never committed here.
+  // Default deployment uses standby mode (DURABULL_BACKGROUND_ENABLED=false) and no production
+  // custom domains so Render continues serving production until explicit cutover approval.
+  "vars": {
+    "NODE_ENV": "production",
+    "APP_BASE_URL": "https://app.durabull.io",
+    "BETTER_AUTH_URL": "https://app.durabull.io",
+    "DURABULL_CLOUD": "true",
+    "DURABULL_WEB_RUNTIME": "start",
+    "DURABULL_REQUIRE_DATABASE": "1",
+    "DURABULL_BACKGROUND_ENABLED": "false",
+    "TRUST_PROXY": "true"
+  },
+  // Explicit production cutover environment. Do not deploy `--env production` until the
+  // cutover checklist in .scratch/cloudflare-start/rollback.md is reviewed and approved,
+  // and background ownership is transferred off Render once.
+  "env": {
+    "production": {
+      "name": "durabull-production",
+      "triggers": {
+        "crons": ["*/5 * * * *"]
+      },
+      "containers": [
+        {
+          "class_name": "DurabullAppContainer",
+          "image": "./Dockerfile",
+          "instance_type": "basic",
+          "max_instances": 1,
+          "rollout_step_percentage": 100,
+          "rollout_active_grace_period": 15
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "DURABULL_APP",
+            "class_name": "DurabullAppContainer"
+          }
+        ]
+      },
+      "routes": [
+        { "pattern": "durabull.io", "custom_domain": true },
+        { "pattern": "www.durabull.io", "custom_domain": true },
+        { "pattern": "app.durabull.io", "custom_domain": true }
+      ],
+      "vars": {
+        "NODE_ENV": "production",
+        "APP_BASE_URL": "https://app.durabull.io",
+        "BETTER_AUTH_URL": "https://app.durabull.io",
+        "DURABULL_CLOUD": "true",
+        "DURABULL_WEB_RUNTIME": "start",
+        "DURABULL_REQUIRE_DATABASE": "1",
+        "DURABULL_BACKGROUND_ENABLED": "true",
+        "TRUST_PROXY": "true"
+      }
+    }
+  }
+}

@@ -1,7 +1,20 @@
-import { MarketingGoogleAnalytics, PostHogProvider } from 'virtual:durabull-marketing'
 import { createFileRoute, Outlet } from '@tanstack/react-router'
-import fonts from '../../marketing/fonts.css?url'
-import styles from '../../marketing/styles.css?url'
+import { MarketingGoogleAnalytics } from '@/marketing/components/google-analytics'
+import { PostHogProvider } from '@/marketing/components/posthog-provider'
+import MarketingErrorPage from '@/marketing/pages/error'
+import MarketingNotFoundPage from '@/marketing/pages/not-found'
+import fonts from '@/marketing/styles/fonts.css?url'
+import styles from '@/marketing/styles/marketing.css?url'
+
+function MarketingLayoutRoute() {
+  return (
+    <PostHogProvider>
+      <MarketingGoogleAnalytics />
+      <Outlet />
+    </PostHogProvider>
+  )
+}
+
 export const Route = createFileRoute('/~marketing')({
   ssr: true,
   head: () => ({
@@ -21,10 +34,7 @@ export const Route = createFileRoute('/~marketing')({
       { rel: 'manifest', href: '/site.webmanifest' },
     ],
   }),
-  component: () => (
-    <PostHogProvider>
-      <MarketingGoogleAnalytics />
-      <Outlet />
-    </PostHogProvider>
-  ),
+  notFoundComponent: MarketingNotFoundPage,
+  errorComponent: MarketingErrorPage,
+  component: MarketingLayoutRoute,
 })

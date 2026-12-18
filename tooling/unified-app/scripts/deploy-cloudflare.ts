@@ -1,0 +1,43 @@
+import { resolve } from 'node:path'
+
+const unifiedDir = resolve(import.meta.dir, '..')
+const args = process.argv.slice(2)
+const dryRun = args.includes('--dry-run')
+const reuseUi = args.includes('--reuse-verified-ui')
+const skipStage = args.includes('--skip-stage')
+
+const passthrough = args.filter(
+  (arg) => arg !== '--dry-run' && arg !== '--reuse-verified-ui' && arg !== '--skip-stage'
+)
+
+async function run(command: string[], cwd = unifiedDir) {
+  const child = Bun.spawn(command, { cwd, stdout: 'inherit', stderr: 'inherit' })
+  const code = await child.exited
+  if (code !== 0) {
+    throw new Error(`Command failed (${code}): ${command.join(' ')}`)
+  }
+}
+
+if (!skipStage) {
+  const buildArgs = ['bun', 'scripts/build.ts', '--stage-only']
+  if (reuseUi) buildArgs.push('--reuse-verified-ui')
+  await run(buildArgs)
+}
+
+const wranglerBin = resolve(unifiedDir, 'node_modules/.bin/wrangler')
+const hasEnvFlag = passthrough.some(
+  (arg) => arg === '-e' || arg === '--env' || arg.startsWith('--env=')
+)
+const wranglerArgs = [
+  wranglerBin,
+  'deploy',
+  '--config',
+  'wrangler.jsonc',
+  ...(hasEnvFlag ? [] : ['--env=']),
+  ...passthrough,
+]
+if (dryRun) {
+  wranglerArgs.push('--dry-run')
+}
+
+await run(wranglerArgs)

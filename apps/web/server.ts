@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { onServerShutdown } from '../api/src/lib/background-tasks'
-import { isMarketingHost } from './marketing/hosts'
 import { createUnifiedHandler } from './server/handler'
+import { isMarketingHost } from './src/marketing/lib/hosts'
 
 if (process.env.DURABULL_REQUIRE_DATABASE === '1' && !process.env.DATABASE_URL) {
   throw new Error(

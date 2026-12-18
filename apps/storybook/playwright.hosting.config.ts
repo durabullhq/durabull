@@ -5,13 +5,14 @@ export default defineConfig({
   testMatch: 'hosting.spec.ts',
   timeout: 30000,
   use: {
-    baseURL: 'http://127.0.0.1:6016',
+    baseURL: 'http://localhost:6016',
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'bun run --cwd ../docs start -- -l 6016 --no-clipboard',
-    url: 'http://127.0.0.1:6016',
+    command:
+      'PORT=6016 DURABULL_AUTHLESS=true DURABULL_ENV_CONNECTIONS=false DURABULL_BACKGROUND_ENABLED=false DURABULL_PGLITE_DIR=/tmp/durabull-storybook-hosting-pglite bun ../web/server.ts',
+    url: 'http://localhost:6016',
     reuseExistingServer: !process.env.CI,
   },
 })

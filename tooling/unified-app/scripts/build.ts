@@ -1,17 +1,21 @@
-import { cp, mkdir, rm, readdir } from 'node:fs/promises'
+import { cp, mkdir, readdir, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 const root = resolve(import.meta.dir, '../../..')
-const staging = resolve(root, 'tooling/unified-app/.build')
+const unifiedDir = resolve(root, 'tooling/unified-app')
+const staging = resolve(unifiedDir, '.build')
+
 async function run(args: string[], cwd = root) {
   const child = Bun.spawn(args, { cwd, stdout: 'inherit', stderr: 'inherit' })
-  if (await child.exited) throw new Error(`Failed: ${args[0]} ${args[1]}`)
+  if (await child.exited) throw new Error(`Failed: ${args.join(' ')}`)
 }
-// Build both artifacts: existing Render/Electron SPA and the unified public SSR app.
+
+// Build both artifacts: existing Render/Electron SPA and the unified Start public+dashboard app.
 if (!process.argv.includes('--reuse-verified-ui')) {
   await run(['bun', 'run', 'build'], resolve(root, 'apps/web'))
   await run(['bun', 'run', 'build:start'], resolve(root, 'apps/web'))
 }
+
 await rm(staging, { recursive: true, force: true })
 await run([
   'bunx',
@@ -30,6 +34,7 @@ for (const artifact of ['dist', 'dist-start']) {
     recursive: true,
   })
 }
+
 // Keep Render's schema intact until its rollback window is explicitly retired.
 // Do not edit historical SQL or mark the deferred destructive migration as applied.
 const ceiling = '20261112140000_slack_install_time_and_refresh_generation'
@@ -52,14 +57,20 @@ await Bun.write(
   JSON.stringify({ ceiling, deferred }, null, 2)
 )
 console.log('Rollback-compatible migration ceiling:', ceiling, '; deferred:', deferred.join(', '))
-await run([
-  'docker',
-  'build',
-  '--platform',
-  'linux/amd64',
-  '-f',
-  'tooling/unified-app/Dockerfile',
-  '-t',
-  'durabull-unified:review',
-  '.',
-])
+
+if (!process.argv.includes('--stage-only')) {
+  await run(
+    [
+      'docker',
+      'build',
+      '--platform',
+      'linux/amd64',
+      '-f',
+      resolve(unifiedDir, 'Dockerfile'),
+      '-t',
+      'durabull-unified:review',
+      unifiedDir,
+    ],
+    root
+  )
+}

@@ -114,7 +114,18 @@ assert.equal(
     await page.screenshot({ path: '/tmp/durabull-start-mobile.png', fullPage: true })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    for (const route of ['/', '/docs/', '/mcp/', '/documentation/']) {
+    for (const route of [
+      '/',
+      '/docs/',
+      '/mcp/',
+      '/documentation/',
+      '/documentation/getting-started/desktop-apps/',
+      '/compare/',
+      '/compare/bull-board/',
+      '/blog/',
+      '/pricing/',
+      '/integrations/slack/',
+    ]) {
       const response = await page.goto(fixture.marketingOrigin + route)
       assert.ok(response.ok(), route)
       await page.getByRole('heading', { level: 1 }).first().waitFor()
@@ -123,6 +134,9 @@ assert.equal(
         route
       )
     }
+    const notFoundResponse = await page.goto(fixture.marketingOrigin + '/missing-public-route/')
+    assert.equal(notFoundResponse.status(), 404)
+    await page.getByRole('heading', { name: /isn’t here/i }).waitFor()
     assert.deepEqual(errors, [])
     console.log(
       'PASS Start HTML, hydration, login, organization creation, connection/job, 19 deep links, refresh, logout and mobile; no browser exceptions.'

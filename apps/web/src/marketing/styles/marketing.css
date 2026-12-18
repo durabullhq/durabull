@@ -1,0 +1,7 @@
+@import 'fumadocs-ui/style.css';
+@import './globals.css';
+
+/* Ensure Tailwind scans all marketing components, routes, and MDX content. */
+@source '..';
+@source '../../routes';
+@source '../../../content';

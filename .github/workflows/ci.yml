@@ -57,7 +57,7 @@ jobs:
       - name: Build unified Start application and verify routing
         run: |
           bun run --cwd apps/web build:start
-          bun test apps/web/server/handler.test.ts apps/api/src/lib/background-tasks.test.ts
+          bun test apps/web/server/handler.test.ts apps/api/src/lib/background-tasks.test.ts tooling/unified-app/cloudflare/worker.test.ts
 
       - name: Verify MCP protocol, apps, plugins and authorization
         run: bun run mcp:check

@@ -1,6 +1,6 @@
-import { V2Agents } from '@docs/components/v2/agents'
+import { V2Agents } from '@/marketing/components/v2/agents'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/V2 / Agents/V2Agents',
   component: V2Agents,

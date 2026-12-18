@@ -1,9 +1,9 @@
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter } from '@tanstack/react-router'
-import { marketingRewrite } from '../marketing/hosts'
 import { isSettledError } from './lib/api'
+import { isStartBuild } from './lib/start-config'
+import { marketingRewrite } from './marketing/lib/hosts'
 import { routeTree } from './routeTree.gen'
-import { isStartBuild } from './start-shell'
 
 // Helper to check if an error is a 401 unauthorized error
 function isUnauthorizedError(error: unknown): boolean {

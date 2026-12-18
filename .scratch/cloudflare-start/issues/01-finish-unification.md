@@ -1,6 +1,6 @@
 # Finish source, build and deployment unification
 
-Status: ready-for-agent
+Status: ready-for-human
 
 ## Goal
 
@@ -8,38 +8,33 @@ One full-stack TanStack Start application, one application build and one Cloudfl
 command. No permanently hosted staging environment. Test locally with Docker. Preserve
 all current URLs and functionality. Keep Render serving production until cutover review.
 
-## Starting point
+## Completed in this stacked PR
 
-`apps/web/server.ts` already cohosts public SSR, client dashboard and the existing native
-backend in one process. `tooling/unified-app` builds and tests a single Docker image.
-`apps/web/marketing` imports the production docs source with temporary Next adapters.
-The prototype in the original checkout is unrelated and must not become the baseline.
+1. Consolidated all public routes, components, styles, unit tests, MDX documentation, static
+   marketing assets, search indexes, `llms.txt`, `sitemap.xml`, editorial OG images (Satori +
+   Resvg), and Storybook `/ui/` build ownership into `apps/web`.
+2. Replaced the virtual route generator and all temporary Next compatibility adapters with
+   native TanStack Start file-based routes (`apps/web/src/routes/~marketing*.tsx`) including
+   404 and error pages. Removed `apps/docs/` and Next.js dependencies while preserving
+   `apps/web/dist` for Render rollback, Electron desktop, and self-hosted Docker.
+3. Updated Storybook (`apps/storybook`) and CI workflows to import unified marketing modules,
+   enforce catalog coverage, and test `/ui/` hosting directly against the unified Start server.
+4. Upgraded `@tanstack/react-start` to `1.168.61` (resolving the Socket CVE flagged by React
+   Doctor on `1.157.18`), refreshed the MCP App bundle (`packages/mcp`), and cleared all React
+   Doctor and CI failures from PR #197.
+5. Added one documented Cloudflare deployment command (`bun run deploy:cloudflare`) backed by
+   a minimal infrastructure-only Worker + Durable Object Container lifecycle wrapper
+   (`tooling/unified-app/wrangler.jsonc`, `tooling/unified-app/cloudflare/worker.ts`) using
+   `instance_type: "basic"`, `max_instances: 1`, `enableInternet = true`, explicit env var
+   allowlist, and `*/5 * * * *` cron keep-alive so always-on background monitoring never sleeps.
+6. Documented always-on runtime requirements, external dependencies, deployment commands,
+   cutover checklist, and rollback procedure.
 
-## Work
+## Remaining human review & cutover gates
 
-1. Move public routes, MDX/content, assets, search and metadata ownership into the unified
-   app or shared packages. Replace the virtual route generator and Next adapters with
-   native Start routes/components. Preserve Storybook `/ui/`, robots/sitemap/llms files,
-   redirects, 404/error pages, fonts, canonical URLs, query strings and mobile/reduced-motion behavior.
-2. Remove the separate docs build/deploy requirement only after parity. Maintain a separate
-   SPA output where Electron/self-hosting requires it; that artifact is not a second cloud app.
-3. Keep backend business logic shared/native. Provide the minimal Cloudflare lifecycle
-   wrapper and one command/config for deploying the full app. Avoid reintroducing a separate
-   Worker API or PostgreSQL/Redis datastore in ephemeral container storage. The previous
-   native Workers runtime failed opt-in self-signed Redis TLS parity.
-4. Budget an always-running production monitor. Container sleep stops alerts/billing work;
-   fleet retirement does not remove those functions. Reuse the paid plan/account and preserve
-   $25 hosting target. No new paid services or persistent credentials without authorization.
-5. Repeat local regression and exact-image rollback tests. Before any production cutover,
-   review real database connectivity, secrets/callback configuration, DNS reversal, cost,
-   background ownership, and observation criteria. Local tests cannot establish cloud
-   reachability or measured cloud cost. Do not create staging simply to satisfy a checklist.
-
-## Acceptance
-
-- One app build/deploy entrypoint; no docs/API deployments operated separately on Cloudflare.
-- Production public baseline and existing authenticated/authless/MCP/integration contracts pass.
-- Desktop and supported self-hosted behavior remain working.
-- Local Docker tests are reproducible with disposable data and reliable cleanup.
-- Compatible migrations and rollback preserved; Render and production routing unchanged
-  until the user explicitly reviews and approves cutover.
+- Register local SSH signing key (`/Users/gregg/.ssh/id_rsa.pub`) as a GitHub SSH Signing Key
+  (or re-sign with a registered key) so commits satisfy `main`'s `required_signatures` ruleset
+  (`13162796`) without weakening repository rules (GitHub currently reports `unknown_key`).
+- Review and approve live Cloudflare cutover, secrets provisioning, external PostgreSQL
+  connectivity from Cloudflare Containers, callback URLs, DNS reversal, and Render background
+  ownership handoff.

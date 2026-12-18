@@ -1,12 +1,25 @@
-import { resolve } from 'node:path'
+import { cp, mkdir } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import mdx from 'fumadocs-mdx/vite'
-import { defineConfig, loadEnv } from 'vite'
-import { marketingPlugin } from './marketing/plugin'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import * as contentConfig from './marketing-source.config'
 import spa from './vite.config'
 
-// Opt-in during migration. Render and Electron keep using vite.config.ts/dist.
+function copyMarketingPublicPlugin(): Plugin {
+  const webRoot = resolve(import.meta.dirname)
+  return {
+    name: 'durabull-marketing-public',
+    async closeBundle() {
+      const target = join(webRoot, 'dist-start/marketing-public')
+      await mkdir(target, { recursive: true })
+      await cp(join(webRoot, '.marketing-public'), target, { recursive: true })
+    },
+  }
+}
+
+// Unified TanStack Start build serving public SSR pages + dashboard + native API.
+// Render, Electron, and self-hosted SPA keep using vite.config.ts -> dist/.
 export default defineConfig(({ mode }) => {
   const environment = {
     ...loadEnv(mode, resolve(import.meta.dirname, '../..'), ''),
@@ -22,9 +35,6 @@ export default defineConfig(({ mode }) => {
   return {
     ...spa,
     resolve: { alias: {} },
-    // Shared public components use adapters, including during Vite's SSR development path.
-    ssr: { noExternal: ['next', '@next/third-parties'] },
-    optimizeDeps: { exclude: ['next', '@next/third-parties'] },
     define: {
       ...spa.define,
       __DURABULL_START__: 'true',
@@ -37,7 +47,7 @@ export default defineConfig(({ mode }) => {
     },
     build: { outDir: 'dist-start' },
     plugins: [
-      marketingPlugin(),
+      copyMarketingPublicPlugin(),
       mdx(contentConfig, {
         configPath: './marketing-source.config.ts',
         outDir: './.marketing-source',

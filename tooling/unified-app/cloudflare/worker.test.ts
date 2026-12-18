@@ -1,0 +1,39 @@
+import { describe, expect, test } from 'bun:test'
+import { collectContainerEnv, shouldKeepContainerAwake } from './env-allowlist'
+
+describe('Cloudflare container lifecycle helpers', () => {
+  test('forwards only allowlisted string env vars and defaults safety flags', () => {
+    const collected = collectContainerEnv({
+      DATABASE_URL: 'postgres://user:pass@db.example:5432/durabull',
+      BETTER_AUTH_SECRET: 'secret-value',
+      DURABULL_APP: { idFromName: () => ({}) },
+      UNKNOWN_INTERNAL_BINDING: 'must-not-forward',
+      EMPTY_VALUE: '',
+    })
+
+    expect(collected).toEqual({
+      DATABASE_URL: 'postgres://user:pass@db.example:5432/durabull',
+      BETTER_AUTH_SECRET: 'secret-value',
+      DURABULL_REQUIRE_DATABASE: '1',
+      TRUST_PROXY: 'true',
+    })
+  })
+
+  test('respects explicit TRUST_PROXY and DURABULL_REQUIRE_DATABASE overrides', () => {
+    const collected = collectContainerEnv({
+      TRUST_PROXY: 'false',
+      DURABULL_REQUIRE_DATABASE: '1',
+      DURABULL_WEB_RUNTIME: 'spa',
+    })
+
+    expect(collected.TRUST_PROXY).toBe('false')
+    expect(collected.DURABULL_WEB_RUNTIME).toBe('spa')
+  })
+
+  test('keeps container awake by default and allows sleep only in background-disabled standby', () => {
+    expect(shouldKeepContainerAwake({})).toBe(true)
+    expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: 'true' })).toBe(true)
+    expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: 'false' })).toBe(false)
+    expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: '0' })).toBe(false)
+  })
+})
