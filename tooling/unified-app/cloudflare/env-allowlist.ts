@@ -100,6 +100,49 @@ export function isContainerFenced(env: Record<string, unknown>): boolean {
 }
 
 /**
+ * Resolve build-time marketing public URLs for a Cloudflare deployment target so
+ * standby/Beta builds link to beta.durabull.io / app-beta.durabull.io while
+ * `--env production` builds link to durabull.io / app.durabull.io.
+ */
+export function resolveDeployPublicEnv(
+  args: readonly string[],
+  currentEnv: Record<string, string | undefined> = {}
+): { target: 'production' | 'beta'; env: Record<string, string> } {
+  let envName = ''
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === '--env' || arg === '-e') {
+      envName = (args[i + 1] ?? '').trim()
+      break
+    }
+    if (arg?.startsWith('--env=')) {
+      envName = arg.slice('--env='.length).trim()
+      break
+    }
+  }
+  const target: 'production' | 'beta' = envName === 'production' ? 'production' : 'beta'
+  const defaults =
+    target === 'production'
+      ? {
+          NEXT_PUBLIC_SITE_URL: 'https://durabull.io',
+          NEXT_PUBLIC_WEB_APP_URL: 'https://app.durabull.io',
+        }
+      : {
+          NEXT_PUBLIC_SITE_URL: 'https://beta.durabull.io',
+          NEXT_PUBLIC_WEB_APP_URL: 'https://app-beta.durabull.io',
+        }
+  return {
+    target,
+    env: {
+      NEXT_PUBLIC_SITE_URL:
+        currentEnv.NEXT_PUBLIC_SITE_URL?.trim() || defaults.NEXT_PUBLIC_SITE_URL,
+      NEXT_PUBLIC_WEB_APP_URL:
+        currentEnv.NEXT_PUBLIC_WEB_APP_URL?.trim() || defaults.NEXT_PUBLIC_WEB_APP_URL,
+    },
+  }
+}
+
+/**
  * Strip internal @cloudflare/containers routing headers at Worker ingress so
  * untrusted callers cannot redirect requests away from defaultPort (3000).
  */

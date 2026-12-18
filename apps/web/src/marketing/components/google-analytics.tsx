@@ -8,9 +8,15 @@ declare global {
   }
 }
 
+const CANONICAL_PRODUCTION_ANALYTICS_HOST = 'durabull.io'
+
 export function isCanonicalAnalyticsHost(hostname: string, siteUrl = SITE_URL): boolean {
   try {
-    return hostname.trim().toLowerCase() === new URL(siteUrl).hostname.toLowerCase()
+    const normalized = hostname.trim().toLowerCase()
+    return (
+      normalized === CANONICAL_PRODUCTION_ANALYTICS_HOST &&
+      normalized === new URL(siteUrl).hostname.toLowerCase()
+    )
   } catch {
     return false
   }

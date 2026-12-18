@@ -85,7 +85,7 @@ if (!process.stdin.isTTY) {
 
 // Create the API app
 const { app } = await createApiApp()
-if (env.DATABASE_URL) {
+if (env.DATABASE_URL && env.DURABULL_CLOUD) {
   await redisConnectionRepository.verifyEncryptionKeyParity()
 }
 const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false

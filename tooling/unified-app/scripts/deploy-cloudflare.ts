@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { resolveDeployPublicEnv } from '../cloudflare/env-allowlist'
 
 const unifiedDir = resolve(import.meta.dir, '..')
 const args = process.argv.slice(2)
@@ -10,18 +11,25 @@ const passthrough = args.filter(
   (arg) => arg !== '--dry-run' && arg !== '--reuse-verified-ui' && arg !== '--skip-stage'
 )
 
-async function run(command: string[], cwd = unifiedDir) {
-  const child = Bun.spawn(command, { cwd, stdout: 'inherit', stderr: 'inherit' })
+async function run(command: string[], cwd = unifiedDir, extraEnv?: Record<string, string>) {
+  const child = Bun.spawn(command, {
+    cwd,
+    stdout: 'inherit',
+    stderr: 'inherit',
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+  })
   const code = await child.exited
   if (code !== 0) {
     throw new Error(`Command failed (${code}): ${command.join(' ')}`)
   }
 }
 
+const deployPublic = resolveDeployPublicEnv(passthrough, process.env)
+
 if (!skipStage) {
   const buildArgs = ['bun', 'scripts/build.ts', '--stage-only']
   if (reuseUi) buildArgs.push('--reuse-verified-ui')
-  await run(buildArgs)
+  await run(buildArgs, unifiedDir, deployPublic.env)
 }
 
 const wranglerBin = resolve(unifiedDir, 'node_modules/.bin/wrangler')

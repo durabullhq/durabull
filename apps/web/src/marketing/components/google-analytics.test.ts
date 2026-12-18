@@ -14,10 +14,11 @@ describe('MarketingGoogleAnalytics helpers', () => {
     expect(Array.from(entry as ArrayLike<unknown>)).toEqual(['config', 'G-TEST1234'])
   })
 
-  it('enables analytics only on the canonical SITE_URL hostname', () => {
+  it('enables analytics only on the canonical production durabull.io hostname', () => {
     expect(isCanonicalAnalyticsHost('durabull.io', 'https://durabull.io')).toBe(true)
     expect(isCanonicalAnalyticsHost('DURABULL.IO', 'https://durabull.io')).toBe(true)
     expect(isCanonicalAnalyticsHost('beta.durabull.io', 'https://durabull.io')).toBe(false)
+    expect(isCanonicalAnalyticsHost('beta.durabull.io', 'https://beta.durabull.io')).toBe(false)
     expect(isCanonicalAnalyticsHost('localhost', 'https://durabull.io')).toBe(false)
   })
 })

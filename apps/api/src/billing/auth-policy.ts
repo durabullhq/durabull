@@ -2,7 +2,7 @@ import type { OrganizationPolicyHooks } from '@durabull/auth'
 import { LIVE_SUBSCRIPTION_STATUSES, type SubscriptionStatus } from '@durabull/billing'
 import { billingRepository, eq, getDb, isOwnerRole, member } from '@durabull/dal'
 import { APIError } from 'better-auth/api'
-import { isBillingEnabled } from './config'
+import { isBillingEnabled, isCloudStandbyBillingGuardActive } from './config'
 import { assertCapacity, rebalanceCapacity } from './entitlements'
 import { BillingStateUnverifiedError, PlanLimitReachedError } from './errors'
 
@@ -28,7 +28,77 @@ function toApiError(error: unknown): never {
  * not close the direct auth API path.
  */
 export function createBillingOrganizationPolicy(): OrganizationPolicyHooks | undefined {
-  if (!isBillingEnabled()) return undefined
+  const billingEnabled = isBillingEnabled()
+  const standbyGuard = isCloudStandbyBillingGuardActive()
+  if (!billingEnabled && !standbyGuard) return undefined
+
+  const beforeDeleteOrganization: NonNullable<
+    OrganizationPolicyHooks['beforeDeleteOrganization']
+  > = async ({ organizationId, userId }) => {
+    // Deleting an organization with a live subscription would orphan it.
+    // This protects billing integrity, so it applies in every Cloud rollout mode,
+    // including shared-database standby where billing writes are disabled.
+    const current = await billingRepository.findCurrentSubscription(organizationId)
+    if (current && LIVE_SUBSCRIPTION_STATUSES.has(current.status as SubscriptionStatus)) {
+      throw new APIError('BAD_REQUEST', {
+        message:
+          'Cancel this organization’s subscription in Settings → Billing and wait for it to end before deleting the organization.',
+        code: 'billing_subscription_active',
+      })
+    }
+    // Billing rows are removed with the organization; keep the Stripe
+    // identifiers so later refunds or disputes can still be matched.
+    const [account, subscriptions] = await Promise.all([
+      billingRepository.findAccount(organizationId),
+      billingRepository.listSubscriptions(organizationId),
+    ])
+    if (account || subscriptions.length > 0) {
+      await billingRepository.recordOperatorAction({
+        organizationId,
+        action: 'organization_deleted',
+        actor: userId,
+        reason: 'Organization deleted by an owner',
+        details: {
+          stripeCustomerId: account?.stripeCustomerId ?? null,
+          subscriptions: subscriptions.map((sub) => ({
+            id: sub.stripeSubscriptionId,
+            status: sub.status,
+            planCode: sub.planCode,
+          })),
+        },
+      })
+    }
+  }
+
+  const hasReachedOrganizationLimit: NonNullable<
+    OrganizationPolicyHooks['hasReachedOrganizationLimit']
+  > = async (user) => {
+    const db = await getDb()
+    const rows = await db
+      .select({ role: member.role })
+      .from(member)
+      .where(eq(member.userId, user.id))
+    return rows.filter((row) => isOwnerRole(row.role)).length >= MAX_OWNED_ORGANIZATIONS_PER_USER
+  }
+
+  if (!billingEnabled) {
+    // Cloud standby: preserve stored suspension checks, org-deletion protection,
+    // and abuse caps without invoking entitlement materialization or capacity rebalances.
+    return {
+      async beforeAcceptInvitation({ invitationId }) {
+        if (await billingRepository.isSuspended('invitation', invitationId)) {
+          throw new APIError('FORBIDDEN', {
+            message:
+              'This invitation is paused because the organization is above its plan’s member limit. Ask the owner to restore it or upgrade.',
+            code: 'invitation_suspended',
+          })
+        }
+      },
+      beforeDeleteOrganization,
+      hasReachedOrganizationLimit,
+    }
+  }
+
   return {
     async beforeCreateInvitation({ organizationId }) {
       try {
@@ -64,53 +134,13 @@ export function createBillingOrganizationPolicy(): OrganizationPolicyHooks | und
       }
     },
 
-    async beforeDeleteOrganization({ organizationId, userId }) {
-      // Deleting an organization with a live subscription would orphan it.
-      // This protects billing integrity, so it applies in every rollout mode.
-      const current = await billingRepository.findCurrentSubscription(organizationId)
-      if (current && LIVE_SUBSCRIPTION_STATUSES.has(current.status as SubscriptionStatus)) {
-        throw new APIError('BAD_REQUEST', {
-          message:
-            'Cancel this organization’s subscription in Settings → Billing and wait for it to end before deleting the organization.',
-          code: 'billing_subscription_active',
-        })
-      }
-      // Billing rows are removed with the organization; keep the Stripe
-      // identifiers so later refunds or disputes can still be matched.
-      const [account, subscriptions] = await Promise.all([
-        billingRepository.findAccount(organizationId),
-        billingRepository.listSubscriptions(organizationId),
-      ])
-      if (account || subscriptions.length > 0) {
-        await billingRepository.recordOperatorAction({
-          organizationId,
-          action: 'organization_deleted',
-          actor: userId,
-          reason: 'Organization deleted by an owner',
-          details: {
-            stripeCustomerId: account?.stripeCustomerId ?? null,
-            subscriptions: subscriptions.map((sub) => ({
-              id: sub.stripeSubscriptionId,
-              status: sub.status,
-              planCode: sub.planCode,
-            })),
-          },
-        })
-      }
-    },
+    beforeDeleteOrganization,
 
     async afterSeatFreed({ organizationId }) {
       // The seat is already free; a paused member or invitation takes it.
       await rebalanceCapacity(organizationId)
     },
 
-    async hasReachedOrganizationLimit(user) {
-      const db = await getDb()
-      const rows = await db
-        .select({ role: member.role })
-        .from(member)
-        .where(eq(member.userId, user.id))
-      return rows.filter((row) => isOwnerRole(row.role)).length >= MAX_OWNED_ORGANIZATIONS_PER_USER
-    },
+    hasReachedOrganizationLimit,
   }
 }

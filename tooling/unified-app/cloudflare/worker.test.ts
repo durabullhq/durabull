@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   collectContainerEnv,
   isContainerFenced,
+  resolveDeployPublicEnv,
   sanitizeForwardRequest,
   shouldKeepContainerAwake,
 } from './env-allowlist'
@@ -64,5 +65,29 @@ describe('Cloudflare container lifecycle helpers', () => {
 
     const clean = new Request('https://app-beta.durabull.io/api/health')
     expect(sanitizeForwardRequest(clean)).toBe(clean)
+  })
+
+  test('resolves Beta public URLs by default and production URLs only for --env production', () => {
+    expect(resolveDeployPublicEnv([])).toEqual({
+      target: 'beta',
+      env: {
+        NEXT_PUBLIC_SITE_URL: 'https://beta.durabull.io',
+        NEXT_PUBLIC_WEB_APP_URL: 'https://app-beta.durabull.io',
+      },
+    })
+    expect(resolveDeployPublicEnv(['--env', 'production'])).toEqual({
+      target: 'production',
+      env: {
+        NEXT_PUBLIC_SITE_URL: 'https://durabull.io',
+        NEXT_PUBLIC_WEB_APP_URL: 'https://app.durabull.io',
+      },
+    })
+    expect(resolveDeployPublicEnv(['--env=production'])).toEqual({
+      target: 'production',
+      env: {
+        NEXT_PUBLIC_SITE_URL: 'https://durabull.io',
+        NEXT_PUBLIC_WEB_APP_URL: 'https://app.durabull.io',
+      },
+    })
   })
 })
