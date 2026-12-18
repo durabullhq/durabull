@@ -135,31 +135,17 @@ describe('Cloud standby read-only billing protection guards', () => {
     )
     expect(accessible).toEqual([])
 
-    // 3. Organization policy still blocks deleting an organization with a live Stripe subscription.
+    // 3. Organization policy blocks all organization deletions unconditionally in Cloud standby
+    // (including organizations with subscriptions, entitlements, suspensions, or no billing rows).
     const policy = createBillingOrganizationPolicy()
     expect(policy?.beforeDeleteOrganization).toBeDefined()
     expect(policy?.afterSeatFreed).toBeUndefined()
     await expect(
       policy!.beforeDeleteOrganization!({ organizationId: orgId, userId })
-    ).rejects.toThrow('Cancel this organization’s subscription')
+    ).rejects.toThrow('cannot be deleted from a standby deployment')
 
-    // 4. Standby also blocks deleting an organization with historical (canceled) billing records
-    // instead of writing a billing_operator_action row.
-    await billingRepository.upsertSubscription({
-      stripeSubscriptionId: 'sub_standby_active',
-      organizationId: orgId,
-      stripeCustomerId: 'cus_standby_active',
-      status: 'canceled',
-      planCode: 'team',
-      stripePriceId: 'price_team_monthly',
-      billingInterval: 'month',
-      cancelAtPeriodEnd: false,
-      latestInvoicePaid: true,
-      collectionMethod: 'charge_automatically',
-      pauseCollection: false,
-    })
     await expect(
-      policy!.beforeDeleteOrganization!({ organizationId: orgId, userId })
+      policy!.beforeDeleteOrganization!({ organizationId: 'org-without-subscription', userId })
     ).rejects.toThrow('cannot be deleted from a standby deployment')
 
     // 5. MCP billing guard enforces stored member, service-account, and connection suspensions in standby.

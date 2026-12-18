@@ -35,9 +35,18 @@ export function createBillingOrganizationPolicy(): OrganizationPolicyHooks | und
   const beforeDeleteOrganization: NonNullable<
     OrganizationPolicyHooks['beforeDeleteOrganization']
   > = async ({ organizationId, userId }) => {
+    if (!billingEnabled) {
+      // Cloud standby shares production PostgreSQL with billing writes disabled:
+      // block organization deletions unconditionally so FK cascades cannot delete
+      // stored entitlements, suspensions, or billing records.
+      throw new APIError('BAD_REQUEST', {
+        message:
+          'Organizations cannot be deleted from a standby deployment. Delete the organization from the primary deployment.',
+        code: 'billing_standby_read_only',
+      })
+    }
     // Deleting an organization with a live subscription would orphan it.
-    // This protects billing integrity, so it applies in every Cloud rollout mode,
-    // including shared-database standby where billing writes are disabled.
+    // This protects billing integrity, so it applies in every rollout mode.
     const current = await billingRepository.findCurrentSubscription(organizationId)
     if (current && LIVE_SUBSCRIPTION_STATUSES.has(current.status as SubscriptionStatus)) {
       throw new APIError('BAD_REQUEST', {
@@ -53,13 +62,6 @@ export function createBillingOrganizationPolicy(): OrganizationPolicyHooks | und
       billingRepository.listSubscriptions(organizationId),
     ])
     if (account || subscriptions.length > 0) {
-      if (!billingEnabled) {
-        throw new APIError('BAD_REQUEST', {
-          message:
-            'Organizations with billing history cannot be deleted from a standby deployment. Delete the organization from the primary deployment.',
-          code: 'billing_standby_read_only',
-        })
-      }
       await billingRepository.recordOperatorAction({
         organizationId,
         action: 'organization_deleted',
