@@ -1,10 +1,11 @@
 'use client'
 
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { Plus } from 'lucide-react'
 import { useId, useState } from 'react'
 import { CONTACT_EMAIL } from '@/lib/config'
 import { faqs } from '@/lib/faqs'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 import { Eyebrow, Reveal } from './reveal'
 
 export function FaqItem({

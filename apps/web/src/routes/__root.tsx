@@ -4,10 +4,12 @@ import { configureDurabullTelemetry } from '@durabull/analytics/browser'
 import type { QueryClient } from '@tanstack/react-query'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import {
+  ClientOnly,
   createRootRouteWithContext,
   Navigate,
   Outlet,
   useLocation,
+  useMatches,
   useParams,
 } from '@tanstack/react-router'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
@@ -31,6 +33,7 @@ import { type Organization, useOrganizations } from '@/hooks/use-organization'
 import { usePageViewTracking } from '@/hooks/use-page-view-tracking'
 import { APP_BUILD_INFO } from '@/lib/app-version'
 import { SESSION_KEYS, type SessionWithActiveOrganization } from '@/lib/session-keys'
+import { dashboardHead, isStartBuild, StartShell } from '../start-shell'
 
 /**
  * Hook to get the current organization slug.
@@ -74,9 +77,31 @@ export const Route = createRootRouteWithContext<{
   queryClient: QueryClient
 }>()({
   component: RootComponent,
+  ...(isStartBuild
+    ? {
+        ssr: true,
+        shellComponent: StartShell,
+        head: ({ matches }) =>
+          matches.some((match) => match.routeId.startsWith('/~marketing')) ? {} : dashboardHead(),
+      }
+    : {}),
 })
 
 function RootComponent() {
+  const marketing = useMatches({
+    select: (matches) => matches.some((match) => match.routeId.startsWith('/~marketing')),
+  })
+  if (marketing) return <Outlet />
+  if (isStartBuild)
+    return (
+      <ClientOnly>
+        <DashboardRoot />
+      </ClientOnly>
+    )
+  return <DashboardRoot />
+}
+
+function DashboardRoot() {
   const { config, isLoading } = useAppConfig()
   const isElectronShell = useIsElectronShell()
   const telemetryRuntimeContext = useMemo(

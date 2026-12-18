@@ -29,7 +29,8 @@
       "@/lib/pricing": ["../docs/src/lib/pricing.ts"],
       "@/components/pricing/*": ["../docs/src/components/pricing/*"],
       "@/components/compare/*": ["../docs/src/components/compare/*"],
-      "@/lib/compare/*": ["../docs/src/lib/compare/*"]
+      "@/lib/compare/*": ["../docs/src/lib/compare/*"],
+      "@/lib/use-reduced-motion": ["../docs/src/lib/use-reduced-motion.ts"]
     }
   },
   "include": [
@@ -38,6 +39,7 @@
     "scripts",
     "playwright*.config.ts",
     "../web/src/router.tsx",
-    "tests"
+    "tests",
+    "../web/marketing/virtual.d.ts"
   ]
 }

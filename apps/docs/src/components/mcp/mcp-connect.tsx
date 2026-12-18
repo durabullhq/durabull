@@ -1,10 +1,11 @@
 'use client'
 
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 import { Check, Copy, Server } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { useId, useState } from 'react'
 import { MCP_FACTS, MCP_URL } from '@/lib/mcp-facts'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 import { cn } from '@/lib/utils'
 import { Eyebrow, Reveal } from '../v2/reveal'
 import { ClaudeCodeMark, ClaudeMark, CursorMark, OpenAIMark } from './brand-marks'

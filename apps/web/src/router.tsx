@@ -1,7 +1,9 @@
-import { MutationCache, QueryClient } from '@tanstack/react-query'
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter } from '@tanstack/react-router'
+import { marketingRewrite } from '../marketing/hosts'
 import { isSettledError } from './lib/api'
 import { routeTree } from './routeTree.gen'
+import { isStartBuild } from './start-shell'
 
 // Helper to check if an error is a 401 unauthorized error
 function isUnauthorizedError(error: unknown): boolean {
@@ -30,6 +32,7 @@ function isRedisConnectivityError(error: unknown): boolean {
 
 // Global handler for 401 responses
 function handleUnauthorized() {
+  if (typeof window === 'undefined') return
   // Clear any cached auth state and redirect to login
   if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
     window.location.href = '/login'
@@ -101,6 +104,10 @@ export function getRouter() {
     routeTree,
     context: { queryClient },
     defaultPreload: 'intent',
+    ...(isStartBuild ? { rewrite: marketingRewrite, trailingSlash: 'preserve' as const } : {}),
+    Wrap: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
   })
 
   return router

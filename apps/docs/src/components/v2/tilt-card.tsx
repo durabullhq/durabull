@@ -1,8 +1,9 @@
 'use client'
 
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { Check } from 'lucide-react'
 import { useRef } from 'react'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 import { EmberField } from './ember-field'
 
 /** Card with cursor-tracked 3D tilt, shimmer, and a sweeping border ring. */

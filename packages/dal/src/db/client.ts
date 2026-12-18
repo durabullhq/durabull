@@ -16,7 +16,7 @@ import { relations } from './schemas/relations'
 
 // Get the directory of this file to resolve paths relative to the dal package
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const migrationsDir = join(__dirname, './migrations')
+const migrationsDir = process.env.DURABULL_MIGRATIONS_DIR?.trim() || join(__dirname, './migrations')
 export type Database = NodePgDatabase<typeof schema>
 
 export type DatabaseMode = 'postgres' | 'pglite'

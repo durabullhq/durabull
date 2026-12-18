@@ -33,6 +33,7 @@ import {
   finalizePendingAlertRuleDeletion,
   syncLinearIssuesForResolvedEvents,
 } from './alert-resolution'
+import { trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
 import {
@@ -93,13 +94,11 @@ async function runConnectionPollOnce(
   timeoutMs = CONNECTION_TIMEOUT_MS
 ): Promise<void> {
   if (inFlightConnectionPolls.has(connectionId)) return
-  const processing = Promise.resolve()
-    .then(worker)
-    .finally(() => {
-      if (inFlightConnectionPolls.get(connectionId) === processing) {
-        inFlightConnectionPolls.delete(connectionId)
-      }
-    })
+  const processing = trackBackgroundTask(worker).finally(() => {
+    if (inFlightConnectionPolls.get(connectionId) === processing) {
+      inFlightConnectionPolls.delete(connectionId)
+    }
+  })
   inFlightConnectionPolls.set(connectionId, processing)
   try {
     await withTimeout(processing, timeoutMs, `Connection ${connectionId}`)
@@ -318,24 +317,27 @@ export function startAlertMonitor(): void {
   )
 
   startupTimer = setTimeout(() => {
-    void runCleanup()
-    cleanupTimer = setInterval(() => void runCleanup(), CLEANUP_INTERVAL_MS)
+    void trackBackgroundTask(runCleanup)
+    cleanupTimer = setInterval(() => void trackBackgroundTask(runCleanup), CLEANUP_INTERVAL_MS)
     if (alertsEnabled || redisHealthHistoryEnabled) {
-      void runPollCycle()
-      pollTimer = setInterval(() => void runPollCycle(), pollIntervalMs)
+      void trackBackgroundTask(runPollCycle)
+      pollTimer = setInterval(() => void trackBackgroundTask(runPollCycle), pollIntervalMs)
     }
     // Manual resolutions and rule deletions still need external cleanup when
     // automatic alert evaluation is disabled.
     resolutionRecoveryTimer = setInterval(
-      () => void runResolutionRecoveryCycle(),
+      () => void trackBackgroundTask(runResolutionRecoveryCycle),
       deliverySweepIntervalMs
     )
     if (alertsEnabled) {
-      void runDeliverySweepCycle()
-      void runJobAutoResolveCycle()
-      deliverySweepTimer = setInterval(() => void runDeliverySweepCycle(), deliverySweepIntervalMs)
+      void trackBackgroundTask(runDeliverySweepCycle)
+      void trackBackgroundTask(runJobAutoResolveCycle)
+      deliverySweepTimer = setInterval(
+        () => void trackBackgroundTask(runDeliverySweepCycle),
+        deliverySweepIntervalMs
+      )
       jobAutoResolveTimer = setInterval(
-        () => void runJobAutoResolveCycle(),
+        () => void trackBackgroundTask(runJobAutoResolveCycle),
         getJobAutoResolveIntervalMs()
       )
     }
@@ -475,7 +477,7 @@ async function processDueAlertDeliveries(): Promise<void> {
 function startSlackMessageSync(): void {
   if (slackSyncInProgress) return
   slackSyncInProgress = true
-  void syncSlackAlertMessages({ limit: 25 })
+  void trackBackgroundTask(() => syncSlackAlertMessages({ limit: 25 }))
     .catch((error) => {
       console.error('[alert-monitor] Slack message sync failed:', error)
     })

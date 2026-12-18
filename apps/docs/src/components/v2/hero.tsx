@@ -1,9 +1,10 @@
 'use client'
 
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { ArrowRight, Bot } from 'lucide-react'
 import Link from 'next/link'
 import { WEB_APP_URL } from '@/lib/config'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 import { FeatureStream } from './feature-stream'
 import { HeroGridShimmer } from './hero-grid-shimmer'
 import { useHeroFadeUp } from './reveal'
@@ -80,7 +81,11 @@ export function V2Hero() {
         <div className="relative mx-auto max-w-6xl px-5 pt-14 sm:px-8 sm:pt-20">
           <motion.div
             {...(reduceMotion
-              ? {}
+              ? {
+                  initial: false as const,
+                  animate: { opacity: 1, y: 0 },
+                  transition: { duration: 0 },
+                }
               : {
                   initial: { opacity: 0, y: 56 },
                   animate: { opacity: 1, y: 0 },

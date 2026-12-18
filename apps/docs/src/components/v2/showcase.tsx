@@ -1,6 +1,6 @@
 'use client'
 
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import {
   Activity,
   BarChart3,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import Image from 'next/image'
 import { useState } from 'react'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 import { EmberField } from './ember-field'
 import { Reveal } from './reveal'
 

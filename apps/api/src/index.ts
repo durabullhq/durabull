@@ -4,13 +4,13 @@ import { closeDb, getEnvRedisConnections, shouldUseEnvConnections } from '@durab
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
 import { serveStatic } from 'hono/bun'
-
 import { createApiApp } from './app'
 import { getBillingConfig } from './billing/config'
 import { syncStoredEnforcement } from './billing/entitlements'
 import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
 import { isAuthlessMode } from './lib/authless'
+import { drainBackgroundTasks } from './lib/background-tasks'
 import { startRedisHealthCleanupJob, stopRedisHealthCleanupJob } from './lib/redis-health-cleanup'
 import {
   getRedisHealthRetentionDays,
@@ -40,7 +40,8 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
       stopRedisHealthCleanupJob()
       stopBillingLifecycle()
       stopTelemetryHeartbeat()
-      console.log('[shutdown] Alert monitor stopped.')
+      await drainBackgroundTasks()
+      console.log('[shutdown] Background and HTTP work drained.')
       await shutdownMcpAnalytics()
 
       console.log('[shutdown] Closing database...')
@@ -77,10 +78,14 @@ const relaxedEnforcement = await syncStoredEnforcement()
 if (relaxedEnforcement > 0) {
   console.log(`[billing] Stopped enforcing plan limits for ${relaxedEnforcement} organization(s)`)
 }
-startAlertMonitor()
-startRedisHealthCleanupJob()
-startBillingLifecycle()
-startTelemetryHeartbeat()
+if (env.DURABULL_BACKGROUND_ENABLED !== false) {
+  startAlertMonitor()
+  startRedisHealthCleanupJob()
+  startBillingLifecycle()
+  startTelemetryHeartbeat()
+} else {
+  console.log('[background] Disabled for standby/preview; foreground APIs remain enabled.')
+}
 
 // Serve static files from web app build (for production)
 const webDistPath = join(import.meta.dir, '../../web/dist')

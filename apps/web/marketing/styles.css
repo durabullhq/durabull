@@ -1,0 +1,7 @@
+@import 'fumadocs-ui/style.css';
+@import '../../docs/src/styles/globals.css';
+
+/* Shared public components live outside the dashboard's Tailwind scan root. */
+@source '../../docs/src';
+@source '../../docs/app';
+@source '../../docs/content';

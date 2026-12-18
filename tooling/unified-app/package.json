@@ -1,0 +1,16 @@
+{
+  "name": "@durabull/unified-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:docker": "bun scripts/local-proof.ts",
+    "test:browser": "node scripts/browser-proof.cjs",
+    "build:image": "bun scripts/build.ts"
+  },
+  "dependencies": {
+    "@durabull/mcp": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.1"
+  }
+}

@@ -1,7 +1,8 @@
 'use client'
 
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import type { ReactNode } from 'react'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 
 interface RevealProps {
   children: ReactNode
@@ -37,7 +38,7 @@ export function useHeroFadeUp() {
   const reduceMotion = useReducedMotion()
   return (delay: number) =>
     reduceMotion
-      ? {}
+      ? { initial: false as const, animate: { opacity: 1, y: 0 }, transition: { duration: 0 } }
       : {
           initial: { opacity: 0, y: 24 },
           animate: { opacity: 1, y: 0 },

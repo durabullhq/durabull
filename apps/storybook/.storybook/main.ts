@@ -18,6 +18,11 @@ const config: StorybookConfig = {
     config.resolve = {
       ...config.resolve,
       alias: [
+        // The catalog previews dashboard routes; public Start routes use a separate build.
+        {
+          find: '@/routeTree.gen',
+          replacement: path.join(root, 'apps/web/src/routeTree.spa.gen.ts'),
+        },
         { find: '@/hooks/use-electron-shell', replacement: local('desktop.ts') },
         { find: '@durabull/auth/client', replacement: local('auth.ts') },
         { find: /^@durabull\/analytics\/(browser|client)$/, replacement: local('analytics.ts') },

@@ -1,7 +1,7 @@
 'use client'
 
-import { useReducedMotion } from 'framer-motion'
 import { useEffect, useRef } from 'react'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 
 /** Must match .v2-blueprint background-size */
 const CELL = 24

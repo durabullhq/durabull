@@ -1,10 +1,11 @@
 'use client'
 
-import { AnimatePresence, motion, useInView, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, motion, useInView } from 'framer-motion'
 import { Check, CornerDownLeft, Loader2 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { DurabullLogo } from '@/components/durabull-logo'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 import { cn } from '@/lib/utils'
 import { ClaudeMark, OpenAIMark } from './brand-marks'
 import { McpAppFrame, type McpHostSurface } from './mcp-app-frame'

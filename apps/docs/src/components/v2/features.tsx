@@ -1,10 +1,11 @@
 'use client'
 
-import { motion, useInView, useReducedMotion } from 'framer-motion'
+import { motion, useInView } from 'framer-motion'
 import { Check, Copy, Terminal } from 'lucide-react'
 import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import { HOMEBREW_INSTALL_COMMAND } from '@/lib/config'
+import { useReducedMotion } from '@/lib/use-reduced-motion'
 import { CornerMarks, Eyebrow, Reveal } from './reveal'
 
 /* ---------------- getting started / install ---------------- */
