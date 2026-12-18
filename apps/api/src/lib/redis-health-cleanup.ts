@@ -1,6 +1,7 @@
 import { redisConnectionRepository, redisHealthSampleRepository } from '@durabull/dal'
 import { isBillingEnabled } from '../billing/config'
 import { getEntitlement, getStorageRetentionDays } from '../billing/entitlements'
+import { trackBackgroundTask } from './background-tasks'
 import { getRedisHealthRetentionDays, pruneRedisHealthHistory } from './redis-health-history'
 
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -16,8 +17,11 @@ let cleanupInProgress = false
 export function startRedisHealthCleanupJob(): void {
   if (isRunning) return
   isRunning = true
-  void runRedisHealthCleanup()
-  cleanupTimer = setInterval(() => void runRedisHealthCleanup(), CLEANUP_INTERVAL_MS)
+  void trackBackgroundTask(runRedisHealthCleanup)
+  cleanupTimer = setInterval(
+    () => void trackBackgroundTask(runRedisHealthCleanup),
+    CLEANUP_INTERVAL_MS
+  )
 }
 
 export function stopRedisHealthCleanupJob(): void {
@@ -111,7 +115,7 @@ function scheduleCatchup(): void {
   if (!isRunning || catchupTimer) return
   catchupTimer = setTimeout(() => {
     catchupTimer = null
-    void runRedisHealthCleanup()
+    void trackBackgroundTask(runRedisHealthCleanup)
   }, CLEANUP_CATCHUP_DELAY_MS)
 }
 

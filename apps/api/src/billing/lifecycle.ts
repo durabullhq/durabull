@@ -1,4 +1,5 @@
 import { billingRepository } from '@durabull/dal'
+import { trackBackgroundTask } from '../lib/background-tasks'
 import { expireStaleCheckoutAttempts } from './checkout'
 import { isBillingEnabled } from './config'
 import { materializeEntitlement, rebalanceCapacity } from './entitlements'
@@ -18,7 +19,7 @@ async function singleFlight(name: string, task: () => Promise<void>): Promise<vo
   if (inFlight.has(name)) return
   inFlight.add(name)
   try {
-    await task()
+    await trackBackgroundTask(task)
   } catch (error) {
     console.error(`[billing] ${name} failed:`, error instanceof Error ? error.message : error)
   } finally {

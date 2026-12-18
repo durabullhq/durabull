@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import Page from '../../../docs/app/features/page'
-import '@docs/styles/v2.css'
+import Page from '@/marketing/pages/features'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/Pages/Features',
   component: Page,

@@ -1,6 +1,6 @@
-import { DrawnCheck, TiltCard } from '@docs/components/v2/tilt-card'
+import { DrawnCheck, TiltCard } from '@/marketing/components/v2/tilt-card'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 
 const meta = {
   title: 'Marketing/V2 / Tilt Card/TiltCard',

@@ -228,6 +228,7 @@ export {
   isSecretEncryptionKeyConfigured,
   maskSecretPreview,
 } from './db/secret-encryption'
+export { verifySecretEncryptionKeyParity } from './db/secret-encryption-parity'
 export { alertCheckCursorRepository } from './repositories/alert-check-cursor'
 export { alertDeliveryRepository } from './repositories/alert-delivery'
 export {

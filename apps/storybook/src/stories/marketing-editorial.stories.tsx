@@ -1,9 +1,9 @@
-import { AlternativesPage } from '@docs/components/compare/alternatives-page'
-import { ArticlePage } from '@docs/components/compare/article-page'
-import { ArticleVisual } from '@docs/components/compare/article-visual'
-import { CompareTable, CostTable } from '@docs/components/compare/compare-table'
-import { CostCalculator } from '@docs/components/compare/cost-calculator'
-import { ComparisonDirectory } from '@docs/components/compare/directory'
+import { AlternativesPage } from '@/marketing/components/compare/alternatives-page'
+import { ArticlePage } from '@/marketing/components/compare/article-page'
+import { ArticleVisual } from '@/marketing/components/compare/article-visual'
+import { CompareTable, CostTable } from '@/marketing/components/compare/compare-table'
+import { CostCalculator } from '@/marketing/components/compare/cost-calculator'
+import { ComparisonDirectory } from '@/marketing/components/compare/directory'
 import {
   ArchitectureDiagram,
   ArticleArt,
@@ -11,27 +11,27 @@ import {
   EditorialHero,
   GuideSteps,
   ResearchNote,
-} from '@docs/components/compare/editorial'
-import { CompareFaqList } from '@docs/components/compare/faq-list'
-import { GuideCard } from '@docs/components/compare/guide-card'
-import { CompareHubPage } from '@docs/components/compare/hub-page'
-import { JsonLd } from '@docs/components/compare/json-ld'
+} from '@/marketing/components/compare/editorial'
+import { CompareFaqList } from '@/marketing/components/compare/faq-list'
+import { GuideCard } from '@/marketing/components/compare/guide-card'
+import { CompareHubPage } from '@/marketing/components/compare/hub-page'
+import { JsonLd } from '@/marketing/components/compare/json-ld'
 import {
   CompareCta,
   McpBand,
   RelatedLinks,
   SectionIntro,
   SourceList,
-} from '@docs/components/compare/prose-blocks'
-import { VsPage } from '@docs/components/compare/vs-page'
-import { articles } from '@docs/lib/compare/articles'
-import { categoryOrder, competitors, getCompetitor } from '@docs/lib/compare/catalog'
+} from '@/marketing/components/compare/prose-blocks'
+import { VsPage } from '@/marketing/components/compare/vs-page'
+import { articles } from '@/marketing/lib/compare/articles'
+import { categoryOrder, competitors, getCompetitor } from '@/marketing/lib/compare/catalog'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
-import '@docs/styles/editorial.css'
+import '@/marketing/styles/v2.css'
+import '@/marketing/styles/editorial.css'
 
 // The async route wrappers resolve params; these stories exercise their rendered templates:
-// docs/app/compare/page, docs/app/compare/[slug]/page,
+// marketing/pages/compare, docs/app/compare/[slug]/page,
 // docs/app/alternatives/[slug]/page, docs/app/blog/[slug]/page.
 const bullBoard = getCompetitor('bull-board')!
 const inngest = getCompetitor('inngest')!

@@ -1,6 +1,6 @@
-import * as marks from '@docs/components/mcp/brand-marks'
+import * as marks from '@/marketing/components/mcp/brand-marks'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Brand Marks/ClaudeMark',
   component: marks.ClaudeMark,

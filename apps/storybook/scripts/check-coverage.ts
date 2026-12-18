@@ -27,14 +27,25 @@ const screenPaths = new Set(
 const exclusions: Record<string, string> = {
   'apps/web/src/components/theme-provider.tsx': 'Every story uses ThemeProvider.',
   'apps/web/src/components/connection-provider.tsx': 'Every web component uses ConnectionProvider.',
-  'apps/docs/src/components/posthog-provider.tsx':
+  'apps/web/src/components/dashboard-root.tsx':
+    'Root dashboard telemetry/provider shell; exercised by screen stories.',
+  'apps/web/src/components/dashboard-layout.tsx':
+    'Root dashboard chrome shell; exercised by screen stories.',
+  'apps/web/src/marketing/components/posthog-provider.tsx':
     'Telemetry provider; intentionally disabled in the public catalog.',
-  'apps/docs/src/components/google-analytics.tsx':
+  'apps/web/src/marketing/components/google-analytics.tsx':
     'Telemetry injection; intentionally disabled in the public catalog.',
+  'apps/web/src/marketing/components/docs-layout.tsx':
+    'Fumadocs layout wrapper; requires TanStack Start router context.',
+  'apps/web/src/marketing/components/link.tsx':
+    'Primitive trailing-slash anchor; exercised across all marketing stories.',
+  'apps/web/src/marketing/components/image.tsx':
+    'Primitive responsive image; exercised across showcase and marquee stories.',
 }
 const roots = [
   'apps/web/src/components',
-  'apps/docs/src/components',
+  'apps/web/src/marketing/components',
+  'apps/web/src/marketing/pages',
   'packages/email/src/templates',
 ]
 let covered = 0
@@ -46,7 +57,7 @@ for (const path of uiFiles) {
   if (!path.endsWith('.tsx') || path.includes('.test.')) continue
   const key = relative(root, path)
   if (exclusions[key]) continue
-  const modulePath = key.replace(/^apps\/(web|docs)\/src\//, '').replace(/\.tsx$/, '')
+  const modulePath = key.replace(/^apps\/web\/src\//, '').replace(/\.tsx$/, '')
   if (!source.includes(modulePath)) missing.push(key)
   else covered++
 }
@@ -61,6 +72,7 @@ for (const { path, text } of routeSources) {
   const match = text.match(/createFileRoute\(\s*'([^']+)'\s*\)/)
   if (
     !match ||
+    match[1].startsWith('/~marketing') ||
     !text.includes('component:') ||
     text.includes('<Outlet') ||
     text.includes('component: LegacySettingsRedirect')
@@ -76,14 +88,6 @@ for (const { path, text } of routeSources) {
     .replaceAll('$ruleId', 'demo-rule')
     .replaceAll('$invitationId', 'demo-invite')
   if (!screenPaths.has(route)) missing.push(relative(root, path))
-  else covered++
-}
-const marketingPages = (await files(resolve(root, 'apps/docs/app'))).filter(
-  (path) => path.endsWith('/page.tsx') && !path.includes('/documentation/')
-)
-for (const path of marketingPages) {
-  const modulePath = relative(resolve(root, 'apps'), path).replace(/\.tsx$/, '')
-  if (!source.includes(modulePath)) missing.push(relative(root, path))
   else covered++
 }
 const registry = await Bun.file(resolve(root, 'packages/mcp/src/apps/ui/views/registry.tsx')).text()
