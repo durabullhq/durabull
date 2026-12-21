@@ -35,7 +35,7 @@ across environments. Durabull is open source under the [Apache License 2.0](LICE
 
 ## Run from source
 
-You need Bun `1.3.5`, Node.js `20.19+` or `22.12+`, and a reachable Redis instance.
+You need Bun `1.5.0`, Node.js `20.19+` or `22.12+`, and a reachable Redis instance.
 
 ```bash
 git clone https://github.com/durabullhq/durabull.git
@@ -78,7 +78,7 @@ To preview documentation changes, run `bun run dev:unified` and open
 Run `bun run storybook` to browse the full UI at **http://localhost:6006**.
 `bun run build:storybook` produces a standalone static site in `apps/storybook/dist`.
 The catalog uses local demo fixtures for web screens, desktop controls, marketing,
-email, and MCP apps. `bun run build:start` also includes it in the unified web build
+email, and MCP apps. `bun run build:edge` also includes it in the public site
 at `/ui/`, with links in the marketing footer. See [the Storybook package guide](apps/storybook/README.md)
 for coverage checks and public hosting instructions.
 

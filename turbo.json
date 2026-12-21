@@ -11,7 +11,7 @@
         "GITHUB_SHA",
         "VERCEL_GIT_COMMIT_SHA"
       ],
-      "outputs": ["dist/**", "dist-start/**", ".output/**", "release/**"],
+      "outputs": ["dist/**", "dist-start/**", "dist-edge/**", ".output/**", "release/**"],
       "passThroughEnv": [
         "DATABASE_URL",
         "DATABASE_MIGRATION_URL",

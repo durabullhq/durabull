@@ -9,5 +9,6 @@
 
 # TanStack migration build outputs
 dist-start/
+dist-edge/
 .marketing-source/
 .marketing-public/

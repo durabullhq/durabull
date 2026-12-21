@@ -1,110 +1,154 @@
-import { Container, getContainer } from '@cloudflare/containers'
+import { DurableObject } from 'cloudflare:workers'
+import { createSiteHandler } from '../../../apps/web/server/site'
+import { workerFiles } from './assets'
 import {
   collectContainerEnv,
+  containerInstance,
   isContainerFenced,
-  sanitizeForwardRequest,
   shouldKeepContainerAwake,
 } from './env-allowlist'
+import { ContainerLifecycle } from './lifecycle'
+import { createSurfaceSelector, surfaceSwitch } from './surface'
 
-export interface UnifiedWorkerEnv {
-  DURABULL_APP: DurableObjectNamespace<DurabullAppContainer>
-  APP_BASE_URL?: string
-  DURABULL_BACKGROUND_ENABLED?: string
-  DURABULL_CONTAINER_FENCED?: string
+export interface Env {
+  ASSETS: Fetcher
+  DURABULL_APP: DurableObjectNamespace<DurabullContainer>
+  DURABULL_MARKETING_HOSTS?: string
+  DURABULL_CONTAINER_LOCATION?: string
   [key: string]: unknown
 }
 
-export const SINGLETON_INSTANCE_NAME = 'primary'
+const CHECK_INTERVAL_MS = 60_000
+/** Without this the container would stop shortly after the last request. */
+const INACTIVITY_MS = 15 * 60_000
 
 /**
- * Infrastructure-only Cloudflare Container lifecycle wrapper for Durabull's unified
- * Bun + TanStack Start server. All application logic, auth, API/MCP, SSR, and native
- * Redis/BullMQ TLS handling remain inside the Bun container on port 3000.
+ * Owns the one container that runs the API and all background jobs. There is
+ * a single instance of this object (see `backend`), and it never runs more than
+ * one container, because the background jobs must have exactly one owner.
  */
-export class DurabullAppContainer extends Container<UnifiedWorkerEnv> {
-  defaultPort = 3000
-  enableInternet = true
-  sleepAfter = '15m'
+export class DurabullContainer extends DurableObject<Env> {
+  readonly #lifecycle: ContainerLifecycle | null
 
-  constructor(ctx: DurableObjectState<Record<string, never>>, env: UnifiedWorkerEnv) {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
-    this.envVars = collectContainerEnv(env)
-  }
-
-  override async onActivityExpired(): Promise<void> {
-    // Active production runs in-process alert monitoring and billing lifecycle timers;
-    // keep the singleton container awake unless background loops are explicitly disabled
-    // or the deployment is fenced for rollback.
-    if (shouldKeepContainerAwake(this.env)) {
-      this.renewActivityTimeout()
+    const { container } = ctx
+    if (!container) {
+      this.#lifecycle = null
       return
     }
-    await super.onActivityExpired()
+    this.#lifecycle = new ContainerLifecycle({
+      container,
+      storage: ctx.storage,
+      spec: () => ({
+        image: container.images.app ?? '',
+        env: collectContainerEnv(env),
+        instance: containerInstance(env),
+      }),
+      onExit: () => {
+        if (shouldKeepContainerAwake(env)) ctx.waitUntil(ctx.storage.setAlarm(Date.now()))
+      },
+    })
+    ctx.blockConcurrencyWhile(async () => {
+      // This setting does not survive a restart of the object, unlike the container.
+      if (container.running) await container.setInactivityTimeout(INACTIVITY_MS)
+      await this.#scheduleCheck()
+    })
   }
 
-  /**
-   * Private Durable Object RPC used during rollback fencing (never exposed on public
-   * HTTP routes). Signals SIGTERM, waits up to `timeoutMs` for clean DB shutdown,
-   * and force-destroys if still running so Render cannot overlap with an active producer.
-   */
-  async stopForRollback(timeoutMs = 5_000): Promise<{ stopped: boolean }> {
-    const container = this.ctx.container
-    if (!container?.running) {
-      return { stopped: true }
-    }
+  override async fetch(request: Request): Promise<Response> {
+    const lifecycle = this.#require()
+    const wasRunning = lifecycle.running
+    const response = await lifecycle.fetch(request)
+    if (!wasRunning) await this.ctx.container?.setInactivityTimeout(INACTIVITY_MS)
+    return response
+  }
 
-    await this.stop('SIGTERM')
-    let timer: ReturnType<typeof setTimeout> | undefined
+  /** Watchdog. Runs every minute, and from the cron trigger in case the alarm was lost. */
+  async check(): Promise<void> {
+    const lifecycle = this.#require()
+    if (isContainerFenced(this.env)) return lifecycle.stop()
+    if (!shouldKeepContainerAwake(this.env)) return
+    await this.#scheduleCheck()
+    await lifecycle.check()
+    await this.ctx.container?.setInactivityTimeout(INACTIVITY_MS)
+  }
+
+  override async alarm(): Promise<void> {
     try {
-      await Promise.race([
-        container.monitor().catch(() => undefined),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeoutMs)
-        }),
-      ])
-    } finally {
-      if (timer) clearTimeout(timer)
+      await this.check()
+    } catch (error) {
+      console.error('[container] Check failed:', error)
     }
+    // Set last as well: an alarm that is running does not count as scheduled.
+    await this.#scheduleCheck()
+  }
 
-    if (container.running) {
-      await this.destroy()
-    }
+  /** Used while rolling back: resolves once nothing runs here anymore. */
+  async fence(): Promise<void> {
+    await this.ctx.storage.deleteAlarm()
+    await this.#require().stop()
+  }
 
-    return { stopped: !container.running }
+  async #scheduleCheck(): Promise<void> {
+    if (!shouldKeepContainerAwake(this.env)) return
+    if ((await this.ctx.storage.getAlarm()) !== null) return
+    await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS)
+  }
+
+  #require(): ContainerLifecycle {
+    if (!this.#lifecycle) throw new Error('No container is attached to this Durable Object')
+    return this.#lifecycle
   }
 }
 
-function buildHealthcheckRequest(env: UnifiedWorkerEnv): Request {
-  const base =
-    typeof env.APP_BASE_URL === 'string' && env.APP_BASE_URL.trim().length > 0
-      ? env.APP_BASE_URL.trim()
-      : 'https://app.durabull.io'
-  return new Request(new URL('/api/health', base).toString(), { method: 'GET' })
+function backend(env: Env): DurableObjectStub<DurabullContainer> {
+  // Applies when the object is created for the first time; it never moves afterwards.
+  const locationHint = env.DURABULL_CONTAINER_LOCATION as DurableObjectLocationHint | undefined
+  return env.DURABULL_APP.getByName('primary', locationHint ? { locationHint } : undefined)
+}
+
+function unavailable(message: string): Response {
+  return Response.json(
+    { error: message },
+    { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } }
+  )
+}
+
+async function forward(request: Request, env: Env): Promise<Response> {
+  // Static files keep working while the backend is handed over to another platform.
+  if (isContainerFenced(env)) {
+    await backend(env).fence()
+    return unavailable('Service temporarily unavailable')
+  }
+  const replayable = request.method === 'GET' || request.method === 'HEAD'
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      // A stub is unusable after an error, so every attempt gets a new one.
+      return await backend(env).fetch(replayable ? new Request(request) : request)
+    } catch (error) {
+      // Deploying restarts the Durable Object under requests that are in progress.
+      if (replayable && attempt < 3) continue
+      console.error('[worker] Backend unavailable:', error)
+      return unavailable('The service is restarting. Please retry in a few seconds.')
+    }
+  }
 }
 
 export default {
-  async fetch(request: Request, env: UnifiedWorkerEnv): Promise<Response> {
-    const container = getContainer(env.DURABULL_APP, SINGLETON_INSTANCE_NAME)
-    if (isContainerFenced(env)) {
-      await container.stopForRollback()
-      return new Response('Service temporarily fenced for rollback', {
-        status: 503,
-        headers: { 'Cache-Control': 'no-store' },
-      })
-    }
-    return container.fetch(sanitizeForwardRequest(request))
+  async fetch(request, env): Promise<Response> {
+    const switched = surfaceSwitch(new URL(request.url))
+    if (switched) return switched
+
+    return createSiteHandler({
+      files: workerFiles(env.ASSETS),
+      backend: (forwarded) => forward(forwarded, env),
+      surfaceOf: createSurfaceSelector(env.DURABULL_MARKETING_HOSTS),
+    })(request)
   },
 
-  async scheduled(_controller: ScheduledController, env: UnifiedWorkerEnv): Promise<void> {
-    const container = getContainer(env.DURABULL_APP, SINGLETON_INSTANCE_NAME)
-    if (isContainerFenced(env)) {
-      await container.stopForRollback()
-      return
-    }
-    if (!shouldKeepContainerAwake(env)) return
-    const response = await container.fetch(buildHealthcheckRequest(env))
-    if (!response.ok) {
-      throw new Error(`Durabull container health keep-alive failed with status ${response.status}`)
-    }
+  async scheduled(_controller, env): Promise<void> {
+    if (isContainerFenced(env)) await backend(env).fence()
+    else await backend(env).check()
   },
-}
+} satisfies ExportedHandler<Env>

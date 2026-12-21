@@ -177,6 +177,12 @@ const authlessProductionWarning =
     ? '⚠️  WARNING: Authless mode is enabled in production. Restrict network access to trusted environments only.'
     : null
 
+const webBanner = hasWebBuild
+  ? `🌐 Web:    http://localhost:${port}`
+  : Bun.isStandaloneExecutable
+    ? '🌐 Web:    Served separately'
+    : '⚠️  Web: Run "bun run build" first'
+
 console.log(`
 🚀 Durabull API Server
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -191,7 +197,7 @@ ${redisHealthBanner}
 ${billingBanner}
 ${emailBanner}
 ${authlessProductionWarning ? `${authlessProductionWarning}` : ''}
-${hasWebBuild ? `🌐 Web:    http://localhost:${port}` : '⚠️  Web: Run "bun run build" first'}
+${webBanner}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `)
 

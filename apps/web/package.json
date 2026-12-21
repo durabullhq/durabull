@@ -20,9 +20,11 @@
     "test:e2e:debug": "playwright test --debug",
     "dev:start": "bun scripts/prepare-marketing.ts --skip-ui && vite --config vite.start.config.ts",
     "build:start": "bun run prepare:marketing && vite build --config vite.start.config.ts && tsc --noEmit",
+    "build:edge": "bun run --parallel build build:start && bun run assemble:edge",
+    "assemble:edge": "bun scripts/build-edge.ts",
     "start:unified": "bun server.ts",
     "prepare:marketing": "bun scripts/prepare-marketing.ts",
-    "test:routing": "bun test server/handler.test.ts"
+    "test:routing": "bun test server"
   },
   "dependencies": {
     "@codemirror/commands": "^6.10.3",
@@ -78,7 +80,7 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.0",
     "@testing-library/user-event": "^14.6.1",
-    "@types/bun": "^1.3.8",
+    "@types/bun": "^1.5.0",
     "@types/mdx": "2.0.13",
     "@types/node": "^22.5.4",
     "@types/react": "^19.0.8",

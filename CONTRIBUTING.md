@@ -12,7 +12,7 @@ copyright and license notices.
 
 ## Set up a development environment
 
-Use Bun `1.3.5` and Node.js `20.19+` or `22.12+`. The
+Use Bun `1.5.0` and Node.js `20.19+` or `22.12+`. The
 [local development guide](apps/web/content/documentation/getting-started/local-development.mdx)
 covers a minimal authless setup and a full seeded stack.
 
@@ -57,7 +57,7 @@ For documentation changes:
 
 ```bash
 bun run --filter @durabull/web typecheck
-bun run build:start
+bun run build:edge
 bun test packages/mcp/src/tools/docs-consistency.test.ts
 git diff --check
 ```

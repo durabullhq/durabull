@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BUN_VERSION: "1.3.5"
+  BUN_VERSION: "1.5.0"
 
 jobs:
   checks:
@@ -54,10 +54,11 @@ jobs:
       - name: Build web and API
         run: bunx turbo build --filter=@durabull/web --filter=@durabull/api
 
-      - name: Build unified Start application and verify routing
+      - name: Build the public site and verify routing and the container's owner
         run: |
           bun run --cwd apps/web build:start
-          bun test apps/web/server/handler.test.ts apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/cloudflare/worker.test.ts
+          bun run --cwd apps/web assemble:edge
+          bun test apps/web/server apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/cloudflare tooling/unified-app/server
           bun run --cwd apps/web test:unit -- src/marketing/components/google-analytics.test.ts src/marketing/lib/hosts.test.ts
 
       - name: Verify MCP protocol, apps, plugins and authorization

@@ -1,67 +1,60 @@
+/**
+ * Build everything and deploy it with one command:
+ *
+ *   bun run deploy:cloudflare                       test deployment (workers.dev)
+ *   bun run deploy:cloudflare -- --env production   the real thing
+ *
+ * Flags: --dry-run     validate and build, but change nothing at Cloudflare
+ *        --skip-stage  deploy what the previous run prepared in .build
+ *        --reuse-web   keep apps/web/dist-edge from an earlier build
+ * Anything else is passed on to `wrangler deploy`.
+ */
 import { resolve } from 'node:path'
-import { resolveDeployPublicEnv } from '../cloudflare/env-allowlist'
+import { resolveDeployPublicEnv, wranglerEnvironment } from '../cloudflare/env-allowlist'
+import config from '../wrangler.jsonc'
 
 const unifiedDir = resolve(import.meta.dir, '..')
+const OWN_FLAGS = new Set(['--skip-stage', '--reuse-web'])
 const args = process.argv.slice(2)
-const dryRun = args.includes('--dry-run')
-const reuseUi = args.includes('--reuse-verified-ui')
+const passthrough = args.filter((arg) => !OWN_FLAGS.has(arg))
 const skipStage = args.includes('--skip-stage')
+const reuseWeb = args.includes('--reuse-web')
 
-const passthrough = args.filter(
-  (arg) => arg !== '--dry-run' && arg !== '--reuse-verified-ui' && arg !== '--skip-stage'
-)
-
-async function run(command: string[], cwd = unifiedDir, extraEnv?: Record<string, string>) {
+async function run(command: string[], env: Record<string, string> = {}) {
   const child = Bun.spawn(command, {
-    cwd,
+    cwd: unifiedDir,
     stdout: 'inherit',
     stderr: 'inherit',
-    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+    env: { ...process.env, ...env },
   })
   const code = await child.exited
-  if (code !== 0) {
-    throw new Error(`Command failed (${code}): ${command.join(' ')}`)
-  }
+  if (code !== 0) throw new Error(`Command failed (${code}): ${command.join(' ')}`)
 }
 
-const deployPublic = resolveDeployPublicEnv(passthrough, process.env)
-console.log(
-  `[deploy:cloudflare] target=${deployPublic.target} SITE_URL=${deployPublic.env.NEXT_PUBLIC_SITE_URL} WEB_APP_URL=${deployPublic.env.NEXT_PUBLIC_WEB_APP_URL}`
-)
-if (deployPublic.target === 'production' && !skipStage && !reuseUi) {
-  const hasPosthog = Boolean(
-    process.env.NEXT_PUBLIC_POSTHOG_KEY?.trim() || process.env.POSTHOG_KEY?.trim()
-  )
-  const hasGa = Boolean(
-    process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim() || process.env.GA_MEASUREMENT_ID?.trim()
-  )
-  if (!hasPosthog || !hasGa) {
-    console.warn(
-      `[deploy:cloudflare] Warning: production marketing analytics keys incomplete (posthog=${hasPosthog}, ga=${hasGa}). Set NEXT_PUBLIC_POSTHOG_KEY and NEXT_PUBLIC_GA_MEASUREMENT_ID before live production deploy.`
-    )
-  }
+const { target, env } = resolveDeployPublicEnv(passthrough, config.vars)
+console.log(`Deploying ${target}: ${env.NEXT_PUBLIC_WEB_APP_URL}`)
+if (target === 'test' && env.NEXT_PUBLIC_WEB_APP_URL?.includes('.example.')) {
+  console.warn('APP_BASE_URL in wrangler.jsonc is still the placeholder; sign-in will not work yet.')
 }
 
 if (!skipStage) {
-  const buildArgs = ['bun', 'scripts/build.ts', '--stage-only']
-  if (reuseUi) buildArgs.push('--reuse-verified-ui')
-  await run(buildArgs, unifiedDir, deployPublic.env)
+  if (target === 'production' && !reuseWeb) {
+    // Compiled into the public pages; the same names are used on Render's docs service.
+    const missing = ['NEXT_PUBLIC_POSTHOG_KEY', 'NEXT_PUBLIC_GA_MEASUREMENT_ID'].filter(
+      (name) => !process.env[name]?.trim()
+    )
+    if (missing.length > 0) {
+      const message = `The public site would lose its analytics. Set ${missing.join(' and ')}`
+      if (!args.includes('--dry-run')) throw new Error(message)
+      console.warn(message)
+    }
+  }
+  await run(['bun', 'scripts/build.ts', '--stage-only', ...(reuseWeb ? ['--reuse-web'] : [])], env)
 }
 
-const wranglerBin = resolve(unifiedDir, 'node_modules/.bin/wrangler')
-const hasEnvFlag = passthrough.some(
-  (arg) => arg === '-e' || arg === '--env' || arg.startsWith('--env=')
-)
-const wranglerArgs = [
-  wranglerBin,
+await run([
+  resolve(unifiedDir, 'node_modules/.bin/wrangler'),
   'deploy',
-  '--config',
-  'wrangler.jsonc',
-  ...(hasEnvFlag ? [] : ['--env=']),
+  ...(wranglerEnvironment(passthrough) ? [] : ['--env=']),
   ...passthrough,
-]
-if (dryRun) {
-  wranglerArgs.push('--dry-run')
-}
-
-await run(wranglerArgs)
+])

@@ -1,118 +1,84 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
+  // One deployment: static files at Cloudflare's edge plus one container for the
+  // API and background jobs. See README.md for the design and the runbook.
+  //
+  // The top level is the test deployment. It lives on a workers.dev address, shares
+  // the production database, and therefore runs in standby: no background jobs and
+  // no billing. `--env production` is the real one.
   "name": "durabull-unified",
   "main": "./cloudflare/worker.ts",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
-  "observability": {
-    "enabled": true,
-    "redact_query_string": true,
-    "logs": {
-      "enabled": true,
-      "invocation_logs": false
-    }
+  "workers_dev": true,
+  "assets": {
+    "directory": "./.build/edge",
+    "binding": "ASSETS",
+    // The Worker maps hostnames to files; content-hashed assets skip it and are free.
+    "run_worker_first": ["/*", "!/assets/*"],
+    "html_handling": "none",
+    "not_found_handling": "none"
   },
-  // Keep the singleton production container awake and automatically recovered after
-  // restarts/deploys so in-process alert monitoring and billing lifecycle timers run 24/7.
-  "triggers": {
-    "crons": ["*/5 * * * *"]
-  },
-  // Single container instance ("basic": 0.25 vCPU, 1 GiB RAM, 4 GB disk) runs always-on
-  // while preserving native Bun + Redis/BullMQ TLS compatibility.
-  // Never scale max_instances > 1 without moving background monitoring to an external leader lock.
+  // Restarts the container's own watchdog in case it was ever lost.
+  "triggers": { "crons": ["*/5 * * * *"] },
   "containers": [
     {
-      "class_name": "DurabullAppContainer",
-      "image": "./Dockerfile",
-      "instance_type": "basic",
-      "max_instances": 1,
-      "rollout_step_percentage": 100,
-      "rollout_active_grace_period": 15
+      "class_name": "DurabullContainer",
+      // Cannot be changed later. The older "default" policy is deprecated.
+      "scheduling_policy": "durable_object",
+      "images": { "app": { "dockerfile": "./Dockerfile" } }
     }
   ],
   "durable_objects": {
-    "bindings": [
-      {
-        "name": "DURABULL_APP",
-        "class_name": "DurabullAppContainer"
-      }
-    ]
+    "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }]
   },
-  "migrations": [
-    {
-      "tag": "v1",
-      "new_sqlite_classes": ["DurabullAppContainer"]
-    }
-  ],
-  // Non-secret runtime defaults. Secrets (DATABASE_URL, BETTER_AUTH_SECRET,
-  // DURABULL_REDIS_URL_ENCRYPTION_KEY, DURABULL_SECRET_ENCRYPTION_KEY, OAuth/Stripe/Slack/Resend)
-  // MUST be provisioned via `wrangler secret put` and never committed here.
-  // Default deployment uses standalone Beta / standby mode:
-  // - DURABULL_BACKGROUND_ENABLED=false and DURABULL_BILLING_ENABLED=false so Beta makes
-  //   zero background or billing writes against the shared PostgreSQL database while Render
-  //   continues serving production.
-  // - Custom-domain routes for beta.durabull.io and app-beta.durabull.io stay commented
-  //   until DNS attachment is explicitly approved (Cloudflare Custom Domains create DNS
-  //   records automatically).
-  // "routes": [
-  //   { "pattern": "beta.durabull.io", "custom_domain": true },
-  //   { "pattern": "app-beta.durabull.io", "custom_domain": true }
-  // ],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DurabullContainer"] }],
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  },
+  // Secrets are never written here: `wrangler secret put NAME [--env production]`.
   "vars": {
     "NODE_ENV": "production",
-    "APP_BASE_URL": "https://app-beta.durabull.io",
-    "BETTER_AUTH_URL": "https://app-beta.durabull.io",
-    "DURABULL_MARKETING_HOSTS": "durabull.io,www.durabull.io,beta.durabull.io,localhost",
+    // Set to the address `wrangler deploy` prints the first time.
+    "APP_BASE_URL": "https://durabull-unified.example.workers.dev",
     "DURABULL_CLOUD": "true",
-    "DURABULL_WEB_RUNTIME": "start",
-    "DURABULL_REQUIRE_DATABASE": "1",
     "DURABULL_BACKGROUND_ENABLED": "false",
     "DURABULL_BILLING_ENABLED": "false",
-    "TRUST_PROXY": "true"
+    "DURABULL_DEMO_ENABLED": "false"
   },
-  // Explicit production cutover environment. Do not deploy `--env production` until the
-  // cutover checklist in .scratch/cloudflare-start/rollback.md is reviewed and approved,
-  // and background ownership is transferred off Render once.
   "env": {
     "production": {
       "name": "durabull-production",
-      "triggers": {
-        "crons": ["*/5 * * * *"]
-      },
+      "workers_dev": false,
+      // Routes rather than custom domains: they only apply to hostnames whose DNS record
+      // is proxied (orange cloud), so each one moves on its own, and back within seconds,
+      // while its record keeps pointing at Render.
+      "routes": [
+        { "pattern": "durabull.io/*", "zone_name": "durabull.io" },
+        { "pattern": "www.durabull.io/*", "zone_name": "durabull.io" },
+        { "pattern": "app.durabull.io/*", "zone_name": "durabull.io" }
+      ],
+      // Containers, bindings and vars are not inherited from the top level.
       "containers": [
         {
-          "class_name": "DurabullAppContainer",
-          "image": "./Dockerfile",
-          "instance_type": "basic",
-          "max_instances": 1,
-          "rollout_step_percentage": 100,
-          "rollout_active_grace_period": 15
+          "class_name": "DurabullContainer",
+          "scheduling_policy": "durable_object",
+          "images": { "app": { "dockerfile": "./Dockerfile" } }
         }
       ],
       "durable_objects": {
-        "bindings": [
-          {
-            "name": "DURABULL_APP",
-            "class_name": "DurabullAppContainer"
-          }
-        ]
+        "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }]
       },
-      "routes": [
-        { "pattern": "durabull.io", "custom_domain": true },
-        { "pattern": "www.durabull.io", "custom_domain": true },
-        { "pattern": "app.durabull.io", "custom_domain": true }
-      ],
       "vars": {
         "NODE_ENV": "production",
         "APP_BASE_URL": "https://app.durabull.io",
         "BETTER_AUTH_URL": "https://app.durabull.io",
         "DURABULL_MARKETING_HOSTS": "durabull.io,www.durabull.io",
         "DURABULL_CLOUD": "true",
-        "DURABULL_WEB_RUNTIME": "start",
-        "DURABULL_REQUIRE_DATABASE": "1",
         "DURABULL_BACKGROUND_ENABLED": "true",
         "DURABULL_BILLING_ENABLED": "true",
-        "TRUST_PROXY": "true"
+        "DURABULL_DEMO_ENABLED": "true"
       }
     }
   }

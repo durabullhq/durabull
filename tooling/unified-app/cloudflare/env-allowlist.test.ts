@@ -1,0 +1,119 @@
+import { describe, expect, test } from 'bun:test'
+import { resolve } from 'node:path'
+import {
+  CONTAINER_ENV_KEYS,
+  collectContainerEnv,
+  containerInstance,
+  isContainerFenced,
+  resolveDeployPublicEnv,
+  shouldKeepContainerAwake,
+} from './env-allowlist'
+
+const root = resolve(import.meta.dir, '../../..')
+
+/** Read by code that ships in the container, but deliberately not configurable there. */
+const NOT_FORWARDED: Record<string, string> = {
+  ASSET_PRELOAD_MAX_SIZE: 'static files are served at the edge',
+  ASSET_PRELOAD_VERBOSE_LOGGING: 'static files are served at the edge',
+  CI: 'set by build systems only',
+  DATABASE_SSL: 'unused',
+  DURABULL_APP_VERSION: 'compiled into the executable',
+  DURABULL_AUTHLESS: 'self-hosted mode; would disable sign-in',
+  DURABULL_BUILD_ID: 'compiled into the executable',
+  DURABULL_BUILD_TIME: 'compiled into the executable',
+  DURABULL_ENV_CONNECTIONS: 'self-hosted mode',
+  DURABULL_MIGRATIONS_DIR: 'fixed by the image',
+  DURABULL_PGLITE_DIR: 'the container always uses PostgreSQL',
+  DURABULL_REDIS_PORT: 'local development',
+  DURABULL_REDIS_URL_DEFAULT: 'self-hosted mode',
+  DURABULL_RELEASE_CHANNEL: 'compiled into the executable',
+  GITHUB_SHA: 'set by build systems only',
+  MCP_AUTHLESS_BEARER_TOKEN: 'self-hosted mode',
+  RENDER: 'set by Render only',
+  VERCEL_GIT_COMMIT_SHA: 'set by build systems only',
+}
+
+async function variablesReadByTheContainer(): Promise<Set<string>> {
+  const found = new Set<string>()
+  const schema = await Bun.file(resolve(root, 'tooling/env/src/index.ts')).text()
+  for (const [, name = ''] of schema.matchAll(/^ {2}([A-Z][A-Z0-9_]+):/gm)) found.add(name)
+
+  const sources = new Bun.Glob(
+    '{apps/api/src,packages/{analytics,auth,billing,dal,email,fleet-demo-workload,mcp,utils}/src}/**/*.{ts,tsx}'
+  )
+  for await (const file of sources.scan({ cwd: root })) {
+    if (/\.test\.|test-preload|\/client\.ts$/.test(file) && !file.includes('/db/client.ts')) {
+      continue
+    }
+    const source = await Bun.file(resolve(root, file)).text()
+    for (const [, name = ''] of source.matchAll(/process\.env\.([A-Z][A-Z0-9_]+)/g)) {
+      found.add(name)
+    }
+  }
+  return found
+}
+
+test('every variable the application reads is forwarded or excluded on purpose', async () => {
+  const known = new Set<string>([...CONTAINER_ENV_KEYS, ...Object.keys(NOT_FORWARDED)])
+  const read = await variablesReadByTheContainer()
+  expect(read.size).toBeGreaterThan(60)
+  expect([...read].filter((name) => !known.has(name)).sort()).toEqual([])
+})
+
+test('forwards allowlisted non-empty strings and nothing else', () => {
+  expect(
+    collectContainerEnv({
+      DATABASE_URL: 'postgres://db.example/durabull',
+      STRIPE_SECRET_KEY: '',
+      DURABULL_APP: { idFromName: () => ({}) },
+      SOMETHING_INTERNAL: 'must-not-forward',
+    })
+  ).toEqual({ DATABASE_URL: 'postgres://db.example/durabull', TRUST_PROXY: 'true' })
+  expect(collectContainerEnv({ TRUST_PROXY: 'false' }).TRUST_PROXY).toBe('false')
+})
+
+test('stays awake unless it is a standby or fenced', () => {
+  expect(shouldKeepContainerAwake({})).toBe(true)
+  expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: 'true' })).toBe(true)
+  for (const value of ['false', '0', 'n']) {
+    expect(shouldKeepContainerAwake({ DURABULL_BACKGROUND_ENABLED: value })).toBe(false)
+  }
+  expect(shouldKeepContainerAwake({ DURABULL_CONTAINER_FENCED: 'true' })).toBe(false)
+  expect(isContainerFenced({ DURABULL_CONTAINER_FENCED: 'true' })).toBe(true)
+  expect(isContainerFenced({})).toBe(false)
+})
+
+test('container size can be tuned but never becomes invalid', () => {
+  expect(containerInstance({})).toEqual({ vcpu: 0.5, memoryMib: 512, diskMb: 2000 })
+  expect(
+    containerInstance({ DURABULL_CONTAINER_VCPU: '1', DURABULL_CONTAINER_MEMORY_MIB: 'lots' })
+  ).toEqual({ vcpu: 1, memoryMib: 512, diskMb: 2000 })
+})
+
+describe('public addresses baked into a build', () => {
+  test('production uses the real domains', () => {
+    for (const args of [['--env', 'production'], ['--env=production'], ['-e', 'production']]) {
+      expect(resolveDeployPublicEnv(args)).toEqual({
+        target: 'production',
+        env: {
+          NEXT_PUBLIC_SITE_URL: 'https://durabull.io',
+          NEXT_PUBLIC_WEB_APP_URL: 'https://app.durabull.io',
+        },
+      })
+    }
+  })
+
+  test('a test deployment links to itself', () => {
+    const origin = 'https://durabull-unified.someone.workers.dev'
+    expect(resolveDeployPublicEnv([], { APP_BASE_URL: origin })).toEqual({
+      target: 'test',
+      env: { NEXT_PUBLIC_SITE_URL: 'https://durabull.io', NEXT_PUBLIC_WEB_APP_URL: origin },
+    })
+  })
+
+  test('a test deployment refuses the production dashboard', () => {
+    expect(() =>
+      resolveDeployPublicEnv([], { APP_BASE_URL: 'https://app.durabull.io' })
+    ).toThrow('production')
+  })
+})

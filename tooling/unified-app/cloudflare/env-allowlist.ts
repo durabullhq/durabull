@@ -1,7 +1,7 @@
 /**
- * Explicit allowlist of runtime environment variables forwarded from Cloudflare Worker
- * vars/secrets into the Bun container. Keeps container configuration declarative and
- * prevents leaking Cloudflare bindings or internal runtime objects.
+ * Worker vars and secrets that are handed to the container. Being explicit keeps
+ * bindings and Worker-only settings out of it; env-allowlist.test.ts fails when the
+ * application reads a variable that is neither listed here nor excluded on purpose.
  */
 export const CONTAINER_ENV_KEYS = [
   'NODE_ENV',
@@ -24,9 +24,7 @@ export const CONTAINER_ENV_KEYS = [
   'POSTHOG_KEY',
   'POSTHOG_HOST',
   'DURABULL_CLOUD',
-  'DURABULL_WEB_RUNTIME',
   'DURABULL_MARKETING_HOSTS',
-  'DURABULL_REQUIRE_DATABASE',
   'DURABULL_BACKGROUND_ENABLED',
   'DURABULL_REDIS_URL_ENCRYPTION_KEY',
   'DURABULL_SECRET_ENCRYPTION_KEY',
@@ -42,6 +40,19 @@ export const CONTAINER_ENV_KEYS = [
   'DURABULL_WEBHOOK_ALLOW_HTTP',
   'DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING',
   'DEMO_HEALTH_MAX_AGE_HOURS',
+  'DURABULL_DEMO_ENABLED',
+  'DURABULL_DEMO_REDIS_MAX_MB',
+  'WORKLOAD_REDIS_URL',
+  'WORKLOAD_LOG_LEVEL',
+  'WORKLOAD_RESET_ON_BOOT',
+  'WORKLOAD_NAMESPACE_QUEUES',
+  'WORKLOAD_COMPLETED_JOB_RETENTION',
+  'WORKLOAD_FAILED_JOB_RETENTION',
+  'WORKLOAD_JOB_LOG_RETENTION',
+  'WORKLOAD_EVENT_STREAM_MAX_LEN',
+  'WORKLOAD_METRICS_MAX_DATA_POINTS',
+  'WORKLOAD_HEARTBEAT_MS',
+  'MCP_TELEMETRY_LOG',
   'LINEAR_OAUTH_CLIENT_ID',
   'LINEAR_OAUTH_CLIENT_SECRET',
   'LINEAR_OAUTH_REDIRECT_URI',
@@ -79,8 +90,7 @@ export function collectContainerEnv(
       result[key] = value
     }
   }
-  // Ensure the container always enforces external PostgreSQL and trusts Cloudflare proxy headers.
-  result.DURABULL_REQUIRE_DATABASE ??= '1'
+  // Requests always arrive through Cloudflare, whose client address header can be trusted.
   result.TRUST_PROXY ??= 'true'
   return result
 }
@@ -99,64 +109,56 @@ export function isContainerFenced(env: Record<string, unknown>): boolean {
   return ['true', '1', 'yes', 'y', 'on'].includes(raw.trim().toLowerCase())
 }
 
-/**
- * Resolve build-time marketing public URLs for a Cloudflare deployment target so
- * standby/Beta builds link to beta.durabull.io / app-beta.durabull.io while
- * `--env production` builds link to durabull.io / app.durabull.io.
- */
-export function resolveDeployPublicEnv(
-  args: readonly string[],
-  currentEnv: Record<string, string | undefined> = {}
-): { target: 'production' | 'beta'; env: Record<string, string> } {
-  let envName = ''
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]
-    if (arg === '--env' || arg === '-e') {
-      envName = (args[i + 1] ?? '').trim()
-      break
-    }
-    if (arg?.startsWith('--env=')) {
-      envName = arg.slice('--env='.length).trim()
-      break
-    }
+/** The Wrangler environment selected on a command line, or '' for the top level. */
+export function wranglerEnvironment(args: readonly string[]): string {
+  for (const [index, arg] of args.entries()) {
+    if (arg === '--env' || arg === '-e') return (args[index + 1] ?? '').trim()
+    if (arg.startsWith('--env=')) return arg.slice('--env='.length).trim()
   }
-  const target: 'production' | 'beta' = envName === 'production' ? 'production' : 'beta'
-  const defaults =
-    target === 'production'
-      ? {
-          NEXT_PUBLIC_SITE_URL: 'https://durabull.io',
-          NEXT_PUBLIC_WEB_APP_URL: 'https://app.durabull.io',
-        }
-      : {
-          NEXT_PUBLIC_SITE_URL: 'https://beta.durabull.io',
-          NEXT_PUBLIC_WEB_APP_URL: 'https://app-beta.durabull.io',
-        }
-  const resolved = {
-    NEXT_PUBLIC_SITE_URL: currentEnv.NEXT_PUBLIC_SITE_URL?.trim() || defaults.NEXT_PUBLIC_SITE_URL,
-    NEXT_PUBLIC_WEB_APP_URL:
-      currentEnv.NEXT_PUBLIC_WEB_APP_URL?.trim() || defaults.NEXT_PUBLIC_WEB_APP_URL,
-  }
-  if (target === 'beta') {
-    const siteHost = new URL(resolved.NEXT_PUBLIC_SITE_URL).hostname.toLowerCase()
-    const appHost = new URL(resolved.NEXT_PUBLIC_WEB_APP_URL).hostname.toLowerCase()
-    if (siteHost === 'durabull.io' || siteHost === 'www.durabull.io' || appHost === 'app.durabull.io') {
-      throw new Error(
-        `Refusing to build Beta deployment with production URLs (NEXT_PUBLIC_SITE_URL=${resolved.NEXT_PUBLIC_SITE_URL}, NEXT_PUBLIC_WEB_APP_URL=${resolved.NEXT_PUBLIC_WEB_APP_URL}). Unset production NEXT_PUBLIC_* vars or pass --env production.`
-      )
-    }
-  }
-  return { target, env: resolved }
+  return ''
 }
 
 /**
- * Strip internal @cloudflare/containers routing headers at Worker ingress so
- * untrusted callers cannot redirect requests away from defaultPort (3000).
+ * Addresses that are baked into the public site when it is built. A test
+ * deployment has to send people to its own dashboard, never to production's.
  */
-export function sanitizeForwardRequest(request: Request): Request {
-  if (!request.headers.has('cf-container-target-port')) {
-    return request
+export function resolveDeployPublicEnv(
+  args: readonly string[],
+  vars: Record<string, string | undefined> = {}
+): { target: 'production' | 'test'; env: Record<string, string> } {
+  const site = 'https://durabull.io'
+  if (wranglerEnvironment(args) === 'production') {
+    return {
+      target: 'production',
+      env: { NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_WEB_APP_URL: 'https://app.durabull.io' },
+    }
   }
-  const headers = new Headers(request.headers)
-  headers.delete('cf-container-target-port')
-  return new Request(request, { headers })
+  const dashboard = new URL(vars.APP_BASE_URL ?? '')
+  if (/(^|\.)durabull\.io$/.test(dashboard.hostname) && !dashboard.hostname.includes('beta')) {
+    throw new Error('The test deployment must not use the production dashboard address')
+  }
+  return {
+    target: 'test',
+    env: { NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_WEB_APP_URL: dashboard.origin },
+  }
+}
+
+/**
+ * Size of the container. Memory and disk are billed for as long as it runs, CPU
+ * only while it is used, so a higher CPU limit costs nothing when idle.
+ */
+export function containerInstance(env: Record<string, unknown>): {
+  vcpu: number
+  memoryMib: number
+  diskMb: number
+} {
+  const read = (key: string, fallback: number) => {
+    const value = Number(env[key])
+    return Number.isFinite(value) && value > 0 ? value : fallback
+  }
+  return {
+    vcpu: read('DURABULL_CONTAINER_VCPU', 0.5),
+    memoryMib: read('DURABULL_CONTAINER_MEMORY_MIB', 512),
+    diskMb: read('DURABULL_CONTAINER_DISK_MB', 2000),
+  }
 }

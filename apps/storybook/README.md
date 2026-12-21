@@ -12,8 +12,8 @@ bun run build:storybook
 bun run --cwd apps/storybook typecheck
 bun run --cwd apps/storybook test
 bun run --cwd apps/storybook test:browser
-# After building the unified Start web app
-bun run build:start
+# After building the complete site
+bun run build:edge
 bun run --cwd apps/storybook test:hosting
 ```
 
@@ -23,7 +23,7 @@ Development opens at `http://localhost:6006`. `build:storybook` writes a complet
 
 Upload **the contents of `dist`** to any static host. No API server, database, Redis, credentials, environment variables, or runtime Node process is needed. Keep all generated files, including `mockServiceWorker.js`, together. Serve over HTTPS (or localhost) so the fixture service worker can start. `index.html` serves the manager; `iframe.html` serves previews. Avoid an SPA fallback that replaces worker or asset requests with HTML.
 
-The unified Start build (`bun run build:start`, or `bun run build:unified`) includes the complete catalog at **`/ui/`** in `apps/web/dist-start/marketing-public/ui`. It also publishes dashboard fonts at `/fonts`; marketing screenshots and videos already exist at their production paths. No additional service, domain, or proxy is required. Directory-index handling redirects `/ui` to `/ui/` before loading the manager's relative assets.
+The site build (`bun run build:edge`, or `bun run build:unified`) includes the complete catalog at **`/ui/`** in `apps/web/dist-edge/public/site/ui`. It also publishes dashboard fonts at `/fonts`; marketing screenshots and videos already exist at their production paths. No additional service, domain, or proxy is required. `apps/web/server/site.ts` redirects `/ui` to `/ui/` before loading the manager's relative assets.
 
 For a standalone Vercel deployment, select `apps/storybook` as the Root Directory and enable access to files outside that directory. The included `vercel.json` builds the monorepo workspace and publishes `dist`. For other standalone hosts, use `bun run build:storybook` from the repo root with `apps/storybook/dist` as the publish directory. Serve standalone builds at the domain root so the existing product assets retain their URLs.
 

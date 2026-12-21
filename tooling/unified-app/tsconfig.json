@@ -1,13 +1,6 @@
 {
-  "compilerOptions": {
-    "target": "ES2022",
-    "lib": ["ES2022"],
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "strict": true,
-    "skipLibCheck": true,
-    "noEmit": true,
-    "types": ["@cloudflare/workers-types"]
-  },
-  "include": ["cloudflare/worker.ts", "cloudflare/env-allowlist.ts"]
+  // Also what `bun compile` checks the executable with. The Worker has its own.
+  "extends": "../../apps/api/tsconfig.json",
+  "compilerOptions": { "types": ["bun", "node"], "paths": {} },
+  "include": ["server/**/*.ts", "scripts/**/*.ts"]
 }

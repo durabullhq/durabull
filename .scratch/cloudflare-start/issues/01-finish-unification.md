@@ -22,13 +22,10 @@ all current URLs and functionality. Keep Render serving production until cutover
 4. Upgraded `@tanstack/react-start` to `1.168.61` (resolving the Socket CVE flagged by React
    Doctor on `1.157.18`), pinned `zod@4.4.3` in `packages/mcp` (keeping the MCP App bundle
    byte-identical to `main`), and cleared all React Doctor and CI checks.
-5. Added one documented Cloudflare deployment command (`bun run deploy:cloudflare`) backed by
-   a minimal infrastructure-only Worker + Durable Object Container lifecycle wrapper
-   (`tooling/unified-app/wrangler.jsonc`, `tooling/unified-app/cloudflare/worker.ts`) using
-   `instance_type: "basic"`, `max_instances: 1`, `enableInternet = true`, explicit env var
-   allowlist, and `*/5 * * * *` cron keep-alive so always-on background monitoring never sleeps.
-6. Documented always-on runtime requirements, external dependencies, deployment commands,
-   cutover checklist, and rollback procedure.
+5. Added one Cloudflare deployment command (`bun run deploy:cloudflare`). Static files are served at
+   the edge; a Durable Object keeps exactly one container with the compiled API running.
+6. Moved the demo's Redis, workload and refresh job into that container.
+7. Documented settings, cost, the hostname-by-hostname cutover and the way back.
 
 ## Remaining human review & cutover gates
 

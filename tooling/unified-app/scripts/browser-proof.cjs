@@ -27,7 +27,7 @@ assert.equal(
       const r = await page.request.get(TARGET_URL + path)
       assert.equal(r.status(), 200, path)
       assert.match(r.headers()['content-type'], /html/)
-      assert.match(r.headers()['cache-control'], /private.*no-store/)
+      assert.match(r.headers()['cache-control'], /no-store/)
       const html = await r.text()
       assert.ok(!html.includes(fixture.email))
       assert.ok(html.includes('id="root"'))

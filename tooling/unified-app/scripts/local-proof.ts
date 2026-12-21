@@ -1,7 +1,17 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { bunFiles } from '../../../apps/web/server/bun-files'
+import { createSiteHandler } from '../../../apps/web/server/site'
 import { exerciseApi } from './exercise-api'
+
+/**
+ * Runs the exact image that Render serves today and the new one alternately
+ * against the same database and Redis, and checks that nothing is lost either way.
+ *
+ * A small proxy plays Cloudflare's part: it uses the same routing code and the same
+ * static files as the Worker, and forwards the rest to whichever container is running.
+ */
 
 const baseline =
   'ghcr.io/durabullhq/durabull@sha256:b280e203634e8c6eb439101f52ae7c06dcefeeb7e8681b8bc4992d1ec174dd56'
@@ -102,7 +112,7 @@ try {
   ])
   for (let n = 0; n < 120; n++) {
     if (
-      await command(['docker', 'exec', postgres, 'pg_isready', '-U', 'postgres']).then(
+      await command(['docker', 'exec', postgres, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']).then(
         () => true,
         () => false
       )
@@ -110,10 +120,24 @@ try {
       break
     await Bun.sleep(500)
   }
-  const reserve = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() })
-  const port = reserve.port!
-  await reserve.stop(true)
-  await Bun.sleep(100)
+  let backendOrigin = ''
+  const edge = createSiteHandler({
+    files: bunFiles(join(import.meta.dir, '../../../apps/web/dist-edge/public')),
+    surfaceOf: ({ hostname }) => (hostname === 'localhost' ? 'site' : 'app'),
+    backend(request) {
+      const url = new URL(request.url)
+      return fetch(backendOrigin + url.pathname + url.search, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        redirect: 'manual',
+        // Pass compressed responses through untouched.
+        decompress: false,
+      }).catch(() => new Response('No container is running', { status: 503 }))
+    },
+  })
+  const front = Bun.serve({ port: 0, idleTimeout: 255, fetch: edge })
+  const port = front.port!
   const origin = `http://127.0.0.1:${port}`,
     marketingOrigin = `http://localhost:${port}`
   const redisUrl = `redis://:${password}@${redis}:6379`,
@@ -143,22 +167,25 @@ try {
   )
   const revisions = [] as { image: string; readyMs: number; stopMs?: number }[]
   async function start(image: string) {
+    // The size used in production; the old image needs more to start at all.
+    const limits =
+      image === candidate
+        ? ['--memory', '512m', '--memory-swap', '512m', '--cpus', '0.5']
+        : ['--memory', '1g', '--cpus', '1']
     if (image === candidate) image = candidateDigest
     const started = Date.now()
     await launch(backend, [
       '--platform',
       'linux/amd64',
-      '--memory',
-      '1g',
-      '--cpus',
-      '1',
+      ...limits,
       '-p',
-      `127.0.0.1:${port}:3000`,
+      '127.0.0.1::3000',
       '--env-file',
       envFile,
       image,
     ])
-    for (let n = 0; n < 120; n++) {
+    backendOrigin = `http://${await command(['docker', 'port', backend, '3000/tcp'])}`
+    for (let n = 0; n < 480; n++) {
       if (
         await fetch(origin + '/api/health', { signal: AbortSignal.timeout(1000) }).then(
           (r) => r.ok,
@@ -168,7 +195,7 @@ try {
         revisions.push({ image, readyMs: Date.now() - started })
         return
       }
-      await Bun.sleep(500)
+      await Bun.sleep(125)
     }
     const logs = await command(['docker', 'logs', '--tail', '35', backend])
     throw new Error('App failed readiness: ' + logs)
@@ -228,7 +255,7 @@ try {
       const publicPage = await fetch(marketingOrigin + '/')
       assert(
         publicPage.ok && (await publicPage.text()).includes('Agentic operations'),
-        'Combined image public SSR failed'
+        'Public home page failed'
       )
       // Verify background alert monitor fires inside the unified container and persists across restart
       const ruleRes = await actor(`/api/c/${connectionId}/alerts/rules`, {
@@ -304,11 +331,10 @@ try {
       assert(uiIndex.ok && (await uiIndex.text()).includes('<!DOCTYPE html'), '/ui/ failed')
       const uiMeta = await fetch(marketingOrigin + '/ui/index.json')
       assert(uiMeta.ok, '/ui/index.json failed')
-      const mcpRedirect = await fetch(marketingOrigin + '/mcp?source=proof', { redirect: 'manual' })
+      const mcpPage = await fetch(marketingOrigin + '/mcp?source=proof', { redirect: 'manual' })
       assert(
-        mcpRedirect.status === 308 &&
-          mcpRedirect.headers.get('location') === '/mcp/?source=proof',
-        '/mcp trailing-slash redirect failed'
+        mcpPage.status === 200 && mcpPage.headers.get('content-type')?.includes('text/html'),
+        'The public /mcp page failed'
       )
       const missingPublic = await fetch(marketingOrigin + '/nonexistent-public-route/')
       assert(missingPublic.status === 404, `Expected 404 on unknown public route, got ${missingPublic.status}`)
@@ -327,7 +353,7 @@ try {
   })
   await exerciseApi(origin, tlsRedisUrl, 'unused-local-token', {
     allowSelfSignedCerts: true,
-    runtimeName: 'unified Start + native backend in one container',
+    runtimeName: 'compiled backend behind the edge routing',
   })
   const email = `browser-${crypto.randomUUID()}@example.com`,
     browserPassword = `Proof-${crypto.randomUUID()}!`
@@ -375,3 +401,4 @@ try {
 } finally {
   await cleanup()
 }
+process.exit(0)

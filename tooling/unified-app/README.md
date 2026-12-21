@@ -1,118 +1,117 @@
-# Unified Full-Stack Application & Cloudflare Deployment
+# Durabull on Cloudflare
 
-`apps/web/server.ts` runs **one Bun process** serving:
-- Public marketing and documentation SSR via TanStack Start (`durabull.io`, `www.durabull.io`, `localhost`)
-- Interactive dashboard UI and native Hono/BullMQ/MCP/Better Auth backend (`app.durabull.io`, `127.0.0.1`)
-- Generated public SEO/LLM/search assets (`/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/llms-full.txt`, `/api/search`, `/search-index.json`, `/mcp-app.html`, `/images/editorial/*`) and the Storybook UI catalog at `/ui/`
-
-There is no Next.js server, no separate docs deployment, and no separate Workers business-logic API. Native Bun preserves Redis/BullMQ TLS behavior including opt-in self-signed certificates (`allowSelfSignedCerts: true`), which failed under earlier native Cloudflare Workers testing.
-
-## Local Build & Verification
-
-Requirements: Bun 1.3.5, Node.js >= 22.19.0 for Wrangler (verified with 22.22.3), Docker, and OpenSSL.
-From the repository root:
+One command deploys the whole product as one Worker with one small container:
 
 ```sh
-bun install --frozen-lockfile
-bun run build:unified
-bun run test:unified
+bun run deploy:cloudflare                       # test deployment on workers.dev
+bun run deploy:cloudflare -- --env production   # durabull.io and app.durabull.io
 ```
 
-- `bun run build:unified` builds both `apps/web/dist` (retained SPA for Render rollback, Electron desktop, and self-hosted deployments) and `apps/web/dist-start` (TanStack Start SSR + marketing public assets + `/ui/`), stages rollback-compatible migrations, and builds the `linux/amd64` Docker image `durabull-unified:review`.
-- `bun run test:unified` spins up isolated, disposable Docker PostgreSQL 18 and Redis 8 (with self-signed TLS), runs exact Render baseline ↔ unified candidate A → B → A → B rollback checks, verifies sessions, encrypted connections, BullMQ jobs, background alert monitoring, restart recovery, public SEO/search/`/ui/`/404 parity, and cleans up all containers and networks afterward. Never point this script at production databases or queues.
-
-### Interactive Browser Proof
-
-```sh
-# Terminal 1 (keep disposable fixture running until SIGTERM)
-bun tooling/unified-app/scripts/local-proof.ts --keep
-
-# Terminal 2
-cd apps/web && bun x playwright install chromium && cd ../..
-bun run --cwd tooling/unified-app test:browser
-```
-
-Stop Terminal 1 with `SIGTERM` afterward so cleanup removes `/tmp/durabull-unified-fixture.json` and all disposable containers.
-
-### Direct Local Run
-
-```sh
-bun run build:start
-bun apps/web/server.ts
-```
-
-Public pages use `http://localhost:3000`; dashboard/API use `http://127.0.0.1:3000`.
-
-## One-Command Cloudflare Deployment
-
-Cloudflare deployment uses a minimal infrastructure-only Worker + Durable Object Container wrapper (`tooling/unified-app/cloudflare/worker.ts` and `tooling/unified-app/wrangler.jsonc`) managed by one command:
-
-```sh
-# Validate staging + Docker build + Wrangler bundle locally (no live Cloudflare mutations)
-bun run deploy:cloudflare -- --dry-run
-
-- `bun run deploy:cloudflare`: deploys standalone Beta / standby (`durabull-unified`, `DURABULL_BACKGROUND_ENABLED=false`, `DURABULL_BILLING_ENABLED=false`, `APP_BASE_URL=https://app-beta.durabull.io`, custom-domain routes commented until approved)
-- `bun run deploy:cloudflare -- --env production`: explicit production cutover (`durabull-production`, `DURABULL_BACKGROUND_ENABLED=true`, `DURABULL_BILLING_ENABLED=true`, custom domains `durabull.io`, `www.durabull.io`, `app.durabull.io`)
-
-Note: `workers.dev` cannot exercise full Better Auth, OAuth callbacks, or MCP host/origin validation when `APP_BASE_URL` is `https://app-beta.durabull.io`. For interactive Beta verification, uncomment the Beta custom-domain routes (`beta.durabull.io` and `app-beta.durabull.io`) after explicit DNS approval and register Beta OAuth callback URLs independently of production. Slack install and Stripe webhook callbacks remain on `app.durabull.io` (Render) until cutover; MCP OAuth tokens issued on Beta carry the `app-beta.durabull.io` resource audience.
-```
-
-### Cloudflare Resources Created on Deploy
-
-| Resource | Config | Notes |
+| Part | Runs | Source |
 | --- | --- | --- |
-| Worker | `durabull-unified` (standby) / `durabull-production` (`--env production`) | Infrastructure-only proxy + keep-alive cron; zero business logic |
-| Durable Object | `DurabullAppContainer` (`DURABULL_APP`, SQLite class migration `v1`) | Singleton `'primary'` container lifecycle coordinator |
-| Cloudflare Container | `instance_type: "basic"` (0.25 vCPU, 1 GiB RAM, 4 GB disk), `max_instances: 1`, `rollout_step_percentage: 100`, `rollout_active_grace_period: 15` | Runs `tooling/unified-app/Dockerfile` (`bun apps/web/server.ts` on port 3000) with `enableInternet = true` |
-| Cron Trigger | `*/5 * * * *` | Probes `/api/health` every 5 minutes when `DURABULL_BACKGROUND_ENABLED !== 'false'` to keep the singleton awake and auto-recover after deploys/restarts |
-| Custom Domains | Commented Beta routes (`beta.durabull.io`, `app-beta.durabull.io`); `--env production` attaches `durabull.io`, `www.durabull.io`, `app.durabull.io` | Beta routes stay commented until explicit DNS approval; Render keeps serving production until cutover approval |
+| Public site, documentation, `/ui/` catalog | Cloudflare's edge, as static files rendered at build time | `apps/web/scripts/build-edge.ts` |
+| Dashboard | Cloudflare's edge, as static files | `apps/web` (`vite build`) |
+| Request routing | Worker | `apps/web/server/site.ts`, `cloudflare/worker.ts` |
+| API, MCP, auth, billing, alerts, background jobs | Container: one executable compiled with `bun compile` | `server/main.ts` |
+| Demo Redis, demo workload, demo reseeding | The same container, as separate processes | `server/demo.ts` |
 
-### Secrets Management
+PostgreSQL and customers' Redis servers stay where they are. Nothing in the container
+needs to survive: its disk is empty after every restart.
 
-Never commit secrets to `wrangler.jsonc`. Provision runtime secrets onto the target Worker via `wrangler secret put` with explicit `--config` and `--env` flags (reusing Durabull's existing Cloudflare profile):
+## How it behaves
+
+- **One container, always.** Background jobs must have exactly one owner, so the Durable Object
+  in `cloudflare/lifecycle.ts` never runs two containers at once. It starts the container on
+  demand, checks it every minute, restarts it when it exits or hangs, and replaces it when the
+  image, a variable, a secret or its size changes.
+- **Deploying.** Requests wait while the container is replaced (one to two seconds in local
+  tests). Reads that are cut off are repeated. A write that is in progress at that very moment can be
+  answered with 503 and `Retry-After`; it is never sent twice.
+- **Outages.** The public site and the dashboard's files do not depend on the container.
+  API requests wait up to 30 seconds for it and then get 503.
+- **Migrations** run when the container starts. `scripts/build.ts` ships them only up to a
+  reviewed ceiling, because Render's image must be able to use the same database until it is
+  retired. A new migration fails the build until somebody has reviewed it there.
+- **Unknown `/api/*` and `/.well-known/*` addresses** are 404. Render answers them with the
+  dashboard's HTML and status 200, which confuses MCP clients that probe those addresses.
+
+## Settings
+
+Plain settings are `vars` in `wrangler.jsonc`. Secrets are entered once per deployment, and
+redeploying never removes them:
 
 ```sh
-# Standby / Beta worker (durabull-unified)
-./tooling/unified-app/node_modules/.bin/wrangler secret put DATABASE_URL --config tooling/unified-app/wrangler.jsonc --env=""
-
-# Production worker (durabull-production)
-./tooling/unified-app/node_modules/.bin/wrangler secret put DATABASE_URL --config tooling/unified-app/wrangler.jsonc --env production
+cd tooling/unified-app
+bunx wrangler secret put DATABASE_URL                    # test deployment
+bunx wrangler secret put DATABASE_URL --env production
 ```
 
-- Required on both standby and production: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `DURABULL_REDIS_URL_ENCRYPTION_KEY`, `DURABULL_SECRET_ENCRYPTION_KEY` (the encryption keys **must** match Render's keys; the server verifies Redis URL key parity on boot and fails closed if mismatched).
-- Required on `--env production` (`DURABULL_BILLING_ENABLED=true`): Stripe secrets (`STRIPE_API_KEY` or `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_TEAM_MONTHLY`, `STRIPE_PRICE_TEAM_ANNUAL`, `STRIPE_PRICE_BUSINESS_MONTHLY`, `STRIPE_PRICE_BUSINESS_ANNUAL`, plus optional portal/payment-method IDs). Standby keeps `DURABULL_BILLING_ENABLED=false` so Beta makes zero billing writes against the shared PostgreSQL database.
-- Optional / Cloud integrations (as configured on Render): `DATABASE_MIGRATION_URL`, `RESEND_API_KEY`, `EMAIL_FROM`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`, `SLACK_APP_ID`, `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `POSTHOG_KEY`, `POSTHOG_HOST`, `DURABULL_TELEMETRY_*`
-- Build-time marketing environment variables (passed to `bun run build:start` / `bun run build:unified`, never loaded from repo-root `.env` `APP_BASE_URL`): `NEXT_PUBLIC_SITE_URL` (default `https://durabull.io`), `NEXT_PUBLIC_WEB_APP_URL` (default `https://app.durabull.io`), `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_GA_MEASUREMENT_ID`.
+`cloudflare/env-allowlist.ts` lists every variable that reaches the container. A test fails when
+the application reads a variable that is neither listed nor excluded on purpose.
 
-The container always requires external PostgreSQL (`DURABULL_REQUIRE_DATABASE=1`); ephemeral container disk is never used for application data.
+| Needed | Names |
+| --- | --- |
+| Always, with the same values as before | `DATABASE_URL`, `BETTER_AUTH_SECRET`, `DURABULL_REDIS_URL_ENCRYPTION_KEY`, `DURABULL_SECRET_ENCRYPTION_KEY` |
+| In production | the `STRIPE_*` settings, `RESEND_API_KEY`, `EMAIL_FROM`, the Google, GitHub, Slack and Linear credentials, `POSTHOG_KEY` and any other setting Render has |
+| For the demo | `DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING` and `WORKLOAD_REDIS_URL`, both `redis://default:<password>@127.0.0.1:6380` |
+| Optional | `DURABULL_CONTAINER_VCPU` (0.5), `DURABULL_CONTAINER_MEMORY_MIB` (512), `DURABULL_CONTAINER_DISK_MB` (2000), `DURABULL_CONTAINER_LOCATION` (a Durable Object location hint, read only when the object is first created) |
 
-## Always-On Runtime & External Dependencies
+The demo's Redis only listens inside the container and requires a password of at least 24
+characters. Members can point a connection at any address, `127.0.0.1` included, so the
+password is what keeps them out.
 
-Because production runs continuous background alert monitoring, Redis health cleanup, and billing lifecycle loops, the production container runs always-on (kept awake by the `*/5 * * * *` cron health probe when `DURABULL_BACKGROUND_ENABLED=true`) rather than scaling to zero.
+The public pages have their analytics IDs built in. A production deployment stops if
+`NEXT_PUBLIC_POSTHOG_KEY` or `NEXT_PUBLIC_GA_MEASUREMENT_ID` is missing; keep them in
+`tooling/unified-app/.env.local`, which Git ignores.
 
-- **Container sizing:** `instance_type: "basic"` (0.25 vCPU, 1 GiB RAM, 4 GB disk, `max_instances: 1`). Monitor container RSS memory in production before changing instance sizes.
-- **External PostgreSQL:** required (`DURABULL_REQUIRE_DATABASE=1`); ephemeral container disk is never used for application data.
-- **Customer Redis / BullMQ:** hosted by customers; Durabull connects outbound over TCP/TLS (`enableInternet = true`).
-- **Optional third-party integrations:** Stripe, Resend, PostHog, and GitHub/Google/Slack/Linear OAuth apps (configured via secrets).
+## Cost
 
-## Rollback-Compatible Schema & Procedure
+Measured with the demo running: 0.017 vCPU on average and 151 MiB of memory. Memory and disk are
+billed for as long as the container runs, CPU only while it is used.
 
-The unified Docker image packages migrations only through `20261112140000_slack_install_time_and_refresh_generation` via `DURABULL_MIGRATIONS_DIR`. Destructive migration `20261124120000_remove_beta_transition` is deferred and **not marked applied** while the existing Render image remains a rollback target.
+| Per month | |
+| --- | --- |
+| Workers Paid plan | $5.00 |
+| Memory, 512 MiB | $3.06 |
+| Disk, 2 GB | $0.32 |
+| CPU, at the measured load | $0.44 |
+| **Total** | **about $9** |
 
-See [`.scratch/cloudflare-start/rollback.md`](../../.scratch/cloudflare-start/rollback.md) for the complete cutover and rollback procedure.
+CPU grows with traffic: each additional 0.1 vCPU of constant use costs about $5 a month.
 
-### Quick Rollback Options
+## Watching it
 
-Because `@cloudflare/containers` injects `envVars` only when a container starts, changing vars or removing routes/crons alone does **not** stop an already-running production container. Always verify the container instance is terminated before resuming Render background loops:
+- `bunx wrangler tail --env production`: live log of the Worker and the Durable Object.
+- Cloudflare dashboard, *Workers & Pages → durabull-production*: requests, errors and logs. Lines
+  that start with `[container]` tell when and why a container was started or replaced.
+- `https://app.durabull.io/api/health` for an external uptime check.
 
-1. **Dashboard-only fallback (requires container replacement):** deploy with `DURABULL_WEB_RUNTIME=spa` and verify the container instance restarts with the new environment so the legacy SPA dashboard is served while public SSR stays on Start.
-2. **Full cloud rollback to Render:**
-   1. Fence and stop the Cloudflare production container by deploying `--env production` with `DURABULL_CONTAINER_FENCED=true` and `DURABULL_BACKGROUND_ENABLED=false`, then trigger a single request/cron probe so the Durable Object executes `stopForRollback()` (`SIGTERM` → monitor deadline → `destroy()`).
-   2. Verify zero active container instances before resuming Render:
-      ```sh
-      ./tooling/unified-app/node_modules/.bin/wrangler containers list --json
-      ./tooling/unified-app/node_modules/.bin/wrangler containers instances "$APPLICATION_ID" --json
-      ```
-   3. Restore DNS for `durabull.io`, `www.durabull.io`, and `app.durabull.io` to Render and resume Render's pinned app image and static docs site.
-   4. Verify `/api/health`, login, API/MCP, and alert recovery. Do not restore a stale DB snapshot as an application rollback.
-3. **Standby cleanup (if removing a test/standby Worker):** `./tooling/unified-app/node_modules/.bin/wrangler delete --config tooling/unified-app/wrangler.jsonc --env=""` removes the standby Worker and its Durable Object/Container app without touching Render or production DNS.
+## Working on it
+
+Needs the Bun and Node.js versions in `.tool-versions`, Docker and OpenSSL.
+
+```sh
+bun run build:unified          # static files and the container image
+bun run test:unified           # the image against Render's current image, A/B/A/B
+bun run --cwd tooling/unified-app test
+bun run --cwd tooling/unified-app typecheck
+bun run deploy:cloudflare -- --dry-run
+```
+
+`test:unified` starts throwaway databases, runs the image that Render serves today and the new
+one alternately against them, and checks that sessions, encrypted connections, jobs and alerts
+survive every switch. With `bun tooling/unified-app/scripts/local-proof.ts --keep` it stays up
+for `bun run --cwd tooling/unified-app test:browser`.
+
+To run the Worker, the Durable Object and the container together, put the settings in
+`tooling/unified-app/.dev.vars` and run `bunx wrangler dev` there.
+
+To run everything in one Bun process without Docker:
+
+```sh
+bun run build:edge
+bun apps/web/server.ts         # site on http://localhost:3000, dashboard on http://127.0.0.1:3000
+```
+
+Moving production here, and back, is described in
+[`.scratch/cloudflare-start/rollback.md`](../../.scratch/cloudflare-start/rollback.md).

@@ -3,7 +3,6 @@
 The end goal is one deployed application and one Cloudflare deployment command. Preserve
 production URLs and behavior, and keep Render production until explicit cutover review. No
 permanent staging deployment or new database provider is needed; verification uses local Docker.
-The fleet demo workload is outside the goal.
 
 ## Checkpoint 1: runtime consolidation
 
@@ -23,11 +22,18 @@ source from `apps/docs` through temporary build-time Next adapters.
   are produced by one unified build step (`apps/web/scripts/prepare-marketing.ts`).
 - `apps/web/dist` remains available as the SPA artifact for Render rollback, Electron desktop,
   and self-hosted Docker deployments.
-- One documented Cloudflare deployment command (`bun run deploy:cloudflare`) manages the thin
-  infrastructure-only Worker + Container lifecycle wrapper (`tooling/unified-app/wrangler.jsonc`
-  and `tooling/unified-app/cloudflare/worker.ts`) running the native Bun container (`basic`
-  always-on instance with 5-minute cron health keep-alive).
-- Render continues serving production unchanged until explicit cutover review and approval.
+- One Cloudflare deployment command: `bun run deploy:cloudflare`.
 
-See [issue 01](issues/01-finish-unification.md), [verification](verification.md), and
-[rollback](rollback.md).
+## Checkpoint 3: production-ready on Cloudflare
+
+- Public pages and documentation are rendered at build time and served, like the dashboard, as
+  static files from Cloudflare's edge. The container only runs the API and background jobs.
+- The API is compiled ahead of time with Bun 1.5. The image shrank from 2.15 GB to 92 MB and memory
+  from 417 MiB to 82 MiB, so 512 MiB is enough.
+- The demo's Redis, workload and refresh job moved into the container, because they were part of
+  Render's bill. This replaces the earlier decision to leave the demo workload out.
+- The container is managed through Cloudflare's current API instead of the deprecated one, with
+  deployments that hold requests instead of dropping them.
+- Production moves hostname by hostname with instant rollback; see [rollback](rollback.md).
+
+See [issue 01](issues/01-finish-unification.md) and [verification](verification.md).

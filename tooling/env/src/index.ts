@@ -15,9 +15,9 @@ function loadEnvFile(): void {
   // Cwd first: when running `bun tooling/scripts/...` from the repo root, this is the real `.env`.
   // Module-relative `repoRoot` can disagree with cwd in some workspace/symlink layouts.
   const cwdEnvPath = path.join(process.cwd(), '.env')
-  loadDotenv({ path: cwdEnvPath })
+  loadDotenv({ path: cwdEnvPath, quiet: true })
   if (cwdEnvPath !== envPath) {
-    loadDotenv({ path: envPath })
+    loadDotenv({ path: envPath, quiet: true })
   }
   envLoaded = true
 }
