@@ -205,8 +205,24 @@ export function resolveDeployPublicEnv(
   }
   return {
     target: 'test',
-    env: { NEXT_PUBLIC_SITE_URL: site, NEXT_PUBLIC_WEB_APP_URL: dashboard.origin },
+    env: {
+      NEXT_PUBLIC_SITE_URL: site,
+      NEXT_PUBLIC_WEB_APP_URL: dashboard.origin,
+      // The IDs are kept in the same file for production. Visits to a test must not count there.
+      NEXT_PUBLIC_POSTHOG_KEY: '',
+      POSTHOG_KEY: '',
+      NEXT_PUBLIC_GA_MEASUREMENT_ID: '',
+      GA_MEASUREMENT_ID: '',
+    },
   }
+}
+
+/** Describes a build of the public site, so that it is never deployed to another target. */
+export function publicBuild(vars: Record<string, string | undefined>): string {
+  const analytics =
+    vars.NEXT_PUBLIC_POSTHOG_KEY?.trim() && vars.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim()
+  const dashboard = vars.NEXT_PUBLIC_WEB_APP_URL || 'https://app.durabull.io'
+  return `${dashboard} ${analytics ? 'with' : 'without'} analytics`
 }
 
 /**

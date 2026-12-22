@@ -88,7 +88,8 @@ The test deployment's address goes into `tooling/unified-app/.env.local`, which 
 
 The public pages have their analytics IDs built in. A production deployment stops if
 `NEXT_PUBLIC_POSTHOG_KEY` or `NEXT_PUBLIC_GA_MEASUREMENT_ID` is missing; keep them in
-the same file.
+the same file. A test deployment leaves them out. `--skip-stage` and `--reuse-web` refuse a build
+that was made for the other target.
 
 ## Cost
 

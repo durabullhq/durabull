@@ -7,6 +7,7 @@ import {
   databaseUrlProblems,
   isContainerFenced,
   missingSettings,
+  publicBuild,
   resolveDeployPublicEnv,
   secretsToCopy,
   shouldKeepContainerAwake,
@@ -171,10 +172,26 @@ describe('public addresses baked into a build', () => {
 
   test('a test deployment links to itself', () => {
     const origin = 'https://durabull-unified.someone.workers.dev'
-    expect(resolveDeployPublicEnv([], { APP_BASE_URL: origin })).toEqual({
+    expect(resolveDeployPublicEnv([], { APP_BASE_URL: origin })).toMatchObject({
       target: 'test',
       env: { NEXT_PUBLIC_SITE_URL: 'https://durabull.io', NEXT_PUBLIC_WEB_APP_URL: origin },
     })
+  })
+
+  test('a test deployment never reports into the production analytics', () => {
+    const vars = {
+      NEXT_PUBLIC_POSTHOG_KEY: 'EXAMPLE',
+      POSTHOG_KEY: 'EXAMPLE',
+      NEXT_PUBLIC_GA_MEASUREMENT_ID: 'EXAMPLE',
+      GA_MEASUREMENT_ID: 'EXAMPLE',
+    }
+    const origin = 'https://durabull-unified.someone.workers.dev'
+    const inBuild = { ...vars, ...resolveDeployPublicEnv([], { APP_BASE_URL: origin }).env }
+    expect(Object.values(inBuild).join()).not.toContain('EXAMPLE')
+    expect(publicBuild(inBuild)).toBe(`${origin} without analytics`)
+
+    const production = { ...vars, ...resolveDeployPublicEnv(['--env', 'production']).env }
+    expect(publicBuild(production)).toBe('https://app.durabull.io with analytics')
   })
 
   test('a test deployment refuses the production dashboard', () => {

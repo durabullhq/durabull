@@ -13,7 +13,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { resolveDeployPublicEnv, wranglerEnvironment } from '../cloudflare/env-allowlist'
+import { publicBuild, resolveDeployPublicEnv, wranglerEnvironment } from '../cloudflare/env-allowlist'
 import config from '../wrangler.jsonc'
 
 const unifiedDir = resolve(import.meta.dir, '..')
@@ -45,6 +45,23 @@ if (target === 'test') {
   if (testUrl) passthrough.push('--var', `APP_BASE_URL:${env.NEXT_PUBLIC_WEB_APP_URL}`)
   else
     console.warn('Sign-in will not work yet: set DURABULL_TEST_URL to the address printed below.')
+}
+
+if (skipStage || reuseWeb) {
+  const earlier = Bun.file(
+    resolve(unifiedDir, skipStage ? '.build' : '../../apps/web/dist-edge', 'built-for.txt')
+  )
+  const found = (await earlier.exists()) ? await earlier.text() : 'unknown'
+  const wanted =
+    target === 'production'
+      ? `${env.NEXT_PUBLIC_WEB_APP_URL} with analytics`
+      : publicBuild(env)
+  if (found !== wanted) {
+    throw new Error(
+      `The earlier build is for ${found}, not ${wanted}. ` +
+        `Run this again without ${skipStage ? '--skip-stage' : '--reuse-web'}.`
+    )
+  }
 }
 
 if (!skipStage) {

@@ -45,9 +45,16 @@ Visitors notice nothing: the answers stay the same.
 - [ ] Export the zone at GoDaddy and import it at Cloudflare. Compare every record, above all MX, SPF
       (`TXT @` and `_spfm`), `resend._domainkey`, `google._domainkey`, `send`, `_dmarc` and
       `google-site-verification`.
-- [ ] **Set every record to "DNS only" (grey cloud).** Cloudflare turns the proxy on by default.
+- [ ] **Set every record to "DNS only" (grey cloud).** Clear "Proxy imported DNS records" when importing.
+- [ ] Before changing the nameservers, ask the ones Cloudflare assigned for every record and compare.
 - [ ] DNSSEC is off at GoDaddy (it is today).
 - [ ] SSL/TLS mode: Full.
+- [ ] Turn off what Cloudflare adds to proxied sites by default. It changes pages or refuses clients
+      that work today:
+      - Security > Settings: Email Address Obfuscation (52 public pages contain an address), Browser
+        Integrity Check (challenges API, webhook and MCP clients with unusual user agents), Bot Fight Mode.
+      - Web Analytics: the automatic setup, which adds a script.
+      - Speed > Settings: Rocket Loader. AI crawlers stay allowed, as today.
 - [ ] Change the nameservers at GoDaddy. Wait until the zone is active and its Universal SSL
       certificate covers `durabull.io` and `*.durabull.io`.
 - [ ] Send and receive a test email. Sites still come from Render.
@@ -78,7 +85,8 @@ Visitors notice nothing: the answers stay the same.
 ## 5. Cut over
 
 1. [ ] `durabull.io`, then `www`: turn on the proxy (orange cloud). Check pages, search, video,
-       `/documentation`, `/ui/` and analytics. `curl https://durabull.io/__rollout/<version id>` must
+       `/documentation`, `/ui/` and analytics. The HTML must not contain `email-decode` or
+       `cloudflareinsights`, and a request without a user agent must work. `curl https://durabull.io/__rollout/<version id>` must
        say `live` before going on: from then on the API is ready as well.
 2. [ ] `app`: turn on the proxy. Check sign-in with password, Google and GitHub, an existing session,
        connections, MCP from a client, a Stripe webhook delivery, a Slack command and Linear.

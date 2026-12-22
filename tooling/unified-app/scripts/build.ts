@@ -10,6 +10,7 @@
  */
 import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { publicBuild } from '../cloudflare/env-allowlist'
 
 const root = resolve(import.meta.dir, '../../..')
 const unifiedDir = resolve(root, 'tooling/unified-app')
@@ -54,6 +55,7 @@ if (process.argv.includes('--reuse-web')) {
 } else {
   await run(['bun', 'run', 'build:edge'], web, buildMetadata)
   await Bun.write(buildInfoFile, JSON.stringify(buildMetadata, null, 2))
+  await Bun.write(resolve(web, 'dist-edge/built-for.txt'), publicBuild(process.env))
 }
 
 await rm(staging, { recursive: true, force: true })
@@ -62,6 +64,7 @@ await run(['bunx', 'turbo', 'prune', '@durabull/unified-app', '--docker', '--out
 await run(['bun', 'install', '--lockfile-only', '--ignore-scripts'], resolve(staging, 'json'))
 
 await cp(resolve(web, 'dist-edge/public'), resolve(staging, 'edge'), { recursive: true })
+await cp(resolve(web, 'dist-edge/built-for.txt'), resolve(staging, 'built-for.txt'))
 // Compiled into the executable, so the running container always knows its own build.
 await Bun.write(
   resolve(staging, 'full/tooling/unified-app/server/build-info.json'),
