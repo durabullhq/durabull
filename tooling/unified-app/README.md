@@ -26,8 +26,9 @@ needs to survive: its disk is empty after every restart.
   image, a variable, a secret or its size changes.
 - **Deploying.** Requests wait while the container is replaced (one to two seconds in local
   tests). Reads that are cut off are repeated. A write that is in progress at that very moment can be
-  answered with 503 and `Retry-After`; it is never sent twice. Secrets changed on their own, without a
-  deployment, can take up to five minutes to reach a busy container; deploying applies them at once.
+  answered with 503 and `Retry-After`; it is never sent twice. A secret changed with
+  `wrangler secret put` can take five minutes to reach a busy container; deploying or
+  `copy-secrets.ts` applies it at once.
 - **Outages.** The public site and the dashboard's files do not depend on the container.
   API requests wait up to 30 seconds for it and then get 503.
 - **A container that cannot start** is tried three times, then again after a pause that grows from

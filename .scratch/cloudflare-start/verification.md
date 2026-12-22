@@ -1,7 +1,7 @@
 # Verification
 
-Everything here ran locally, on throwaway databases. Nothing was deployed, and Render, DNS and
-production data were not touched. Containers ran as `linux/amd64` under emulation on an ARM Mac.
+The first sections ran locally, on throwaway databases. Render, DNS and production data were not
+touched. Containers ran as `linux/amd64` under emulation on an ARM Mac.
 
 ## Regression
 
@@ -50,6 +50,18 @@ Intended differences:
 | Fenced for a rollback | container stops and stays stopped, public site keeps working |
 | Unfenced | answers after 2 s |
 
+## On Cloudflare
+
+A test deployment on workers.dev, without access to any real data:
+
+| Check | Result |
+| --- | --- |
+| Public pages, with and without a trailing slash, in a browser | 189 addresses, no errors |
+| Container with 0.5 vCPU and 512 MiB | accepted and started |
+| Required settings missing | container not started, 503 in 0.2 s, log names the settings |
+| Database unreachable | three tries, then 503 in 0.2 s, new tries on their own |
+| Changed secrets | applied at once by `copy-secrets.ts` |
+
 ## Size
 
 | | Before | After |
@@ -65,7 +77,7 @@ Intended differences:
 Only a real deployment can show these; the [runbook](rollback.md) checks each one before users move:
 
 1. Reaching PostgreSQL and customers' Redis servers from Cloudflare, and the latency.
-2. That the container starts at the custom size of 0.5 vCPU and 512 MiB.
+2. Memory and CPU at 0.5 vCPU and 512 MiB with real data.
 3. Callbacks and webhooks from Google, GitHub, Slack, Linear and Stripe.
 4. CPU use under real traffic, which decides the final cost.
 5. Bun's ahead-of-time compiler is marked experimental. If it ever causes trouble, replace
