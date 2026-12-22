@@ -20,20 +20,30 @@ needs to survive: its disk is empty after every restart.
 
 ## How it behaves
 
-- **One container, always.** Background jobs must have exactly one owner, so the Durable Object
-  in `cloudflare/lifecycle.ts` never runs two containers at once. It starts the container on
-  demand, checks it every minute, restarts it when it exits or hangs, and replaces it when the
-  image, a variable, a secret or its size changes.
-- **Deploying.** Requests wait while the container is replaced (one to two seconds in local
-  tests). Reads that are cut off are repeated. A write that is in progress at that very moment can be
-  answered with 503 and `Retry-After`; it is never sent twice. A secret changed with
-  `wrangler secret put` can take five minutes to reach a busy container; deploying or
-  `copy-secrets.ts` applies it at once.
+- **One container, two while deploying.** Two slots take turns. A new release starts in the idle
+  one while the old one keeps serving. Once it has run its migrations, answered its health check
+  and filled the demo, new requests go to it; the old one finishes the requests it has (up to 30
+  seconds) and exits. Only then does the new one take over the background jobs, which must have
+  exactly one owner. `cloudflare/rollout.ts` decides, `cloudflare/slot.ts` is one slot.
+- **A release that does not become healthy** is discarded after three tries, and the old one keeps
+  serving. `deploy:cloudflare` waits for the result and fails in that case. Fix it or go back soon:
+  after five minutes Cloudflare gives the new Worker code and settings to the old slot too, so if
+  its container has to restart, it uses the old image with the new settings.
+- **Going back** with `wrangler rollback` or Cloudflare's dashboard is a rollout as well. It starts
+  about a minute later, or up to ten without any traffic, once no request comes from the newer
+  version anymore. It does not undo migrations, so those have to work with the previous release.
+- **Changing a secret** is a release like any other.
+- **Between deployments** the container is checked every minute, and restarted when it exits or
+  hangs. Reads that are cut off are repeated, writes never are.
+- **Location.** Cloudflare picks a data center when a slot is created and never moves it. The first
+  start creates 16 candidates, measures how long each needs to connect to the database, and keeps
+  the best two. Each query costs one round trip, so this decides how fast the dashboard feels.
 - **Outages.** The public site and the dashboard's files do not depend on the container.
   API requests wait up to 30 seconds for it and then get 503.
 - **A container that cannot start** is tried three times, then again after a pause that grows from
-  five seconds to a minute. Requests get 503 at once during a pause. If one of the four settings that
-  are always needed is missing, the container is not started and the log names the setting.
+  five seconds to a minute. Without another release to serve them, requests get 503 at once during a
+  pause. If one of the four settings that are always needed is missing, the container is not started
+  and the log names the setting.
 - **Migrations** run when the container starts. `scripts/build.ts` ships them only up to a
   reviewed ceiling, because Render's image must be able to use the same database until it is
   retired. A new migration fails the build until somebody has reviewed it there.
@@ -65,7 +75,7 @@ the application reads a variable that is neither listed nor excluded on purpose.
 | Always, with the same values as before | `DATABASE_URL`, `BETTER_AUTH_SECRET`, `DURABULL_REDIS_URL_ENCRYPTION_KEY`, `DURABULL_SECRET_ENCRYPTION_KEY` |
 | In production | the `STRIPE_*` settings, `RESEND_API_KEY`, `EMAIL_FROM`, the Google, GitHub, Slack and Linear credentials, `POSTHOG_KEY` and any other setting Render has |
 | For the demo | `DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING` and `WORKLOAD_REDIS_URL`, both `redis://default:<password>@127.0.0.1:6380` |
-| Optional | `DURABULL_CONTAINER_VCPU` (0.5), `DURABULL_CONTAINER_MEMORY_MIB` (512), `DURABULL_CONTAINER_DISK_MB` (2000), `DURABULL_CONTAINER_LOCATION` (`wnam`; a Durable Object location hint, read only when the object is first created. Cloudflare picks the container's location near it, without a guarantee) |
+| Optional | `DURABULL_CONTAINER_VCPU` (0.5), `DURABULL_CONTAINER_MEMORY_MIB` (512), `DURABULL_CONTAINER_DISK_MB` (2000), `DURABULL_CONTAINER_LOCATION` (`wnam`; where the first start looks for the slots, see above) |
 
 The demo's Redis only listens inside the container and requires a password of at least 24
 characters. Members can point a connection at any address, `127.0.0.1` included, so the
@@ -97,7 +107,7 @@ CPU grows with traffic: each additional 0.1 vCPU of constant use costs about $5 
 
 - `bunx wrangler tail --env production`: live log of the Worker and the Durable Object.
 - Cloudflare dashboard, *Workers & Pages → durabull-production*: requests, errors and logs. Lines
-  that start with `[container]` tell when and why a container was started or replaced.
+  that start with `[rollout]` and `[container]` tell what was started or replaced, when and why.
 - `https://app.durabull.io/api/health` for an external uptime check.
 
 ## Working on it

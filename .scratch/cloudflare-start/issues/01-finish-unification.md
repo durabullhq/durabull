@@ -23,7 +23,7 @@ all current URLs and functionality. Keep Render serving production until cutover
    Doctor on `1.157.18`), pinned `zod@4.4.3` in `packages/mcp` (keeping the MCP App bundle
    byte-identical to `main`), and cleared all React Doctor and CI checks.
 5. Added one Cloudflare deployment command (`bun run deploy:cloudflare`). Static files are served at
-   the edge; a Durable Object keeps exactly one container with the compiled API running.
+   the edge; Durable Objects keep the container with the compiled API running and replace it without a gap.
 6. Moved the demo's Redis, workload and refresh job into that container.
 7. Documented settings, cost, the hostname-by-hostname cutover and the way back.
 

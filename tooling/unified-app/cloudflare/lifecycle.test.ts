@@ -1,78 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { FakeContainer, type FakeOptions } from './fake-container'
 import {
   ContainerLifecycle,
   ContainerNotReadyError,
   type ContainerSpec,
   ContainerUnavailableError,
-  type LifecycleStorage,
 } from './lifecycle'
-
-interface FakeOptions {
-  /** Starts that exit immediately before one succeeds. */
-  crashes?: number
-  bootMs?: number
-  ignoresSigterm?: boolean
-}
-
-/** Behaves like `ctx.container`, including its refusal to run two at once. */
-class FakeContainer {
-  running = false
-  images = { app: 'app@sha256:1' }
-  log: string[] = []
-  starts: ContainerStartupOptions[] = []
-  hung = false
-  respond: (request: Request) => Promise<Response> = async () => new Response('ok')
-  #bootedAt = 0
-  #exit: PromiseWithResolvers<void> | null = null
-  #crashes: number
-
-  constructor(readonly options: FakeOptions = {}) {
-    this.#crashes = options.crashes ?? 0
-  }
-
-  start(options: ContainerStartupOptions) {
-    if (this.running) throw new Error('already running')
-    this.log.push('start')
-    this.starts.push(options)
-    this.running = true
-    this.#exit = Promise.withResolvers()
-    this.#exit.promise.catch(() => {})
-    this.#bootedAt = Date.now() + (this.options.bootMs ?? 5)
-    if (this.#crashes > 0) {
-      this.#crashes -= 1
-      queueMicrotask(() => this.exit(1))
-    }
-  }
-  monitor() {
-    return this.#exit?.promise ?? Promise.resolve()
-  }
-  exit(code: number) {
-    this.running = false
-    if (code === 0) this.#exit?.resolve()
-    else this.#exit?.reject(Object.assign(new Error(`exit ${code}`), { exitCode: code }))
-  }
-  signal(signal: number) {
-    this.log.push(`signal ${signal}`)
-    if (!this.options.ignoresSigterm) setTimeout(() => this.exit(0), 5)
-  }
-  async destroy() {
-    this.log.push('destroy')
-    this.exit(0)
-  }
-  async setInactivityTimeout() {}
-  getTcpPort() {
-    return {
-      fetch: async (input: string | Request) => {
-        const request = new Request(input)
-        if (!this.running || Date.now() < this.#bootedAt) throw new Error('not listening')
-        if (this.hung) return new Promise<Response>(() => {})
-        if (new URL(request.url).pathname === '/__container/ready') return new Response('ready')
-        this.log.push(`${request.method} ${request.url}`)
-        return this.respond(request)
-      },
-    }
-  }
-}
 
 const TIMINGS = {
   startMs: 2_000,
@@ -85,42 +18,35 @@ const TIMINGS = {
   maxPauseMs: 100,
 }
 
-function fakeStorage() {
-  const values = new Map<string, unknown>()
-  return {
-    values,
-    get: async (key: string) => values.get(key),
-    put: async (key: string, value: unknown) => void values.set(key, value),
-    sync: async () => {},
-  } as unknown as LifecycleStorage & { values: Map<string, unknown> }
+const SPEC: ContainerSpec = {
+  image: 'app@sha256:1',
+  env: { A: '1', B: '2' },
+  instance: { vcpu: 0.5, memoryMib: 512, diskMb: 2000 },
 }
 
-function setup(options?: FakeOptions, spec: Partial<ContainerSpec> = {}) {
+function setup(options?: FakeOptions, timings: Partial<typeof TIMINGS> = {}) {
   const container = new FakeContainer(options)
-  const storage = fakeStorage()
-  const current: ContainerSpec = {
-    image: 'app@sha256:1',
-    env: { A: '1', B: '2' },
-    instance: { vcpu: 0.5, memoryMib: 512, diskMb: 2000 },
-    ...spec,
-  }
   const exits: string[] = []
+  const asked: number[] = []
   let generation = 0
-  /** What a deployment or eviction does: a new instance takes over, the old one is gone. */
-  const attach = () => {
+  /** What an eviction does: a new instance takes over, the old one is gone. */
+  const attach = (wanted = true) => {
     generation += 1
     const own = generation
     return new ContainerLifecycle({
       container: container as unknown as Container,
-      storage,
-      spec: () => current,
+      wanted,
+      spec: (failedStarts) => {
+        asked.push(failedStarts)
+        return SPEC
+      },
       onExit: (reason) => {
         if (own === generation) exits.push(reason)
       },
-      timings: TIMINGS,
+      timings: { ...TIMINGS, ...timings },
     })
   }
-  return { container, storage, spec: current, exits, attach, lifecycle: attach() }
+  return { container, exits, asked, attach, lifecycle: attach() }
 }
 
 const request = (path = '/api/x', init?: RequestInit) =>
@@ -128,7 +54,7 @@ const request = (path = '/api/x', init?: RequestInit) =>
 
 describe('starting', () => {
   test('concurrent first requests share one start and wait until it is ready', async () => {
-    const { container, storage, lifecycle } = setup({ bootMs: 30 })
+    const { container, lifecycle } = setup({ bootMs: 30 })
     const responses = await Promise.all([1, 2, 3].map(() => lifecycle.fetch(request())))
     expect(responses.map((response) => response.status)).toEqual([200, 200, 200])
     expect(container.starts).toHaveLength(1)
@@ -138,59 +64,31 @@ describe('starting', () => {
       env: { A: '1', B: '2' },
       instance: { vcpu: 0.5, memoryMib: 512, diskMb: 2000 },
     })
-    // Only a digest is remembered: the environment contains secrets.
-    expect([...storage.values.values()]).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)])
     expect(container.log).toContain('GET http://app.durabull.io/api/x')
   })
 
   test('retries a container that crashes while starting', async () => {
-    const { container, lifecycle } = setup({ crashes: 1 })
+    const { container, asked, lifecycle } = setup({ crashes: 1 })
     expect((await lifecycle.fetch(request())).status).toBe(200)
     expect(container.starts).toHaveLength(2)
+    expect(asked).toEqual([0, 1])
   })
 
   test('a request does not wait forever, while starting continues', async () => {
-    const { container } = setup({ bootMs: 60 })
-    const slow = new ContainerLifecycle({
-      container: container as unknown as Container,
-      storage: fakeStorage(),
-      spec: () => ({ image: 'a', env: {}, instance: { vcpu: 1, memoryMib: 256, diskMb: 2000 } }),
-      timings: { ...TIMINGS, waitMs: 20 },
-    })
-    await expect(slow.fetch(request())).rejects.toBeInstanceOf(ContainerNotReadyError)
-    await slow.ensureReady()
-    expect((await slow.fetch(request())).status).toBe(200)
+    const { container, lifecycle } = setup({ bootMs: 60 }, { waitMs: 20 })
+    await expect(lifecycle.fetch(request())).rejects.toBeInstanceOf(ContainerNotReadyError)
+    await lifecycle.ensureReady()
+    expect((await lifecycle.fetch(request())).status).toBe(200)
     expect(container.starts).toHaveLength(1)
   })
 
-  test('gives up after the deadline and can recover later', async () => {
-    const { container, lifecycle } = setup({ crashes: 3 })
-    const impatient = new ContainerLifecycle({
-      container: container as unknown as Container,
-      storage: fakeStorage(),
-      spec: () => ({ image: 'a', env: {}, instance: { vcpu: 1, memoryMib: 256, diskMb: 2000 } }),
-      timings: { ...TIMINGS, startMs: 100 },
-    })
-    await expect(impatient.fetch(request())).rejects.toBeInstanceOf(ContainerUnavailableError)
-    expect((await lifecycle.fetch(request())).status).toBe(200)
-  })
-
-  test('replaces a container that runs but never becomes ready', async () => {
-    const { container } = setup()
-    const own = new ContainerLifecycle({
-      container: container as unknown as Container,
-      storage: fakeStorage(),
-      spec: () => ({ image: 'a', env: {}, instance: { vcpu: 1, memoryMib: 256, diskMb: 2000 } }),
-      timings: { ...TIMINGS, startMs: 30 },
-    })
+  test('removes a container that never becomes ready and can recover later', async () => {
+    const { container, lifecycle } = setup({}, { startMs: 30 })
     container.hung = true
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      expect(container.starts).toHaveLength(attempt === 1 ? 0 : 1)
-      await expect(own.ensureReady()).rejects.toBeInstanceOf(ContainerNotReadyError)
-    }
+    await expect(lifecycle.ensureReady()).rejects.toBeInstanceOf(ContainerNotReadyError)
     expect(container.running).toBe(false)
     container.hung = false
-    expect((await own.fetch(request())).status).toBe(200)
+    expect((await lifecycle.fetch(request())).status).toBe(200)
     expect(container.starts).toHaveLength(2)
   })
 
@@ -211,41 +109,25 @@ describe('starting', () => {
   })
 })
 
-describe('deploying', () => {
-  test('adopts a container that already runs the current configuration', async () => {
+describe('restarts of the Durable Object', () => {
+  test('keeps the container that is already running', async () => {
     const { container, lifecycle, attach } = setup()
     await lifecycle.ensureReady()
     await attach().fetch(request())
     expect(container.starts).toHaveLength(1)
   })
 
-  test.each([
-    ['image', { image: 'app@sha256:2' }],
-    ['environment', { env: { A: '1', B: 'rotated' } }],
-    ['size', { instance: { vcpu: 0.5, memoryMib: 1024, diskMb: 2000 } }],
-  ])('replaces the container when the %s changed, stopping the old one first', async (_, change) => {
-    const { container, lifecycle, attach, spec, exits } = setup()
-    await lifecycle.ensureReady()
-    Object.assign(spec, change)
-    expect((await attach().fetch(request())).status).toBe(200)
-    expect(container.log.slice(0, 3)).toEqual(['start', 'signal 15', 'start'])
-    expect(exits).toEqual([])
+  test('starts nothing where nothing is meant to run', async () => {
+    const { container, attach } = setup()
+    await expect(attach(false).fetch(request())).rejects.toBeInstanceOf(ContainerNotReadyError)
+    expect(container.starts).toHaveLength(0)
   })
 
-  test('replaces a container it knows nothing about', async () => {
-    const { container, storage, lifecycle, attach } = setup()
+  test('start always begins from scratch', async () => {
+    const { container, lifecycle, attach } = setup()
     await lifecycle.ensureReady()
-    storage.values.clear()
-    await attach().ensureReady()
-    expect(container.starts).toHaveLength(2)
-  })
-
-  test('the order of variables does not matter', async () => {
-    const { container, lifecycle, attach, spec } = setup()
-    await lifecycle.ensureReady()
-    spec.env = { B: '2', A: '1' }
-    await attach().ensureReady()
-    expect(container.starts).toHaveLength(1)
+    await attach(false).start()
+    expect(container.log).toEqual(['start', 'signal 15', 'start'])
   })
 })
 
@@ -263,6 +145,36 @@ describe('stopping', () => {
     expect(await (await slow).text()).toBe('done')
     expect(container.log.indexOf('answered')).toBeLessThan(container.log.indexOf('signal 15'))
     expect(container.running).toBe(false)
+  })
+
+  test('waits for responses that only the container knows about, but not forever', async () => {
+    const { container, lifecycle } = setup()
+    await lifecycle.ensureReady()
+    container.status.pending = 1
+    setTimeout(() => {
+      container.log.push('sent')
+      container.status.pending = 0
+    }, 20)
+    await lifecycle.stop()
+    expect(container.log).toEqual(['start', 'sent', 'signal 15'])
+
+    await lifecycle.start()
+    container.status.pending = 1
+    const asked = Date.now()
+    await lifecycle.stop()
+    expect(Date.now() - asked).toBeWithin(TIMINGS.drainMs - 2, TIMINGS.drainMs + 100)
+    expect(container.running).toBe(false)
+  })
+
+  test('is final: requests that were waiting do not start it again', async () => {
+    const { container, lifecycle } = setup({ bootMs: 1_000 })
+    const waiting = lifecycle.fetch(request())
+    waiting.catch(() => {})
+    await Bun.sleep(10)
+    await lifecycle.stop()
+    await expect(waiting).rejects.toBeInstanceOf(ContainerUnavailableError)
+    expect(container.running).toBe(false)
+    expect(container.starts).toHaveLength(1)
   })
 
   test('removes a container that ignores SIGTERM', async () => {

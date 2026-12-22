@@ -71,6 +71,14 @@ export async function getDb(): Promise<Database> {
       pgPool = new pg.Pool({
         connectionString,
         ...(shouldDisableSslForPostgresUrl(connectionString) ? { ssl: false } : {}),
+        // Reconnecting takes several round trips, so somebody who reads a page for half a
+        // minute should not pay for them again on the next click. The default is 10 seconds.
+        idleTimeoutMillis: 60_000,
+        keepAlive: true,
+      })
+      // The pool replaces a connection the server closed; without a listener it would throw.
+      pgPool.on('error', (error) => {
+        console.warn('🐘 Lost an idle PostgreSQL connection:', error.message)
       })
       const pgDb = drizzleNodePg({ client: pgPool, schema, relations })
 

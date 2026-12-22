@@ -45,8 +45,6 @@ Intended differences:
 | First start, including all migrations on an empty database | 2.7 s |
 | Container killed | no failed request, slowest 1.5 s |
 | Container killed without any traffic | restarted on its own |
-| Deployment that changes a setting | no failed request, slowest 1.7 s |
-| Deployment that changes nothing in the container | container keeps running |
 | Fenced for a rollback | container stops and stays stopped, public site keeps working |
 | Unfenced | answers after 2 s |
 
@@ -60,7 +58,31 @@ A test deployment on workers.dev, without access to any real data:
 | Container with 0.5 vCPU and 512 MiB | accepted and started |
 | Required settings missing | container not started, 503 in 0.2 s, log names the settings |
 | Database unreachable | three tries, then 503 in 0.2 s, new tries on their own |
-| Changed secrets | applied at once by `copy-secrets.ts` |
+
+With read access to the production database, and requests arriving continuously (a third each of
+reads, writes that are refused, and pages):
+
+| Event | Result |
+| --- | --- |
+| New release | live after 6 s, none of 586 requests failed |
+| Release that cannot start | deploy command fails after 76 s, none of 766 requests failed |
+| Going back to an earlier version | live after 63 s, none of 855 requests failed |
+| Fenced | API 503, dashboard and public pages keep working |
+| Object that has newer code than its container | can restart the older image |
+
+## Distance to the database
+
+The first test container was created in Dallas, about 60 ms from the database in us-west-2, which
+made every query slow. Among 16 candidates for a slot, two were in Seattle (10 to 12 ms), the others
+in San Jose (22 to 40 ms), Los Angeles (33 to 37 ms) and Dallas (56 to 72 ms).
+
+What 10 ms cost, measured with an artificial delay between the container and PostgreSQL:
+
+| Request | Queries | Next to the database | 10 ms away |
+| --- | --- | --- | --- |
+| Session, billing | 0 | 1 to 2 ms | 1 ms |
+| Connections, one queue | 1 | 5 to 6 ms | 15 to 16 ms |
+| Queue list | 3 | 12 ms | 45 ms |
 
 ## Size
 

@@ -69,15 +69,17 @@ Visitors notice nothing: the answers stay the same.
 - [ ] Deploy without background jobs, which Render still runs:
 
       ```sh
-      bun run deploy:cloudflare -- --env production --var DURABULL_BACKGROUND_ENABLED:false --var DURABULL_DEMO_ENABLED:false
+      bun run deploy:cloudflare -- --env production --no-wait --var DURABULL_BACKGROUND_ENABLED:false --var DURABULL_DEMO_ENABLED:false
       ```
 
-  No hostname is proxied yet, so this receives no traffic.
+  No hostname is proxied yet, so this receives no traffic. The cron trigger starts the container
+  within minutes. Note the version id it prints.
 
 ## 5. Cut over
 
 1. [ ] `durabull.io`, then `www`: turn on the proxy (orange cloud). Check pages, search, video,
-       `/documentation`, `/ui/` and analytics.
+       `/documentation`, `/ui/` and analytics. `curl https://durabull.io/__rollout/<version id>` must
+       say `live` before going on: from then on the API is ready as well.
 2. [ ] `app`: turn on the proxy. Check sign-in with password, Google and GitHub, an existing session,
        connections, MCP from a client, a Stripe webhook delivery, a Slack command and Linear.
 3. [ ] Wait ten minutes, until Render's request log is quiet.
@@ -103,7 +105,7 @@ After 5.4, background jobs have to change hands again:
 
    ```sh
    bun run deploy:cloudflare -- --env production --skip-stage --var DURABULL_CONTAINER_FENCED:true
-   curl -i https://app.durabull.io/api/health   # 503 once the container has stopped
+   curl -i https://app.durabull.io/api/health   # 503: the command returns after the container stopped
    ```
 
 2. Resume Render's app and wait until its own `onrender.com` address is healthy.

@@ -20,6 +20,7 @@ import {
   drainBackgroundTasks,
   runGracefulShutdown,
   startBackgroundOwnership,
+  whenBackgroundOwner,
 } from './lib/background-tasks'
 import { startRedisHealthCleanupJob, stopRedisHealthCleanupJob } from './lib/redis-health-cleanup'
 import {
@@ -91,13 +92,15 @@ if (env.DATABASE_URL && env.DURABULL_CLOUD) {
   await verifySecretEncryptionKeyParity()
 }
 const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false
-await startBackgroundOwnership(backgroundEnabled, {
-  syncStoredEnforcement,
-  startAlertMonitor,
-  startRedisHealthCleanupJob,
-  startBillingLifecycle,
-  startTelemetryHeartbeat,
-})
+await whenBackgroundOwner(() =>
+  startBackgroundOwnership(backgroundEnabled, {
+    syncStoredEnforcement,
+    startAlertMonitor,
+    startRedisHealthCleanupJob,
+    startBillingLifecycle,
+    startTelemetryHeartbeat,
+  })
+)
 
 // Serve static files from web app build (for production)
 const webDistPath = join(import.meta.dir, '../../web/dist')

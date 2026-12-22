@@ -1,7 +1,5 @@
-import { CONTAINER_PORT, READY_PATH } from './contract'
+import { ACTIVATE_PATH, CONTAINER_PORT, type ContainerStatus, READY_PATH } from './contract'
 
-/** Storage key for the fingerprint of the configuration the container was started with. */
-const FINGERPRINT_KEY = 'container-fingerprint'
 const SIGTERM = 15
 
 export interface ContainerSpec {
@@ -28,11 +26,11 @@ export interface LifecycleTimings {
 }
 
 export const DEFAULT_TIMINGS: LifecycleTimings = {
-  startMs: 90_000,
+  startMs: 240_000,
   waitMs: 30_000,
   readyPollMs: 100,
   probeMs: 10_000,
-  drainMs: 10_000,
+  drainMs: 30_000,
   stopMs: 10_000,
   pauseMs: 5_000,
   maxPauseMs: 60_000,
@@ -42,8 +40,6 @@ export const DEFAULT_TIMINGS: LifecycleTimings = {
 const MAX_FAILED_PROBES = 3
 /** Consecutive exits before becoming ready after which starting is paused. */
 const MAX_FAILED_STARTS = 3
-/** Times in a row that `startMs` may pass before a container that never got ready is replaced. */
-const MAX_SLOW_STARTS = 3
 
 export class ContainerUnavailableError extends Error {
   override name = 'ContainerUnavailableError'
@@ -70,37 +66,22 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> {
   }
 }
 
-/** Survives restarts of the Durable Object, which the container does too. */
-export type LifecycleStorage = Pick<DurableObjectStorage, 'get' | 'put' | 'sync'>
-
-/** A digest, because the environment contains secrets that must not be stored. */
-export async function fingerprint(spec: ContainerSpec): Promise<string> {
-  const canonical = JSON.stringify([
-    spec.image,
-    Object.entries(spec.env).sort(([a], [b]) => (a < b ? -1 : 1)),
-    spec.instance.vcpu,
-    spec.instance.memoryMib,
-    spec.instance.diskMb,
-  ])
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
 /**
- * Keeps exactly one container running with the current configuration.
+ * Keeps one container running from `start` until `stop`, and replaces it when it exits
+ * or hangs. Requests that arrive while there is no ready container wait for it instead
+ * of failing.
  *
- * With Cloudflare's `durable_object` scheduling policy a deployment never
- * touches a running container: it keeps its old image and environment until
- * this code replaces it. Requests that arrive while there is no ready container
- * wait for it instead of failing.
+ * A deployment never touches a running container: it keeps its image and environment.
+ * Moving to a new release is the job of `Rollout`.
  */
 export class ContainerLifecycle {
   readonly #container: Container
-  readonly #storage: LifecycleStorage
-  readonly #spec: () => ContainerSpec
+  readonly #spec: (failedStarts: number) => ContainerSpec
   readonly #timings: LifecycleTimings
+  readonly #onReady: () => void
   readonly #onExit: (reason: string) => void
 
+  #wanted: boolean
   #ready = false
   #transition: Promise<void> | null = null
   /** Settles when the current container exits. Null while none is being watched. */
@@ -109,21 +90,24 @@ export class ContainerLifecycle {
   /** Times in a row that starting was given up, and when to try again. */
   #pauses = 0
   #retryAt = 0
-  #slowStarts = 0
   readonly #active = new Set<Promise<unknown>>()
 
   constructor(options: {
     container: Container
-    storage: LifecycleStorage
-    spec: () => ContainerSpec
+    /** Whether a container should run; after a restart of the Durable Object it may already. */
+    wanted: boolean
+    /** Asked before every start, with the number of starts that just failed in a row. */
+    spec: (failedStarts: number) => ContainerSpec
+    onReady?: () => void
     /** Called when a container exits without having been asked to. */
     onExit?: (reason: string) => void
     timings?: Partial<LifecycleTimings>
   }) {
     this.#container = options.container
-    this.#storage = options.storage
+    this.#wanted = options.wanted
     this.#spec = options.spec
     this.#timings = { ...DEFAULT_TIMINGS, ...options.timings }
+    this.#onReady = options.onReady ?? (() => {})
     this.#onExit = options.onExit ?? (() => {})
   }
 
@@ -131,7 +115,7 @@ export class ContainerLifecycle {
     return this.#container.running
   }
 
-  /** Forward a request once a container with the current configuration is ready. */
+  /** Forward a request once the container is ready. */
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
     // The container speaks plain HTTP; TLS ends at Cloudflare.
@@ -164,8 +148,27 @@ export class ContainerLifecycle {
     }
   }
 
-  /** Resolves when a container with the current configuration accepts requests. */
+  /** Run a new container; resolves once it accepts requests. */
+  async start(): Promise<void> {
+    await this.stop()
+    this.#wanted = true
+    this.#pauses = 0
+    this.#retryAt = 0
+    await this.ensureReady()
+  }
+
+  /** Hand the background jobs to the container. */
+  async activate(): Promise<void> {
+    const response = await this.#container
+      .getTcpPort(CONTAINER_PORT)
+      .fetch(`http://container${ACTIVATE_PATH}`, { method: 'POST' })
+    if (!response.ok)
+      throw new Error(`The container refused the background jobs (${response.status})`)
+  }
+
+  /** Resolves when the container accepts requests. */
   async ensureReady(): Promise<void> {
+    if (!this.#wanted) throw new ContainerNotReadyError('No container is meant to run here')
     if (this.#ready && this.#container.running) return
     if (!this.#transition && Date.now() < this.#retryAt) {
       throw new ContainerNotReadyError('The container keeps exiting; the next start is delayed')
@@ -173,25 +176,28 @@ export class ContainerLifecycle {
     await (this.#transition ?? this.#exclusively(() => this.#converge()))
   }
 
-  /** Periodic check: start what should run and replace what hangs. */
-  async check(): Promise<void> {
+  /** Periodic check: start what should run and replace what hangs. Null if it did not answer. */
+  async check(): Promise<ContainerStatus | null> {
     await this.ensureReady()
-    if (await this.#probe(this.#timings.probeMs)) {
+    const status = await this.status()
+    if (status) {
       this.#failedProbes = 0
-      return
+      return status
     }
     this.#failedProbes += 1
-    if (this.#failedProbes < MAX_FAILED_PROBES) return
+    if (this.#failedProbes < MAX_FAILED_PROBES) return null
     console.error(`[container] Unresponsive ${this.#failedProbes} times in a row; restarting`)
     this.#failedProbes = 0
     await this.#exclusively(async () => {
       await this.#halt()
       await this.#converge()
     })
+    return null
   }
 
   /** Resolves once no container is running. */
   async stop(): Promise<void> {
+    this.#wanted = false
     await this.#exclusively(() => this.#halt())
   }
 
@@ -211,7 +217,7 @@ export class ContainerLifecycle {
   async #halt(): Promise<void> {
     this.#ready = false
     if (!this.#container.running) return
-    await within(Promise.allSettled([...this.#active]), this.#timings.drainMs)
+    await this.#drain()
 
     const exited = this.#watch()
     this.#exited = null
@@ -226,26 +232,27 @@ export class ContainerLifecycle {
     }
   }
 
-  async #converge(): Promise<void> {
-    const spec = this.#spec()
-    const wanted = await fingerprint(spec)
-
-    if (this.#container.running) {
-      if ((await this.#storage.get<string>(FINGERPRINT_KEY)) !== wanted) {
-        console.log('[container] Configuration changed; replacing the running container')
-        await this.#halt()
-      }
+  /** The container knows about responses that are still being sent, which nobody here does. */
+  async #drain(): Promise<void> {
+    const deadline = Date.now() + this.#timings.drainMs
+    while (Date.now() < deadline && this.#container.running) {
+      const status = await this.status()
+      // One that does not answer has nothing left to finish.
+      if (!status || (status.pending === 0 && this.#active.size === 0)) return
+      await sleep(this.#timings.readyPollMs)
     }
+  }
 
+  async #converge(): Promise<void> {
     const deadline = Date.now() + this.#timings.startMs
     let backoffMs = 250
     let failedStarts = 0
     while (Date.now() < deadline) {
+      // Stopping waits for its turn, so it must not wait for a start that keeps failing.
+      if (!this.#wanted) throw new ContainerNotReadyError('Stopped while starting')
       if (!this.#container.running) {
+        const spec = this.#spec(failedStarts)
         console.log(`[container] Starting ${spec.image}`)
-        // Written first: if this object dies in between, the worst case is one extra restart.
-        await this.#storage.put(FINGERPRINT_KEY, wanted)
-        await this.#storage.sync()
         this.#container.start({
           image: spec.image,
           env: spec.env,
@@ -257,11 +264,14 @@ export class ContainerLifecycle {
         this.#ready = true
         this.#failedProbes = 0
         this.#pauses = 0
-        this.#slowStarts = 0
+        this.#onReady()
         return
       }
       if (!this.#container.running && ++failedStarts >= MAX_FAILED_STARTS) {
-        const pauseMs = Math.min(this.#timings.pauseMs * 2 ** this.#pauses, this.#timings.maxPauseMs)
+        const pauseMs = Math.min(
+          this.#timings.pauseMs * 2 ** this.#pauses,
+          this.#timings.maxPauseMs
+        )
         this.#pauses += 1
         this.#retryAt = Date.now() + pauseMs
         throw new ContainerNotReadyError(
@@ -271,13 +281,8 @@ export class ContainerLifecycle {
       await sleep(backoffMs)
       backoffMs *= 2
     }
-    // It may be busy with a long migration, so it gets more time before it counts as stuck.
-    this.#slowStarts += 1
-    if (this.#slowStarts >= MAX_SLOW_STARTS) {
-      console.error('[container] Never became ready; removing it')
-      this.#slowStarts = 0
-      await this.#halt()
-    }
+    console.error('[container] Never became ready; removing it')
+    await this.#halt()
     throw new ContainerNotReadyError('The container did not become ready in time')
   }
 
@@ -286,14 +291,14 @@ export class ContainerLifecycle {
     void exited.then(() => {
       gone = true
     })
-    while (!gone && Date.now() < deadline) {
-      if (await this.#probe(Math.min(this.#timings.probeMs, 2_000))) return 'ready'
+    while (!gone && this.#wanted && Date.now() < deadline) {
+      if (await this.status(Math.min(this.#timings.probeMs, 2_000))) return 'ready'
       await sleep(this.#timings.readyPollMs)
     }
     return 'not'
   }
 
-  async #probe(timeoutMs: number): Promise<boolean> {
+  async status(timeoutMs = this.#timings.probeMs): Promise<ContainerStatus | null> {
     const controller = new AbortController()
     try {
       const response = await within(
@@ -302,11 +307,10 @@ export class ContainerLifecycle {
           .fetch(`http://container${READY_PATH}`, { signal: controller.signal }),
         timeoutMs
       )
-      if (response === 'timeout') return false
-      await response.body?.cancel()
-      return response.ok
+      if (response === 'timeout' || !response.ok) return null
+      return await response.json<ContainerStatus>()
     } catch {
-      return false
+      return null
     } finally {
       controller.abort()
     }

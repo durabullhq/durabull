@@ -1,5 +1,13 @@
-import { onServerShutdown } from '../../../apps/api/src/lib/background-tasks'
-import { READY_PATH } from '../cloudflare/contract'
+import {
+  holdBackgroundOwnership,
+  onServerShutdown,
+} from '../../../apps/api/src/lib/background-tasks'
+import {
+  ACTIVATE_PATH,
+  type ContainerStatus,
+  HOLD_BACKGROUND_KEY,
+  READY_PATH,
+} from '../cloudflare/contract'
 import buildInfo from './build-info.json'
 import { planDemo, superviseDemo } from './demo'
 
@@ -24,6 +32,9 @@ export async function startServer(): Promise<void> {
     process.env[key] ||= value
   }
 
+  let release = process.env[HOLD_BACKGROUND_KEY] === 'true' ? holdBackgroundOwnership() : null
+  let demo: ContainerStatus['demo'] = 'off'
+
   // Importing the API connects to PostgreSQL, applies migrations and starts the
   // background jobs. Listening only starts afterwards, so an accepted connection
   // always means the process is ready.
@@ -33,8 +44,22 @@ export async function startServer(): Promise<void> {
     port: Number(process.env.PORT ?? 3000),
     hostname: '0.0.0.0',
     idleTimeout: IDLE_TIMEOUT_SECONDS,
-    // The Worker never forwards this path, so it is only reachable from the Durable Object.
-    routes: { [READY_PATH]: () => new Response('ready') },
+    // The Worker never forwards these paths, so only the Durable Object can reach them.
+    routes: {
+      [READY_PATH]: (_request, self) =>
+        Response.json({
+          pending: Math.max(0, self.pendingRequests - 1),
+          held: release !== null,
+          demo,
+        } satisfies ContainerStatus),
+      [ACTIVATE_PATH]: {
+        POST: () => {
+          release?.()
+          release = null
+          return new Response(null, { status: 204 })
+        },
+      },
+    },
     fetch: api.fetch,
   })
 
@@ -58,7 +83,14 @@ export async function startServer(): Promise<void> {
   // The demo is a showcase: whatever goes wrong with it must never affect the product.
   try {
     const plan = planDemo(process.env)
-    if (plan) onServerShutdown(superviseDemo(plan).stop)
+    if (plan) {
+      const supervisor = superviseDemo(plan)
+      onServerShutdown(supervisor.stop)
+      demo = 'starting'
+      void supervisor.seeded.then(() => {
+        demo = 'ready'
+      })
+    }
   } catch (error) {
     console.error(
       '[demo] Not started:',

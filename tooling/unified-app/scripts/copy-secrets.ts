@@ -32,7 +32,10 @@ if (realpathSync(file).startsWith(realpathSync(resolve(unifiedDir, '../..')) + s
   process.exit(1)
 }
 
-const config = unstable_readConfig({ config: resolve(unifiedDir, 'wrangler.jsonc'), env: flags.env })
+const config = unstable_readConfig({
+  config: resolve(unifiedDir, 'wrangler.jsonc'),
+  env: flags.env,
+})
 const target = flags.env === 'production' ? 'production' : 'test'
 const text = readFileSync(file, 'utf8')
 const source = parseEnv(text) as Record<string, string>
@@ -60,45 +63,18 @@ if (problems.length > 0) {
 }
 if (flags['dry-run']) process.exit(0)
 
-function wrangler(args: string[], options: { input?: string; capture?: boolean } = {}): string {
-  const { status, stdout } = spawnSync(
-    resolve(unifiedDir, 'node_modules/.bin/wrangler'),
-    [...args, `--env=${flags.env}`],
-    {
-      cwd: unifiedDir,
-      input: options.input,
-      encoding: 'utf8',
-      stdio: ['pipe', options.capture ? 'pipe' : 'inherit', 'inherit'],
-    }
-  )
-  if (status !== 0) {
-    console.error(`\nwrangler ${args.slice(0, 2).join(' ')} failed`)
-    process.exit(status ?? 1)
+// Creates a new version, which the rollout starts like any other release.
+const { status } = spawnSync(
+  resolve(unifiedDir, 'node_modules/.bin/wrangler'),
+  ['secret', 'bulk', `--env=${flags.env}`],
+  {
+    cwd: unifiedDir,
+    input: JSON.stringify(secrets),
+    stdio: ['pipe', 'inherit', 'inherit'],
   }
-  return stdout ?? ''
-}
-
-wrangler(['secret', 'bulk'], { input: JSON.stringify(secrets) })
-
-// Secrets alone reach a busy container only after five minutes. Deploying the version
-// they created once more, with this mode, applies them now.
-const deployed = JSON.parse(wrangler(['deployments', 'status', '--json'], { capture: true })) as {
-  versions: { version_id: string; percentage: number }[]
-}
-const current = deployed.versions.find((version) => version.percentage === 100)
-if (current) {
-  wrangler(
-    [
-      'versions',
-      'deploy',
-      `${current.version_id}@100%`,
-      '--durable-objects-code-update-mode',
-      'immediate',
-      '--message',
-      'Apply changed secrets',
-      '--yes',
-    ],
-    { capture: true }
-  )
+)
+if (status !== 0) {
+  console.error('\nwrangler secret bulk failed')
+  process.exit(status ?? 1)
 }
 console.log(`\nDone. Now delete the file with the secrets: ${resolve(file)}`)

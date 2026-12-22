@@ -1,151 +1,180 @@
+import { connect } from 'cloudflare:sockets'
 import { DurableObject } from 'cloudflare:workers'
 import { createSiteHandler } from '../../../apps/web/server/site'
 import { workerFiles } from './assets'
-import {
-  collectContainerEnv,
-  containerInstance,
-  isContainerFenced,
-  missingSettings,
-  shouldKeepContainerAwake,
-} from './env-allowlist'
-import { ContainerLifecycle, ContainerNotReadyError } from './lifecycle'
+import { isContainerFenced } from './env-allowlist'
+import { chooseNearest, type Release, Rollout, type RolloutState } from './rollout'
+import { RESTARTING, Slot, unavailable } from './slot'
 import { createSurfaceSelector, surfaceSwitch } from './surface'
 
 export interface Env {
   ASSETS: Fetcher
   DURABULL_APP: DurableObjectNamespace<DurabullContainer>
+  DURABULL_ROLLOUT: DurableObjectNamespace<DurabullRollout>
+  RELEASE: WorkerVersionMetadata
   DURABULL_MARKETING_HOSTS?: string
   DURABULL_CONTAINER_LOCATION?: string
   [key: string]: unknown
 }
 
-const CHECK_INTERVAL_MS = 60_000
-/** Without this the container would stop shortly after the last request. */
-const INACTIVITY_MS = 15 * 60_000
+/** More candidates make it likelier that two are close to the database. Unused ones cost nothing. */
+const SLOT_CANDIDATES = Array.from({ length: 16 }, (_, index) => `slot-${index + 1}`)
 
-/**
- * Owns the one container that runs the API and all background jobs. There is
- * a single instance of this object (see `backend`), and it never runs more than
- * one container, because the background jobs must have exactly one owner.
- */
+function release(env: Env): Release {
+  return { id: env.RELEASE.id, timestamp: env.RELEASE.timestamp }
+}
+
+/** Only applies when an object is created for the first time; it never moves afterwards. */
+function near(env: Env): DurableObjectNamespaceGetDurableObjectOptions | undefined {
+  const locationHint = env.DURABULL_CONTAINER_LOCATION as DurableObjectLocationHint | undefined
+  return locationHint ? { locationHint } : undefined
+}
+
+const slotStub = (env: Env, name: string) => env.DURABULL_APP.getByName(name, near(env))
+const rolloutStub = (env: Env) => env.DURABULL_ROLLOUT.getByName('main', near(env))
+
+/** Owns one container that runs the API and, if it is the active one, all background jobs. */
 export class DurabullContainer extends DurableObject<Env> {
-  readonly #lifecycle: ContainerLifecycle | null
+  #slot: Slot | null = null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     const { container } = ctx
-    if (!container) {
-      this.#lifecycle = null
-      return
-    }
-    this.#lifecycle = new ContainerLifecycle({
-      container,
-      storage: ctx.storage,
-      spec: () => ({
-        image: container.images.app ?? '',
-        env: collectContainerEnv(env),
-        instance: containerInstance(env),
-      }),
-      onExit: () => {
-        if (shouldKeepContainerAwake(env)) ctx.waitUntil(ctx.storage.setAlarm(Date.now()))
-      },
-    })
+    if (!container) return
     ctx.blockConcurrencyWhile(async () => {
-      // This setting does not survive a restart of the object, unlike the container.
-      if (container.running) await container.setInactivityTimeout(INACTIVITY_MS)
-      await this.#scheduleCheck()
+      this.#slot = await Slot.load({
+        container,
+        storage: ctx.storage,
+        env,
+        release: release(env),
+        peer: (name) => slotStub(env, name),
+        waitUntil: (work) => ctx.waitUntil(work),
+      })
     })
   }
 
-  override async fetch(request: Request): Promise<Response> {
-    const lifecycle = this.#require()
-    if (!this.#configured()) return unavailable('Service temporarily unavailable')
-    const wasRunning = lifecycle.running
-    try {
-      const response = await lifecycle.fetch(request)
-      if (!wasRunning) await this.ctx.container?.setInactivityTimeout(INACTIVITY_MS)
-      return response
-    } catch (error) {
-      // Answered here, because the Worker repeats reads that end in an exception.
-      if (!(error instanceof ContainerNotReadyError)) throw error
-      console.error(`[container] ${error.message}`)
-      return unavailable(RESTARTING)
+  override fetch(request: Request): Promise<Response> {
+    return this.#require().fetch(request)
+  }
+
+  override alarm(): Promise<void> {
+    return this.#require().alarm()
+  }
+
+  describe() {
+    return this.#require().describe()
+  }
+  prepare() {
+    return this.#require().prepare()
+  }
+  activate() {
+    return this.#require().activate()
+  }
+  retire(successor: string) {
+    return this.#require().retire(successor)
+  }
+  stop() {
+    return this.#require().stop()
+  }
+  check() {
+    return this.#require().check()
+  }
+
+  /** Milliseconds to open a connection to the database. Nothing is sent, not even a login. */
+  async databaseLatency(): Promise<number | null> {
+    if (typeof this.env.DATABASE_URL !== 'string') return null
+    const { hostname, port } = new URL(this.env.DATABASE_URL)
+    let best: number | null = null
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const started = Date.now()
+      const socket = connect({ hostname, port: Number(port || 5432) })
+      await socket.opened
+      best = Math.min(best ?? Number.POSITIVE_INFINITY, Date.now() - started)
+      await socket.close()
     }
+    return best
   }
 
-  /** Watchdog. Runs every minute, and from the cron trigger in case the alarm was lost. */
-  async check(): Promise<void> {
-    const lifecycle = this.#require()
-    if (isContainerFenced(this.env)) return lifecycle.stop()
-    if (!shouldKeepContainerAwake(this.env)) return
-    await this.#scheduleCheck()
-    if (!this.#configured()) return
-    await lifecycle.check()
-    await this.ctx.container?.setInactivityTimeout(INACTIVITY_MS)
-  }
-
-  override async alarm(): Promise<void> {
-    try {
-      await this.check()
-    } catch (error) {
-      console.error('[container] Check failed:', error)
-    }
-    // Set last as well: an alarm that is running does not count as scheduled.
-    await this.#scheduleCheck()
-  }
-
-  /** Used while rolling back: resolves once nothing runs here anymore. */
-  async fence(): Promise<void> {
-    await this.ctx.storage.deleteAlarm()
-    await this.#require().stop()
-  }
-
-  async #scheduleCheck(): Promise<void> {
-    if (!shouldKeepContainerAwake(this.env)) return
-    if ((await this.ctx.storage.getAlarm()) !== null) return
-    await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS)
-  }
-
-  #configured(): boolean {
-    const missing = missingSettings(this.env)
-    if (missing.length > 0) console.error(`[container] Not started; missing ${missing.join(', ')}`)
-    return missing.length === 0
-  }
-
-  #require(): ContainerLifecycle {
-    if (!this.#lifecycle) throw new Error('No container is attached to this Durable Object')
-    return this.#lifecycle
+  #require(): Slot {
+    if (!this.#slot) throw new Error('No container is attached to this Durable Object')
+    return this.#slot
   }
 }
 
-function backend(env: Env): DurableObjectStub<DurabullContainer> {
-  // Applies when the object is created for the first time; it never moves afterwards.
-  const locationHint = env.DURABULL_CONTAINER_LOCATION as DurableObjectLocationHint | undefined
-  return env.DURABULL_APP.getByName('main', locationHint ? { locationHint } : undefined)
+/** Decides which container serves. There is a single instance of this object. */
+export class DurabullRollout extends DurableObject<Env> {
+  readonly #rollout: Rollout
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    this.#rollout = new Rollout({
+      storage: {
+        get: (key) => ctx.storage.get(key),
+        put: (entries) => ctx.storage.put(entries),
+        getAlarm: () => ctx.storage.getAlarm(),
+        setAlarm: (at) => ctx.storage.setAlarm(at),
+        deleteAlarm: () => ctx.storage.deleteAlarm(),
+      },
+      slot: (name) => slotStub(env, name),
+      chooseSlots: () =>
+        chooseNearest(SLOT_CANDIDATES, (name) => slotStub(env, name).databaseLatency()),
+    })
+  }
+
+  route(asking: Release): Promise<string | null> {
+    return this.#rollout.route(asking)
+  }
+  state(asking: Release): Promise<RolloutState> {
+    return this.#rollout.state(asking)
+  }
+  check(asking: Release): Promise<void> {
+    return this.#rollout.check(asking)
+  }
+  fence(asking: Release): Promise<void> {
+    return this.#rollout.fence(asking)
+  }
+  override alarm(): Promise<void> {
+    return this.#rollout.advance()
+  }
 }
 
-const RESTARTING = 'The service is restarting. Please retry in a few seconds.'
+const ROUTE_TTL_MS = 10_000
+/**
+ * Asking on every request would add a detour. An outdated answer does no harm: a slot
+ * that no longer serves passes requests on.
+ */
+let route: { slot: string; refreshAt: number } | null = null
 
-function unavailable(message: string): Response {
-  return Response.json(
-    { error: message },
-    { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } }
-  )
+async function findSlot(env: Env): Promise<string | null> {
+  const slot = await rolloutStub(env).route(release(env))
+  route = slot ? { slot, refreshAt: Date.now() + ROUTE_TTL_MS } : null
+  return slot
 }
 
-async function forward(request: Request, env: Env): Promise<Response> {
+async function currentSlot(env: Env, ctx: ExecutionContext): Promise<string | null> {
+  if (!route) return findSlot(env)
+  if (Date.now() >= route.refreshAt) {
+    route.refreshAt = Date.now() + ROUTE_TTL_MS
+    ctx.waitUntil(findSlot(env).catch((error) => console.warn('[worker] No new route:', error)))
+  }
+  return route.slot
+}
+
+async function forward(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   // Static files keep working while the backend is handed over to another platform.
   if (isContainerFenced(env)) {
-    await backend(env).fence()
+    await rolloutStub(env).fence(release(env))
     return unavailable('Service temporarily unavailable')
   }
   const replayable = request.method === 'GET' || request.method === 'HEAD'
   for (let attempt = 1; ; attempt += 1) {
     try {
+      const slot = await currentSlot(env, ctx)
+      if (!slot) return unavailable('Service temporarily unavailable')
       // A stub is unusable after an error, so every attempt gets a new one.
-      return await backend(env).fetch(replayable ? new Request(request) : request)
+      return await slotStub(env, slot).fetch(replayable ? new Request(request) : request)
     } catch (error) {
-      // Deploying restarts the Durable Object under requests that are in progress.
+      route = null
       if (replayable && attempt < 3) continue
       console.error('[worker] Backend unavailable:', error)
       return unavailable(RESTARTING)
@@ -153,20 +182,38 @@ async function forward(request: Request, env: Env): Promise<Response> {
   }
 }
 
+/**
+ * Lets the deploy script wait for its release. Only answers for the release this Worker
+ * belongs to, whose random id nobody else knows.
+ */
+async function rolloutStatus(id: string, env: Env): Promise<Response> {
+  const headers = { 'Cache-Control': 'no-store' }
+  if (id !== env.RELEASE.id) return new Response(null, { status: 404, headers })
+  if (isContainerFenced(env)) {
+    await rolloutStub(env).fence(release(env))
+    return Response.json({ state: 'fenced' }, { headers })
+  }
+  return Response.json({ state: await rolloutStub(env).state(release(env)) }, { headers })
+}
+
 export default {
-  async fetch(request, env): Promise<Response> {
-    const switched = surfaceSwitch(new URL(request.url))
+  async fetch(request, env, ctx): Promise<Response> {
+    const url = new URL(request.url)
+    const asked = /^\/__rollout\/([\w-]+)$/.exec(url.pathname)?.[1]
+    if (asked) return rolloutStatus(asked, env)
+
+    const switched = surfaceSwitch(url)
     if (switched) return switched
 
     return createSiteHandler({
       files: workerFiles(env.ASSETS),
-      backend: (forwarded) => forward(forwarded, env),
+      backend: (forwarded) => forward(forwarded, env, ctx),
       surfaceOf: createSurfaceSelector(env.DURABULL_MARKETING_HOSTS),
     })(request)
   },
 
   async scheduled(_controller, env): Promise<void> {
-    if (isContainerFenced(env)) await backend(env).fence()
-    else await backend(env).check()
+    if (isContainerFenced(env)) await rolloutStub(env).fence(release(env))
+    else await rolloutStub(env).check(release(env))
   },
 } satisfies ExportedHandler<Env>

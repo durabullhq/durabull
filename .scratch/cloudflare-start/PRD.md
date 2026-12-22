@@ -33,7 +33,7 @@ source from `apps/docs` through temporary build-time Next adapters.
 - The demo's Redis, workload and refresh job moved into the container, because they were part of
   Render's bill. This replaces the earlier decision to leave the demo workload out.
 - The container is managed through Cloudflare's current API instead of the deprecated one, with
-  deployments that hold requests instead of dropping them.
+  deployments that keep the old version serving until the new one is healthy.
 - Production moves hostname by hostname with instant rollback; see [rollback](rollback.md).
 
 See [issue 01](issues/01-finish-unification.md) and [verification](verification.md).

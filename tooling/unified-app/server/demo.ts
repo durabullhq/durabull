@@ -57,9 +57,7 @@ export function planDemo(env: Environment): DemoPlan | null {
 
   const local = [
     parseRedisUrl('WORKLOAD_REDIS_URL', workloadUrl),
-    ...(seedUrl
-      ? [parseRedisUrl('DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING', seedUrl)]
-      : []),
+    ...(seedUrl ? [parseRedisUrl('DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING', seedUrl)] : []),
   ].filter((url) => LOOPBACK_HOSTS.has(url.hostname))
 
   let redis: DemoPlan['redis'] = null
@@ -119,9 +117,7 @@ export function redisConfig(redis: NonNullable<DemoPlan['redis']>): string {
 
 /** Command line for running another role of this same program. */
 export function selfCommand(role: string): string[] {
-  return Bun.isStandaloneExecutable
-    ? [process.execPath, role]
-    : [process.execPath, Bun.main, role]
+  return Bun.isStandaloneExecutable ? [process.execPath, role] : [process.execPath, Bun.main, role]
 }
 
 async function waitForPort(port: number, timeoutMs: number): Promise<boolean> {
@@ -142,7 +138,11 @@ async function waitForPort(port: number, timeoutMs: number): Promise<boolean> {
   return false
 }
 
-export function superviseDemo(plan: DemoPlan): { stop: () => Promise<void> } {
+export function superviseDemo(plan: DemoPlan): {
+  stop: () => Promise<void>
+  /** Settles once the first seeding is over, successful or not. */
+  seeded: Promise<void>
+} {
   const children = new Set<Bun.Subprocess>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let stopping = false
@@ -201,7 +201,7 @@ export function superviseDemo(plan: DemoPlan): { stop: () => Promise<void> } {
     })
   }
 
-  void (async () => {
+  const seeded = (async () => {
     if (plan.redis) {
       const { redis } = plan
       // Configuration goes through stdin so the password never shows up in a process list.
@@ -219,6 +219,7 @@ export function superviseDemo(plan: DemoPlan): { stop: () => Promise<void> } {
   })
 
   return {
+    seeded,
     async stop() {
       stopping = true
       for (const timer of timers) clearTimeout(timer)

@@ -28,13 +28,19 @@
       "images": { "app": { "dockerfile": "./Dockerfile" } }
     }
   ],
+  // Two containers take turns, one per release; see cloudflare/rollout.ts. Code updates keep
+  // Cloudflare's default mode, "deferred": the old release finishes its requests undisturbed.
   "durable_objects": {
-    "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }],
-    // The default lets a busy object keep its old code and settings for five minutes, and this
-    // one is always busy. A deployment has to decide at once who runs the background jobs.
-    "code_update_strategy": { "mode": "immediate" }
+    "bindings": [
+      { "name": "DURABULL_APP", "class_name": "DurabullContainer" },
+      { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DurabullContainer"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["DurabullContainer"] },
+    { "tag": "v2", "new_sqlite_classes": ["DurabullRollout"] }
+  ],
+  "version_metadata": { "binding": "RELEASE" },
   "observability": {
     "enabled": true,
     "redact_query_string": true,
@@ -45,7 +51,8 @@
     "NODE_ENV": "production",
     // A placeholder. The deploy script replaces it with DURABULL_TEST_URL from .env.local.
     "APP_BASE_URL": "https://durabull-unified.example.workers.dev",
-    // Western North America, near the database. Only read when the object is first created.
+    // Western North America. Of the places Cloudflare offers there, the first start picks the
+    // two that are closest to the database.
     "DURABULL_CONTAINER_LOCATION": "wnam",
     "DURABULL_CLOUD": "true",
     "DURABULL_BACKGROUND_ENABLED": "false",
@@ -73,9 +80,12 @@
         }
       ],
       "durable_objects": {
-        "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }],
-        "code_update_strategy": { "mode": "immediate" }
+        "bindings": [
+          { "name": "DURABULL_APP", "class_name": "DurabullContainer" },
+          { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" }
+        ]
       },
+      "version_metadata": { "binding": "RELEASE" },
       "vars": {
         "NODE_ENV": "production",
         "APP_BASE_URL": "https://app.durabull.io",
