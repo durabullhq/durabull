@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import { closeDb, redisDiscoveredQueueRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
 import { resetAuthlessStateForTests } from '../lib/authless'
+import * as redisModule from '../lib/redis'
 
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
@@ -241,6 +242,34 @@ describe('connections API', () => {
     })
 
     expect(createResponse.status).toBe(400)
+  })
+
+  it('closes the cached Redis client when a connection is changed, disabled, or deleted', async () => {
+    const closed = spyOn(redisModule, 'closeRedisConnection').mockImplementation(() => {})
+    try {
+      const { app } = await createApiApp({ enableLogging: false })
+      const send = (method: string, path = '', body?: object) =>
+        app.request(`/api/connections${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: body && JSON.stringify(body),
+        })
+      const created = await send('POST', '', { name: 'Closing', url: 'redis://localhost:6379/0' })
+      const { connection } = (await created.json()) as ConnectionResponseBody
+      const path = `/${connection.id}`
+
+      // Nothing about how to connect changed, so requests in progress keep their client.
+      await send('PATCH', path, { name: 'Renamed', url: 'redis://localhost:6379/0' })
+      expect(closed).not.toHaveBeenCalled()
+
+      await send('PATCH', path, { url: 'redis://localhost:6379/1' })
+      await send('PATCH', path, { allowSelfSignedCerts: true })
+      await send('PATCH', path, { enabled: false })
+      expect((await send('DELETE', path)).status).toBe(200)
+      expect(closed.mock.calls).toEqual(Array.from({ length: 4 }, () => [connection.id]))
+    } finally {
+      closed.mockRestore()
+    }
   })
 
   it('clears discovered queues when the connection URL changes', async () => {

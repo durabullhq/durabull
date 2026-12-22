@@ -24,8 +24,22 @@ export class RedisUnavailableError extends Error {
   }
 }
 
-// Cache for Redis connections keyed by connection ID and URL
-const redisConnections = new Map<string, Redis>()
+interface CachedRedis {
+  redis: Redis
+  connectionId: string
+  lastUsedAt: number
+}
+
+interface CachedQueue {
+  queue: Queue
+  /** Key of the shared client this queue sends its commands through. */
+  connectionKey: string
+  lastUsedAt: number
+}
+
+// Cache for Redis connections keyed by connection ID and URL. Each client also carries every
+// queue of its connection, so a tenant costs one socket no matter how many queues it has.
+const redisConnections = new Map<string, CachedRedis>()
 // Cache in-flight connection attempts to prevent creating duplicate clients concurrently
 const redisConnectionPromises = new Map<string, Promise<Redis>>()
 // Cache recent failures so unreachable connections back off instead of opening a socket on
@@ -41,9 +55,8 @@ const redisErrorCauses = new WeakMap<Redis, string>()
 // Cache recent log lines to dedupe noisy repeated errors
 const recentRedisErrorLogs = new Map<string, { message: string; at: number }>()
 // Cache for queues keyed by connection ID, connection URL, prefix, and queue name
-const queues = new Map<string, Queue>()
-// The last error each queue's connection reported, used as the failure message once it ends
-const queueErrorCauses = new WeakMap<Queue, string>()
+const queues = new Map<string, CachedQueue>()
+let lastSweepAt = 0
 
 const REDIS_RECONNECT_BASE_DELAY_MS = 200
 const REDIS_RECONNECT_MAX_DELAY_MS = 2000
@@ -53,7 +66,18 @@ const REDIS_FAILURE_BACKOFF_BASE_MS = 5_000
 const REDIS_FAILURE_BACKOFF_MAX_MS = 5 * 60_000
 // Matches ioredis's default connectTimeout, which used to bound the lookup it performs itself
 const REDIS_DNS_TIMEOUT_MS = 10_000
+// TCP and TLS are bounded by ioredis's 10s connectTimeout; this also covers a host that accepts
+// the connection but never answers, which would otherwise hold every caller forever
+const REDIS_READY_TIMEOUT_MS = 20_000
+const REDIS_QUIT_TIMEOUT_MS = 10_000
 const REDIS_ERROR_LOG_DEDUPE_WINDOW_MS = 10_000
+const REDIS_FAILURE_RETENTION_MS = 60 * 60_000
+const REDIS_SWEEP_INTERVAL_MS = 60_000
+// Longer than any request or poll keeps using a client it was handed
+const REDIS_IDLE_MS = 30 * 60_000
+// Above the queue cap, queues go once unused for this long; queues in steady use are never dropped
+const REDIS_CROWDED_IDLE_MS = 5 * 60_000
+const MAX_CACHED_QUEUES = 2_000
 const DEFAULT_QUEUE_SCAN_COUNT = 1000
 
 function extractQueueNameFromMetaKey(key: string): string | null {
@@ -116,6 +140,98 @@ function disconnectRedisClient(redis: Redis) {
     redis.disconnect(false)
   } catch {
     // Ignore cleanup failures; connection is already unhealthy.
+  }
+}
+
+/** Lets commands already sent finish, then closes the socket even if Redis never answers. */
+function closeRedisClient(redis: Redis) {
+  if (redis.status !== 'ready') {
+    disconnectRedisClient(redis)
+    return
+  }
+  const timer = setTimeout(() => disconnectRedisClient(redis), REDIS_QUIT_TIMEOUT_MS)
+  timer.unref?.()
+  redis
+    .quit()
+    .catch(() => disconnectRedisClient(redis))
+    .finally(() => clearTimeout(timer))
+}
+
+/**
+ * Detach a queue from its shared client; the client itself stays open. Waits for BullMQ's own
+ * startup to settle first, because it reports a late failure on an emitter close() has emptied.
+ */
+function detachQueue(queue: Queue) {
+  const detach = async () => {
+    await queue.close()
+    // Queue.close() leaves the scheduler it created for getJobSchedulers() on the client
+    await (
+      queue as unknown as { _jobScheduler?: { close(): Promise<void> } }
+    )._jobScheduler?.close()
+  }
+  queue.client.then(detach, detach).catch(() => {})
+}
+
+/** Forget a client and the queues built on it. Returns false when it was already replaced. */
+function forgetRedisClient(connectionKey: string, redis: Redis): boolean {
+  if (redisConnections.get(connectionKey)?.redis !== redis) return false
+  redisConnections.delete(connectionKey)
+  for (const [queueKey, cached] of queues) {
+    if (cached.connectionKey !== connectionKey) continue
+    queues.delete(queueKey)
+    detachQueue(cached.queue)
+  }
+  return true
+}
+
+/**
+ * ioredis never reconnects a client that gave up retrying, so its queues would fail with
+ * "Connection is closed" until restart. Drop them all and count the loss as one connect failure,
+ * so the next caller rebuilds after the usual backoff rather than reconnecting on every tick.
+ */
+function handleRedisClientEnd(connectionKey: string, redis: Redis) {
+  if (!forgetRedisClient(connectionKey, redis)) return
+  const recentFailure = recentRedisConnectionFailures.get(connectionKey)
+  if (!recentFailure || Date.now() >= recentFailure.retryAt) {
+    recordRedisConnectionFailure(
+      connectionKey,
+      redisErrorCauses.get(redis) ?? 'Connection is closed.'
+    )
+  }
+}
+
+/** Close the cached client of a connection that was deleted, disabled, or pointed elsewhere. */
+export function closeRedisConnection(connectionId: string) {
+  for (const [connectionKey, cached] of redisConnections) {
+    if (cached.connectionId !== connectionId) continue
+    forgetRedisClient(connectionKey, cached.redis)
+    closeRedisClient(cached.redis)
+  }
+}
+
+/** Release queues and clients nobody has used for a while. Runs at most once a minute. */
+function sweepIdleRedis() {
+  const now = Date.now()
+  if (now - lastSweepAt < REDIS_SWEEP_INTERVAL_MS) return
+  lastSweepAt = now
+
+  const queueIdleMs = queues.size > MAX_CACHED_QUEUES ? REDIS_CROWDED_IDLE_MS : REDIS_IDLE_MS
+  for (const [queueKey, cached] of queues) {
+    if (now - cached.lastUsedAt < queueIdleMs) continue
+    queues.delete(queueKey)
+    detachQueue(cached.queue)
+  }
+  for (const [connectionKey, cached] of redisConnections) {
+    if (now - cached.lastUsedAt < REDIS_IDLE_MS) continue
+    forgetRedisClient(connectionKey, cached.redis)
+    closeRedisClient(cached.redis)
+  }
+  for (const [key, failure] of recentRedisConnectionFailures) {
+    if (now - failure.retryAt >= REDIS_FAILURE_RETENTION_MS)
+      recentRedisConnectionFailures.delete(key)
+  }
+  for (const [key, log] of recentRedisErrorLogs) {
+    if (now - log.at >= REDIS_ERROR_LOG_DEDUPE_WINDOW_MS) recentRedisErrorLogs.delete(key)
   }
 }
 
@@ -245,19 +361,19 @@ function buildRedisClient(
 
     const permanent = isPermanentRedisConnectionError(message)
     const previous = redisErrorCauses.get(redis)
-    if (permanent || !previous || !isPermanentRedisConnectionError(previous)) {
+    const generic = /^connection is closed/i.test(message)
+    if (permanent || !previous || !(generic || isPermanentRedisConnectionError(previous))) {
       redisErrorCauses.set(redis, message)
     }
 
     if (permanent) {
       markPermanentRedisFailure(failureKey, message)
+      forgetRedisClient(cacheKey, redis)
       disconnectRedisClient(redis)
     }
   })
 
-  redis.on('end', () => {
-    redisConnections.delete(cacheKey)
-  })
+  redis.on('end', () => handleRedisClientEnd(cacheKey, redis))
 
   return redis
 }
@@ -276,14 +392,15 @@ export async function getRedis(
   const sharedCacheKey = redisFailureKey(connectionId, connectionUrl, options)
   const cacheKey = shouldCache ? sharedCacheKey : `caller-owned:${sharedCacheKey}`
   if (shouldCache) {
-    const existingConnection = redisConnections.get(cacheKey)
-    if (existingConnection) {
-      if (existingConnection.status !== 'end') {
-        return existingConnection
-      }
-      redisConnections.delete(cacheKey)
+    const cached = redisConnections.get(cacheKey)
+    if (cached && cached.redis.status !== 'end') {
+      cached.lastUsedAt = Date.now()
+      sweepIdleRedis()
+      return cached.redis
     }
+    if (cached) handleRedisClientEnd(cacheKey, cached.redis)
   }
+  sweepIdleRedis()
 
   // Shared and caller-owned clients back off together, so background probes and UI requests
   // cannot each keep retrying a dead host.
@@ -298,27 +415,36 @@ export async function getRedis(
 
   const connectPromise = (async () => {
     let redis: Redis | undefined
+    let readyTimer: ReturnType<typeof setTimeout> | undefined
 
     try {
       await assertHostnameResolves(connectionUrl)
-      redis = buildRedisClient(
+      const client = buildRedisClient(
         connectionUrl,
         cacheKey,
         sharedCacheKey,
         connectionName ?? connectionId,
         options
       )
-      await redis.connect()
-      if (shouldCache) redisConnections.set(cacheKey, redis)
+      redis = client
+      readyTimer = setTimeout(() => {
+        redisErrorCauses.set(client, 'Timed out waiting for Redis to respond')
+        disconnectRedisClient(client)
+      }, REDIS_READY_TIMEOUT_MS)
+      await client.connect()
+      if (shouldCache) {
+        redisConnections.set(cacheKey, { redis: client, connectionId, lastUsedAt: Date.now() })
+      }
       recentRedisConnectionFailures.delete(sharedCacheKey)
       if (shouldCache) console.log(`✅ Connected to Redis: ${connectionName ?? connectionId}`)
-      return redis
+      return client
     } catch (error) {
       const message = (redis && redisErrorCauses.get(redis)) ?? getSafeRedisErrorMessage(error)
       recordRedisConnectionFailure(sharedCacheKey, message)
       if (redis) disconnectRedisClient(redis)
       throw toRedisUnavailableError(connectionId, connectionName, message)
     } finally {
+      clearTimeout(readyTimer)
       if (shouldCache) redisConnectionPromises.delete(cacheKey)
     }
   })()
@@ -425,40 +551,6 @@ export async function debugGetBullKeys(
 }
 
 /**
- * BullMQ never reconnects a queue whose ioredis client gave up retrying, so once the connection
- * ends (or never connects) the cached queue would fail with "Connection is closed" until restart.
- * Drop it instead and count the loss as a connect failure, so the next getQueue call rebuilds it
- * after the same backoff getRedis uses rather than reconnecting to a dead host on every tick.
- */
-function evictQueueWhenConnectionEnds(queue: Queue, cacheKey: string, failureKey: string) {
-  const evict = (fallbackMessage: string) => {
-    // Already closed for a permanent error, or replaced by a newer queue
-    if (queues.get(cacheKey) !== queue) return
-    queues.delete(cacheKey)
-    queue.close().catch(() => {})
-
-    // Every queue on a connection ends in the same outage; count that as one failure so the
-    // backoff grows per outage rather than jumping to the maximum when many queues are cached.
-    const recentFailure = recentRedisConnectionFailures.get(failureKey)
-    if (!recentFailure || Date.now() >= recentFailure.retryAt) {
-      recordRedisConnectionFailure(failureKey, queueErrorCauses.get(queue) ?? fallbackMessage)
-    }
-  }
-
-  queue.client.then(
-    (client) => {
-      if (client.status === 'end') {
-        evict('Connection is closed.')
-        return
-      }
-      recentRedisConnectionFailures.delete(failureKey)
-      client.once('end', () => evict('Connection is closed.'))
-    },
-    (error) => evict(getSafeRedisErrorMessage(error))
-  )
-}
-
-/**
  * Get or create a Queue instance for the given connection and queue name.
  */
 export async function getQueue(
@@ -476,58 +568,53 @@ export async function getQueue(
     options?.allowSelfSignedCerts ?? false,
   ])
 
-  const failureKey = redisFailureKey(connectionId, connectionUrl, options)
+  const connectionKey = redisFailureKey(connectionId, connectionUrl, options)
+  const client = redisConnections.get(connectionKey)
+  if (client?.redis.status === 'end') handleRedisClientEnd(connectionKey, client.redis)
 
-  if (!queues.has(cacheKey)) {
-    // BullMQ opens its own ioredis client, so dead hosts need the same guards as getRedis.
-    assertNotBackingOff(failureKey, connectionId, undefined)
-    try {
-      await assertHostnameResolves(connectionUrl)
-    } catch (error) {
-      const message = getSafeRedisErrorMessage(error)
-      recordRedisConnectionFailure(failureKey, message)
-      throw toRedisUnavailableError(connectionId, undefined, message)
+  const findCached = (): Queue | undefined => {
+    const cached = queues.get(cacheKey)
+    const shared = redisConnections.get(connectionKey)
+    if (!cached || !shared) return undefined
+    cached.lastUsedAt = shared.lastUsedAt = Date.now()
+    return cached.queue
+  }
+
+  const cachedQueue = findCached()
+  sweepIdleRedis()
+  if (cachedQueue) return cachedQueue
+
+  assertNotBackingOff(connectionKey, connectionId, undefined)
+  const redis = await getRedis(connectionId, connectionUrl, undefined, options)
+  // Another caller may have built this queue while the client was connecting
+  const concurrentQueue = findCached()
+  if (concurrentQueue) return concurrentQueue
+
+  // Given a client instance, BullMQ sends its commands through it and never closes it.
+  const queue = new Queue(name, { connection: redis, prefix })
+
+  // Connection errors reach every queue on the client, which has already logged and acted on them;
+  // sharing its log key keeps one outage to one line.
+  queue.on('error', (error) => {
+    const message = getSafeRedisErrorMessage(error)
+    if (shouldLogRedisError(connectionKey, message)) {
+      console.error(`❌ Queue connection error (${name}): ${message}`)
     }
-  }
+  })
 
-  if (!queues.has(cacheKey)) {
-    const queue = new Queue(name, {
-      connection: {
-        url: connectionUrl,
-        maxRetriesPerRequest: null,
-        retryStrategy: (attempts: number) => {
-          if (attempts > REDIS_MAX_RECONNECT_ATTEMPTS) return null
-          return Math.min(attempts * REDIS_RECONNECT_BASE_DELAY_MS, REDIS_RECONNECT_MAX_DELAY_MS)
-        },
-        ...buildIoRedisConnectionOptions(options),
-      },
-      prefix,
-    })
+  queues.set(cacheKey, { queue, connectionKey, lastUsedAt: Date.now() })
+  queue.client.catch((error) => {
+    // BullMQ could not start on an open client, for example because INFO is not permitted
+    if (queues.get(cacheKey)?.queue !== queue) return
+    queues.delete(cacheKey)
+    detachQueue(queue)
+    const recentFailure = recentRedisConnectionFailures.get(connectionKey)
+    if (!recentFailure || Date.now() >= recentFailure.retryAt) {
+      recordRedisConnectionFailure(connectionKey, getSafeRedisErrorMessage(error))
+    }
+  })
 
-    queue.on('error', (error) => {
-      const message = getSafeRedisErrorMessage(error)
-      // BullMQ reports "Connection is closed" after the transport error that caused it; keep the cause
-      const previous = queueErrorCauses.get(queue)
-      if (!previous || !/^connection is closed/i.test(message)) {
-        queueErrorCauses.set(queue, message)
-      }
-
-      if (shouldLogRedisError(`queue:${cacheKey}`, message)) {
-        console.error(`❌ Queue connection error (${name}): ${message}`)
-      }
-
-      if (isPermanentRedisConnectionError(message)) {
-        markPermanentRedisFailure(failureKey, message)
-        queue.close().catch(() => {})
-        queues.delete(cacheKey)
-      }
-    })
-
-    queues.set(cacheKey, queue)
-    evictQueueWhenConnectionEnds(queue, cacheKey, failureKey)
-  }
-
-  return queues.get(cacheKey)!
+  return queue
 }
 
 /**

@@ -21,7 +21,7 @@ import {
 } from '../billing/entitlements'
 import { buildIoRedisConnectionOptions } from '../lib/connection-options'
 import { resetQueueDiscoveryState } from '../lib/queue-discovery'
-import { assertHostnameResolves } from '../lib/redis'
+import { assertHostnameResolves, closeRedisConnection } from '../lib/redis'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
 import { connectionTestRateLimiter } from '../middleware/rate-limit'
@@ -36,6 +36,7 @@ async function isOrgAdmin(userId: string, organizationId: string): Promise<boole
   return isOwnerOrAdminRole(rows[0]?.role)
 }
 
+const CONNECTION_TEST_TIMEOUT_MS = 15_000
 const connectionPrefixSchema = z.string().trim().min(1)
 
 const app = new Hono()
@@ -280,6 +281,14 @@ const app = new Hono()
         await redisDiscoveredQueueRepository.deleteByConnection(id)
         resetQueueDiscoveryState(id)
       }
+      if (
+        (body.url !== undefined && body.url !== existing.url) ||
+        (body.allowSelfSignedCerts !== undefined &&
+          body.allowSelfSignedCerts !== existing.allowSelfSignedCerts) ||
+        body.enabled === false
+      ) {
+        closeRedisConnection(id)
+      }
       // Disabling a connection frees room for one the plan had paused.
       if (existing.enabled && body.enabled === false) await rebalanceCapacity(organizationId)
 
@@ -332,6 +341,7 @@ const app = new Hono()
     if (deleteResult !== 'deleted') {
       return c.json({ error: 'Connection not found' }, 404)
     }
+    closeRedisConnection(id)
 
     // If deleting the default connection, make the first remaining one default.
     if (existing.isDefault) {
@@ -372,6 +382,8 @@ const app = new Hono()
 
       const startTime = Date.now()
       let redis: Redis | null = null
+      // A host that accepts the connection but never answers would otherwise hold this forever.
+      const deadline = setTimeout(() => redis?.disconnect(), CONNECTION_TEST_TIMEOUT_MS)
 
       try {
         // A socket whose DNS lookup fails is never freed under Bun, so fail before creating one.
@@ -410,6 +422,7 @@ const app = new Hono()
           400
         )
       } finally {
+        clearTimeout(deadline)
         if (redis) {
           await redis.quit().catch(() => {})
         }
