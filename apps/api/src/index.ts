@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  backgroundLeaseRepository,
   closeDb,
   getEnvRedisConnections,
   redisConnectionRepository,
@@ -16,10 +17,13 @@ import { syncStoredEnforcement } from './billing/entitlements'
 import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
 import { isAuthlessMode } from './lib/authless'
+import { type BackgroundLeaseHandle, keepBackgroundLease } from './lib/background-lease'
 import {
   drainBackgroundTasks,
   runGracefulShutdown,
+  setBackgroundOwner,
   startBackgroundOwnership,
+  stopBackgroundWork,
   whenBackgroundOwner,
 } from './lib/background-tasks'
 import { startRedisHealthCleanupJob, stopRedisHealthCleanupJob } from './lib/redis-health-cleanup'
@@ -39,6 +43,14 @@ process.on('uncaughtException', (error) => {
 })
 
 let shutdownPromise: Promise<void> | null = null
+let backgroundLease: BackgroundLeaseHandle | null = null
+
+function stopBackgroundLoops(): void {
+  stopAlertMonitor()
+  stopRedisHealthCleanupJob()
+  stopBillingLifecycle()
+  stopTelemetryHeartbeat()
+}
 
 async function shutdown(reason: NodeJS.Signals): Promise<void> {
   if (shutdownPromise) return shutdownPromise
@@ -49,15 +61,17 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
     try {
       await runGracefulShutdown({
         stopLoops: () => {
-          stopAlertMonitor()
-          stopRedisHealthCleanupJob()
-          stopBillingLifecycle()
-          stopTelemetryHeartbeat()
+          stopBackgroundWork()
+          stopBackgroundLoops()
         },
         drain: drainBackgroundTasks,
+        releaseOwnership: async (drained) => {
+          if (drained) await backgroundLease?.release()
+          else backgroundLease?.abandon()
+        },
         shutdownAnalytics: shutdownMcpAnalytics,
         closeDb,
-        drainTimeoutMs: 3_000,
+        drainTimeoutMs: env.DURABULL_SHUTDOWN_DRAIN_MS ?? 3_000,
         analyticsTimeoutMs: 1_000,
       })
       process.exit(0)
@@ -92,7 +106,7 @@ if (env.DATABASE_URL && env.DURABULL_CLOUD) {
   await verifySecretEncryptionKeyParity()
 }
 const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false
-await whenBackgroundOwner(() =>
+const startBackgroundLoops = () =>
   startBackgroundOwnership(backgroundEnabled, {
     syncStoredEnforcement,
     startAlertMonitor,
@@ -100,7 +114,16 @@ await whenBackgroundOwner(() =>
     startBillingLifecycle,
     startTelemetryHeartbeat,
   })
-)
+if (backgroundEnabled && env.DURABULL_BACKGROUND_LEASE && env.DATABASE_URL) {
+  backgroundLease = keepBackgroundLease({
+    store: backgroundLeaseRepository,
+    start: startBackgroundLoops,
+    stop: stopBackgroundLoops,
+  })
+  setBackgroundOwner(backgroundLease)
+} else {
+  await whenBackgroundOwner(startBackgroundLoops)
+}
 
 // Serve static files from web app build (for production)
 const webDistPath = join(import.meta.dir, '../../web/dist')

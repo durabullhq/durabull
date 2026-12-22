@@ -11,6 +11,8 @@ export { alertEvent } from './alert-event/schema'
 export { alertRule } from './alert-rule/schema'
 // Auth schema tables
 export { authAccount, authSession, authVerification } from './auth/schema'
+// Background lease schema tables
+export { backgroundLease } from './background-lease/schema'
 // Billing schema tables
 export {
   billingCheckoutAttempt,

@@ -18,6 +18,7 @@ import {
 import { env } from '@durabull/env'
 import { buildAlertAppUrls } from './alert-app-urls'
 import { __alertNotifierTestUtils, processAlertDeliveries } from './alert-notifier'
+import { setBackgroundOwner, stopBackgroundWork } from './background-tasks'
 
 const TEST_ORG_ID = 'alert-notifier-org'
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
@@ -184,6 +185,66 @@ describe('alert delivery incident state', () => {
       expectedClaimedAt: claimedAt,
     })
     expect(integration).not.toHaveBeenCalled()
+  })
+})
+
+describe('claims at the moment of sending', () => {
+  const firing = { id: 'event-1', organizationId: 'org-1', status: 'firing' } as never
+  const connection = { id: 'connection-1', name: 'Primary Redis' } as never
+
+  function claim(claimedAt: Date) {
+    // An unknown channel fails without any network, which shows that it was attempted.
+    return { id: 'delivery-1', status: 'claimed', channelType: 'pigeon', claimedAt } as never
+  }
+
+  beforeEach(() => {
+    spyOn(alertEventRepository, 'findById').mockResolvedValue(firing)
+  })
+  afterEach(() => {
+    setBackgroundOwner(null)
+    mock.restore()
+  })
+
+  async function attempt(claimedAt: Date, background: boolean) {
+    const release = spyOn(alertDeliveryRepository, 'releaseClaim').mockResolvedValue(true)
+    const fail = spyOn(alertDeliveryRepository, 'markFailed').mockResolvedValue(true)
+    await processAlertDeliveries(firing, connection, 'Rule', {
+      claimedDeliveries: [claim(claimedAt)],
+      background,
+    })
+    return { released: release.mock.calls, attempted: fail.mock.calls.length > 0 }
+  }
+
+  it('hands a claim back unsent once another process may soon take it', async () => {
+    const claimedAt = new Date(Date.now() - 6 * 60_000)
+    expect(await attempt(claimedAt, false)).toEqual({
+      released: [['delivery-1', claimedAt]],
+      attempted: false,
+    })
+  })
+
+  it('hands background work back after losing the jobs, but still serves people', async () => {
+    const claimedAt = new Date()
+    setBackgroundOwner({ isCurrent: () => false, fence: () => ({ epoch: 1 }) })
+    expect(await attempt(claimedAt, true)).toEqual({
+      released: [['delivery-1', claimedAt]],
+      attempted: false,
+    })
+    expect((await attempt(claimedAt, false)).attempted).toBe(true)
+  })
+
+  it('hands the rest back while shutting down', async () => {
+    expect((await attempt(new Date(), true)).attempted).toBe(true)
+    stopBackgroundWork()
+    expect((await attempt(new Date(), true)).released).toHaveLength(1)
+  })
+
+  it('claims for the background only as the current owner', async () => {
+    const claims = spyOn(alertDeliveryRepository, 'claimDueForEvent').mockResolvedValue([])
+    setBackgroundOwner({ isCurrent: () => true, fence: () => ({ epoch: 7 }) })
+    await processAlertDeliveries(firing, connection, 'Rule', { background: true })
+    await processAlertDeliveries(firing, connection, 'Rule')
+    expect(claims.mock.calls.map((call) => call[2])).toEqual([{ epoch: 7 }, null])
   })
 })
 

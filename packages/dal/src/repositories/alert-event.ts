@@ -351,6 +351,66 @@ export const alertEventRepository = {
     return rows[0] ?? null
   },
 
+  /** Which of `alertRuleIds` have an open incident where, as `ruleId:queueName`. */
+  async findActiveFiringScopes(alertRuleIds: string[]): Promise<Set<string>> {
+    if (alertRuleIds.length === 0) return new Set()
+    const db = await getDb()
+    const rows = await db
+      .select({ ruleId: alertEvent.alertRuleId, queueName: alertEvent.queueName })
+      .from(alertEvent)
+      .where(and(inArray(alertEvent.alertRuleId, alertRuleIds), eq(alertEvent.status, 'firing')))
+    return new Set(rows.map((row) => `${row.ruleId}:${row.queueName}`))
+  },
+
+  /**
+   * One value per rule and queue (as `ruleId:queueName`) that changes whenever an incident about
+   * a single job is added or deleted. Rules and queues without such incidents are left out.
+   */
+  async findJobEventFingerprints(alertRuleIds: string[]): Promise<Map<string, string>> {
+    if (alertRuleIds.length === 0) return new Map()
+    const db = await getDb()
+    const rows = await db
+      .select({
+        ruleId: alertEvent.alertRuleId,
+        queueName: alertEvent.queueName,
+        fingerprint: sql<string>`count(*)::text || ':' || sum(hashtextextended(${alertEvent.id}::text, 0))::text`,
+      })
+      .from(alertEvent)
+      .where(and(inArray(alertEvent.alertRuleId, alertRuleIds), isNotNull(alertEvent.dedupeKey)))
+      .groupBy(alertEvent.alertRuleId, alertEvent.queueName)
+    return new Map(rows.map((row) => [`${row.ruleId}:${row.queueName}`, row.fingerprint]))
+  },
+
+  /**
+   * The events that exist for these keys, and whether evaluation has nothing left to do for them:
+   * no longer firing, or announced on every channel. A later retry of one of their deliveries is
+   * up to the delivery sweep.
+   */
+  async findJobEvents(
+    alertRuleId: string,
+    dedupeKeys: string[]
+  ): Promise<Map<string, { id: string; settled: boolean }>> {
+    if (dedupeKeys.length === 0) return new Map()
+    const db = await getDb()
+    const rows = await db
+      .select({
+        id: alertEvent.id,
+        dedupeKey: alertEvent.dedupeKey,
+        status: alertEvent.status,
+        notificationSentAt: alertEvent.notificationSentAt,
+      })
+      .from(alertEvent)
+      .where(
+        and(eq(alertEvent.alertRuleId, alertRuleId), inArray(alertEvent.dedupeKey, dedupeKeys))
+      )
+    return new Map(
+      rows.map((row) => [
+        row.dedupeKey ?? '',
+        { id: row.id, settled: row.status !== 'firing' || row.notificationSentAt !== null },
+      ])
+    )
+  },
+
   async resolveActiveIfRuleCurrent(
     id: string,
     organizationId: string,

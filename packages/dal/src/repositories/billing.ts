@@ -31,6 +31,7 @@ import { mcpServiceAccount } from '../db/schemas/mcp-policy/schema'
 import { invitation, member, organization } from '../db/schemas/organization/schema'
 import { redisConnection } from '../db/schemas/redis-connection/schema'
 import { user } from '../db/schemas/user/schema'
+import { type BackgroundFence, ownsBackgroundWorkSql } from './background-lease'
 
 export const CAPACITY_USAGE_KEYS = [
   'connections.enabled',
@@ -121,6 +122,16 @@ async function withProcessLock<T>(key: string, fn: () => Promise<T>): Promise<T>
     release()
     if (localOrganizationLocks.get(key) === chained) localOrganizationLocks.delete(key)
   }
+}
+
+type WebhookClaim = Pick<BillingWebhookEvent, 'id' | 'attempts'>
+
+function isCurrentWebhookClaim(claim: WebhookClaim) {
+  return and(
+    eq(billingWebhookEvent.id, claim.id),
+    eq(billingWebhookEvent.status, 'processing'),
+    eq(billingWebhookEvent.attempts, claim.attempts)
+  )
 }
 
 export const billingRepository = {
@@ -621,6 +632,7 @@ export const billingRepository = {
     now: Date
     limit: number
     staleClaimMs: number
+    fence?: BackgroundFence | null
   }): Promise<BillingWebhookEvent[]> {
     const db = await getDb()
     const staleCutoff = new Date(options.now.getTime() - options.staleClaimMs)
@@ -632,13 +644,16 @@ export const billingRepository = {
       WHERE event.id IN (
         SELECT candidate.id
         FROM ${billingWebhookEvent} AS candidate
-        WHERE (
-            candidate.status IN ('pending', 'failed')
-            AND candidate.next_attempt_at <= ${options.now}
-          )
-          OR (
-            candidate.status = 'processing'
-            AND candidate.claimed_at <= ${staleCutoff}
+        WHERE ${ownsBackgroundWorkSql(options.fence)}
+          AND (
+            (
+              candidate.status IN ('pending', 'failed')
+              AND candidate.next_attempt_at <= ${options.now}
+            )
+            OR (
+              candidate.status = 'processing'
+              AND candidate.claimed_at <= ${staleCutoff}
+            )
           )
         ORDER BY candidate.stripe_created_at NULLS FIRST, candidate.received_at
         LIMIT ${options.limit}
@@ -663,20 +678,24 @@ export const billingRepository = {
     return rowsFromExecute<BillingWebhookEvent>(result)
   },
 
-  async markWebhookProcessed(id: string, organizationId: string | null): Promise<void> {
+  // `attempts` grows with every claim, so together with the status it identifies one claim. A
+  // process that was paused until its claim went stale must not overwrite its successor's result.
+  async markWebhookProcessed(claim: WebhookClaim, organizationId: string | null): Promise<boolean> {
     const db = await getDb()
-    await db
+    const rows = await db
       .update(billingWebhookEvent)
       .set({ status: 'processed', processedAt: new Date(), lastError: null, organizationId })
-      .where(eq(billingWebhookEvent.id, id))
+      .where(isCurrentWebhookClaim(claim))
+      .returning({ id: billingWebhookEvent.id })
+    return rows.length > 0
   },
 
   async markWebhookFailed(
-    id: string,
+    claim: WebhookClaim,
     input: { error: string; nextAttemptAt: Date | null; organizationId?: string | null }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const db = await getDb()
-    await db
+    const rows = await db
       .update(billingWebhookEvent)
       .set({
         status: input.nextAttemptAt ? 'failed' : 'dead',
@@ -684,7 +703,20 @@ export const billingRepository = {
         nextAttemptAt: input.nextAttemptAt ?? new Date(),
         ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
       })
-      .where(eq(billingWebhookEvent.id, id))
+      .where(isCurrentWebhookClaim(claim))
+      .returning({ id: billingWebhookEvent.id })
+    return rows.length > 0
+  },
+
+  /** Hands an event back that was claimed but not worked on, without using up an attempt. */
+  async releaseWebhookClaim(claim: WebhookClaim): Promise<boolean> {
+    const db = await getDb()
+    const rows = await db
+      .update(billingWebhookEvent)
+      .set({ status: 'pending', claimedAt: null, attempts: claim.attempts - 1 })
+      .where(isCurrentWebhookClaim(claim))
+      .returning({ id: billingWebhookEvent.id })
+    return rows.length > 0
   },
 
   async retryWebhookEvent(id: string): Promise<boolean> {

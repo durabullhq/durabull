@@ -229,8 +229,11 @@ export {
   maskSecretPreview,
 } from './db/secret-encryption'
 export { verifySecretEncryptionKeyParity } from './db/secret-encryption-parity'
-export { alertCheckCursorRepository } from './repositories/alert-check-cursor'
-export { alertDeliveryRepository } from './repositories/alert-delivery'
+export {
+  alertCheckCursorRepository,
+  type QuietObservation,
+} from './repositories/alert-check-cursor'
+export { alertDeliveryRepository, STALE_CLAIM_MS } from './repositories/alert-delivery'
 export {
   alertDestinationRepository,
   alertWebhookDestinationRepository,
@@ -243,6 +246,7 @@ export {
   type OrganizationOpenAlertSummary,
 } from './repositories/alert-event'
 export { alertRuleRepository } from './repositories/alert-rule'
+export { type BackgroundFence, backgroundLeaseRepository } from './repositories/background-lease'
 export {
   billingRepository,
   CAPACITY_USAGE_KEYS,
@@ -258,6 +262,7 @@ export {
 export { linearJobIssueRepository } from './repositories/linear-job-issue'
 export { linearOauthStateRepository } from './repositories/linear-oauth-state'
 export { mcpPolicyRepository } from './repositories/mcp-policy'
+export { pendingWorkRepository } from './repositories/pending-work'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'
 export { redisDiscoveredQueueRepository } from './repositories/redis-discovered-queue'

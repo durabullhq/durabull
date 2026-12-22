@@ -7,15 +7,17 @@ import {
 } from '../db/schemas/alert-delivery/schema'
 import type { AlertDelivery } from '../db/schemas/alert-delivery/types'
 import { alertEvent } from '../db/schemas/alert-event/schema'
+import { type BackgroundFence, ownsBackgroundWorkSql } from './background-lease'
 
-const STALE_CLAIM_MS = 10 * 60 * 1000
+/** A claim older than this is taken to be abandoned, and another process may claim the row. */
+export const STALE_CLAIM_MS = 10 * 60 * 1000
 
 function toNumber(value: number | string | bigint | null | undefined): number {
   if (value === null || value === undefined) return 0
   return Number(value)
 }
 
-function rowsFromExecute<T>(result: unknown): T[] {
+export function rowsFromExecute<T>(result: unknown): T[] {
   if (Array.isArray(result)) return result as T[]
   if (
     typeof result === 'object' &&
@@ -80,7 +82,12 @@ export const alertDeliveryRepository = {
       .orderBy(asc(alertDelivery.createdAt))
   },
 
-  async claimDueForEvent(alertEventId: string, limit = 20): Promise<AlertDelivery[]> {
+  /** `fence` limits the claim to the owner of the background jobs, see `claimDue`. */
+  async claimDueForEvent(
+    alertEventId: string,
+    limit = 20,
+    fence?: BackgroundFence | null
+  ): Promise<AlertDelivery[]> {
     const db = await getDb()
     const now = new Date()
     const staleClaimCutoff = new Date(now.getTime() - STALE_CLAIM_MS)
@@ -94,7 +101,8 @@ export const alertDeliveryRepository = {
       WHERE delivery.id IN (
         SELECT candidate.id
         FROM ${alertDelivery} AS candidate
-        WHERE candidate.alert_event_id = ${alertEventId}
+        WHERE ${ownsBackgroundWorkSql(fence)}
+          AND candidate.alert_event_id = ${alertEventId}
           AND (
             candidate.status = 'pending'
             OR (
@@ -191,7 +199,11 @@ export const alertDeliveryRepository = {
     return rowsFromExecute<AlertDelivery>(result).map(normalizeAlertDeliveryRow)
   },
 
-  async claimDue(limit = 50): Promise<AlertDelivery[]> {
+  /**
+   * Claims deliveries for the background sweep. With a `fence`, a process that has lost the
+   * jobs to another one gets nothing, however late its statement arrives.
+   */
+  async claimDue(limit = 50, fence?: BackgroundFence | null): Promise<AlertDelivery[]> {
     const db = await getDb()
     const now = new Date()
     const staleClaimCutoff = new Date(now.getTime() - STALE_CLAIM_MS)
@@ -205,7 +217,8 @@ export const alertDeliveryRepository = {
       WHERE delivery.id IN (
         SELECT candidate.id
         FROM ${alertDelivery} AS candidate
-        WHERE (
+        WHERE ${ownsBackgroundWorkSql(fence)}
+          AND (
             candidate.status = 'pending'
             OR (
               candidate.status = 'failed'
@@ -244,6 +257,26 @@ export const alertDeliveryRepository = {
     `)
 
     return rowsFromExecute<AlertDelivery>(result).map(normalizeAlertDeliveryRow)
+  },
+
+  /**
+   * Hands a claimed delivery that was not attempted back, so the next owner can send it right
+   * away instead of after the claim has gone stale.
+   */
+  async releaseClaim(id: string, expectedClaimedAt: Date): Promise<boolean> {
+    const db = await getDb()
+    const rows = await db
+      .update(alertDelivery)
+      .set({ status: 'pending', claimedAt: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(alertDelivery.id, id),
+          eq(alertDelivery.status, 'claimed'),
+          eq(alertDelivery.claimedAt, expectedClaimedAt)
+        )
+      )
+      .returning({ id: alertDelivery.id })
+    return rows.length > 0
   },
 
   /**

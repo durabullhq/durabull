@@ -1,4 +1,5 @@
 import { billingRepository } from '@durabull/dal'
+import { backgroundFence, mayContinueBackgroundWork } from '../lib/background-tasks'
 import { getBillingGateway } from './gateway'
 import { reconcileOrganization } from './reconcile'
 
@@ -84,11 +85,16 @@ export async function processWebhookInbox(options: { limit?: number; now?: Date 
     now,
     limit: options.limit ?? 25,
     staleClaimMs: WEBHOOK_STALE_CLAIM_MS,
+    fence: backgroundFence(),
   })
   let processed = 0
   let failed = 0
 
   for (const event of events) {
+    if (!mayContinueBackgroundWork()) {
+      await billingRepository.releaseWebhookClaim(event)
+      continue
+    }
     try {
       if (event.type === 'checkout.session.expired' && event.stripeObjectId) {
         await billingRepository.setCheckoutAttemptStatus(
@@ -99,7 +105,7 @@ export async function processWebhookInbox(options: { limit?: number; now?: Date 
 
       if (!event.stripeCustomerId) {
         // Nothing to reconcile (for example an event about a deleted object).
-        await billingRepository.markWebhookProcessed(event.id, null)
+        await billingRepository.markWebhookProcessed(event, null)
         processed += 1
         continue
       }
@@ -118,13 +124,13 @@ export async function processWebhookInbox(options: { limit?: number; now?: Date 
       }
 
       await reconcileOrganization(account.organizationId, { reason: event.type })
-      await billingRepository.markWebhookProcessed(event.id, account.organizationId)
+      await billingRepository.markWebhookProcessed(event, account.organizationId)
       processed += 1
     } catch (error) {
       failed += 1
       const message = error instanceof Error ? error.message : String(error)
       const exhausted = event.attempts >= WEBHOOK_MAX_ATTEMPTS
-      await billingRepository.markWebhookFailed(event.id, {
+      await billingRepository.markWebhookFailed(event, {
         error: message,
         nextAttemptAt: exhausted ? null : new Date(now.getTime() + backoffMs(event.attempts)),
       })

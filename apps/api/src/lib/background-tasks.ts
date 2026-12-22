@@ -1,3 +1,5 @@
+import type { BackgroundFence } from '@durabull/dal'
+
 const pending = new Set<Promise<unknown>>()
 const shutdownHooks = new Set<() => void | Promise<void>>()
 
@@ -72,6 +74,38 @@ export async function startBackgroundOwnership(
   return { started: true, relaxedEnforcement }
 }
 
+interface BackgroundOwner {
+  isCurrent: () => boolean
+  fence: () => BackgroundFence
+}
+
+let owner: BackgroundOwner | null = null
+let stopping = false
+
+/** Makes background work depend on a lease. Without one, this process always owns it. */
+export function setBackgroundOwner(next: BackgroundOwner | null): void {
+  owner = next
+  stopping = false
+}
+
+/** From now on background work ends at its next checkpoint instead of starting more. */
+export function stopBackgroundWork(): void {
+  stopping = true
+}
+
+/**
+ * Checkpoint for background work: ask before each connection, queue, delivery or organization.
+ * False once the process shuts down or its lease is gone.
+ */
+export function mayContinueBackgroundWork(): boolean {
+  return !stopping && (owner?.isCurrent() ?? true)
+}
+
+/** Passed to claiming statements, so the database refuses a process that lost its lease. */
+export function backgroundFence(): BackgroundFence | null {
+  return owner?.fence() ?? null
+}
+
 let hold: Promise<void> | null = null
 
 /**
@@ -112,6 +146,8 @@ export async function whenBackgroundOwner(
 export interface GracefulShutdownDeps {
   stopLoops: () => void
   drain: (timeoutMs: number) => Promise<void>
+  /** Hands the background jobs on. `drained` is false while some of their work still runs. */
+  releaseOwnership?: (drained: boolean) => Promise<void>
   shutdownAnalytics: () => Promise<void>
   closeDb: () => Promise<void>
   drainTimeoutMs?: number
@@ -147,12 +183,21 @@ export async function runGracefulShutdown(deps: GracefulShutdownDeps): Promise<{
   try {
     deps.stopLoops()
 
+    let drained = false
     try {
       await deps.drain(deps.drainTimeoutMs ?? 3_000)
+      drained = true
       log('[shutdown] Background and HTTP work drained.')
     } catch (error) {
       clean = false
       warn('[shutdown] Proceeding to database close after drain timeout:', error)
+    }
+
+    try {
+      await runBounded(async () => deps.releaseOwnership?.(drained), 2_000, 'job lease release')
+    } catch (error) {
+      clean = false
+      warn('[shutdown] The job lease was not released and has to run out:', error)
     }
 
     try {
