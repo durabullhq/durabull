@@ -25,7 +25,26 @@ Environment variables stay as they were. The image brings its own values for `DU
 `DURABULL_PUBLIC_DIR`, `DURABULL_MARKETING_HOSTS`, `DURABULL_MIGRATIONS_DIR`,
 `DURABULL_BACKGROUND_LEASE` and `DURABULL_SHUTDOWN_DRAIN_MS`, so none of those may be set in the
 dashboard: a value there wins. `DURABULL_CLOUD` was never set at Render before. It gives every visitor
-a rate limit of their own instead of one for all, and stops a start with the wrong encryption keys. `DURABULL_BACKGROUND_ENABLED=false` turns the jobs off.
+a rate limit of their own instead of one for all, and stops a start with the wrong encryption keys.
+`DURABULL_BACKGROUND_ENABLED=false` turns the jobs off.
+
+The plan cannot be changed while the service is suspended. A resume starts the image from the table.
+
+## Domains
+
+DNS is at Cloudflare, with the proxy on for all three names. No Worker is involved.
+
+| Name | Where it goes |
+| --- | --- |
+| `app.durabull.io` | `CNAME` to the service |
+| `durabull.io` | `CNAME` to the service |
+| `www.durabull.io` | Cloudflare's redirect rule "www to durabull.io", a 301 that keeps path and parameters |
+
+- The proxy caches the files with a hash in their name, which saves bandwidth at Render. Pages and
+  API answers are never cached.
+- Render can only verify a name while its proxy is off. Turn it on again once Render shows
+  **Verified** and **Certificate Issued**. Visitors notice neither.
+- Render's plan includes two names. That is why `www` is not one of them.
 
 ## Deploying
 
@@ -38,9 +57,9 @@ A merge to `main` runs `.github/workflows/ci.yml`:
 3. It then waits until `app.durabull.io` answers with the new commit three times in a row and moves
    the tag `cloud`, which Render uses after a restart or a change of settings.
 
-Two things on GitHub control step 2: the secret `CLOUD_DEPLOY_HOOK_URL` in the environment
-`production`, and the repository variable `RENDER_DEPLOY`. Until the variable is `on`, images are
-published but not deployed.
+Two things on GitHub control step 2: the secret `CLOUD_DEPLOY_HOOK_URL` and the repository variable
+`RENDER_DEPLOY`. Unless the variable is `on`, images are published but not deployed. The job runs in
+the environment `production`, which only accepts `main`.
 
 Releases of the self-hosted image (`v*` tags) no longer touch the service.
 
