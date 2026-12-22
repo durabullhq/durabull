@@ -115,7 +115,9 @@ export class Slot implements SlotControl {
   async fetch(request: Request): Promise<Response> {
     if (!this.#state.open) {
       const { successor } = this.#state
-      return successor ? this.#peer(successor).fetch(request) : unavailable(RESTARTING)
+      // Happens to a visitor whose route is older than the last time everything was stopped.
+      if (!successor) throw new Error('This slot is closed')
+      return this.#peer(successor).fetch(request)
     }
     try {
       return await this.#lifecycle.fetch(request)

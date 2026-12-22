@@ -11,6 +11,7 @@ export interface Env {
   ASSETS: Fetcher
   DURABULL_APP: DurableObjectNamespace<DurabullContainer>
   DURABULL_ROLLOUT: DurableObjectNamespace<DurabullRollout>
+  DURABULL_SIGNPOST: DurableObjectNamespace<DurabullSignpost>
   RELEASE: WorkerVersionMetadata
   DURABULL_MARKETING_HOSTS?: string
   DURABULL_CONTAINER_LOCATION?: string
@@ -139,28 +140,52 @@ export class DurabullRollout extends DurableObject<Env> {
 }
 
 const ROUTE_TTL_MS = 10_000
+
 /**
- * Asking on every request would add a detour. An outdated answer does no harm: a slot
- * that no longer serves passes requests on.
+ * Remembers which slot serves, close to the visitors. The rollout is a single object that may be
+ * far away from them, while there is one signpost per Cloudflare location: created without a
+ * hint, an object is placed near whoever asks for it first.
+ *
+ * An outdated answer does no harm, because a slot that no longer serves passes requests on.
  */
+export class DurabullSignpost extends DurableObject<Env> {
+  #refreshAt = 0
+  #askedBy = ''
+
+  async route(asking: Release): Promise<string | null> {
+    const known = await this.ctx.storage.get<string>('slot')
+    if (!known) return this.#refresh(asking)
+    // A release that has not asked before may be one the rollout does not know yet.
+    if (Date.now() >= this.#refreshAt || this.#askedBy !== asking.id) {
+      this.#refreshAt = Date.now() + ROUTE_TTL_MS
+      this.#askedBy = asking.id
+      this.ctx.waitUntil(
+        this.#refresh(asking).catch((error) => console.warn('[signpost] No new route:', error))
+      )
+    }
+    return known
+  }
+
+  async #refresh(asking: Release): Promise<string | null> {
+    const slot = await rolloutStub(this.env).route(asking)
+    if (slot) await this.ctx.storage.put('slot', slot)
+    else await this.ctx.storage.delete('slot')
+    return slot
+  }
+}
+
+/** Kept for as long as Cloudflare reuses this Worker, which with little traffic is not long. */
 let route: { slot: string; refreshAt: number } | null = null
 
-async function findSlot(env: Env): Promise<string | null> {
-  const slot = await rolloutStub(env).route(release(env))
+async function currentSlot(request: Request, env: Env): Promise<string | null> {
+  if (route && Date.now() < route.refreshAt) return route.slot
+  const colo = typeof request.cf?.colo === 'string' ? request.cf.colo : 'unknown'
+  const slot = await env.DURABULL_SIGNPOST.getByName(colo).route(release(env))
   route = slot ? { slot, refreshAt: Date.now() + ROUTE_TTL_MS } : null
   return slot
 }
 
-async function currentSlot(env: Env, ctx: ExecutionContext): Promise<string | null> {
-  if (!route) return findSlot(env)
-  if (Date.now() >= route.refreshAt) {
-    route.refreshAt = Date.now() + ROUTE_TTL_MS
-    ctx.waitUntil(findSlot(env).catch((error) => console.warn('[worker] No new route:', error)))
-  }
-  return route.slot
-}
-
-async function forward(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function forward(request: Request, env: Env): Promise<Response> {
   // Static files keep working while the backend is handed over to another platform.
   if (isContainerFenced(env)) {
     await rolloutStub(env).fence(release(env))
@@ -169,7 +194,11 @@ async function forward(request: Request, env: Env, ctx: ExecutionContext): Promi
   const replayable = request.method === 'GET' || request.method === 'HEAD'
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const slot = await currentSlot(env, ctx)
+      // After a failure only the rollout itself can tell for sure.
+      const slot =
+        attempt === 1
+          ? await currentSlot(request, env)
+          : await rolloutStub(env).route(release(env))
       if (!slot) return unavailable('Service temporarily unavailable')
       // A stub is unusable after an error, so every attempt gets a new one.
       return await slotStub(env, slot).fetch(replayable ? new Request(request) : request)
@@ -197,7 +226,7 @@ async function rolloutStatus(id: string, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request, env, ctx): Promise<Response> {
+  async fetch(request, env): Promise<Response> {
     const url = new URL(request.url)
     const asked = /^\/__rollout\/([\w-]+)$/.exec(url.pathname)?.[1]
     if (asked) return rolloutStatus(asked, env)
@@ -207,7 +236,7 @@ export default {
 
     return createSiteHandler({
       files: workerFiles(env.ASSETS),
-      backend: (forwarded) => forward(forwarded, env, ctx),
+      backend: (forwarded) => forward(forwarded, env),
       surfaceOf: createSurfaceSelector(env.DURABULL_MARKETING_HOSTS),
     })(request)
   },

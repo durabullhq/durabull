@@ -33,12 +33,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "DURABULL_APP", "class_name": "DurabullContainer" },
-      { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" }
+      { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" },
+      { "name": "DURABULL_SIGNPOST", "class_name": "DurabullSignpost" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DurabullContainer"] },
-    { "tag": "v2", "new_sqlite_classes": ["DurabullRollout"] }
+    { "tag": "v2", "new_sqlite_classes": ["DurabullRollout"] },
+    { "tag": "v3", "new_sqlite_classes": ["DurabullSignpost"] }
   ],
   "version_metadata": { "binding": "RELEASE" },
   "observability": {
@@ -82,7 +84,8 @@
       "durable_objects": {
         "bindings": [
           { "name": "DURABULL_APP", "class_name": "DurabullContainer" },
-          { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" }
+          { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" },
+          { "name": "DURABULL_SIGNPOST", "class_name": "DurabullSignpost" }
         ]
       },
       "version_metadata": { "binding": "RELEASE" },

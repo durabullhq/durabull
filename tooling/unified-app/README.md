@@ -38,6 +38,8 @@ needs to survive: its disk is empty after every restart.
 - **Location.** Cloudflare picks a data center when a slot is created and never moves it. The first
   start creates 16 candidates, measures how long each needs to connect to the database, and keeps
   the best two. Each query costs one round trip, so this decides how fast the dashboard feels.
+  Which slot serves is remembered by one small object per Cloudflare location, near the visitors,
+  because asking the single rollout object could cost 60 ms per request.
 - **Outages.** The public site and the dashboard's files do not depend on the container.
   API requests wait up to 30 seconds for it and then get 503.
 - **A container that cannot start** is tried three times, then again after a pause that grows from

@@ -495,6 +495,10 @@ describe('fencing', () => {
     expect(world.storage.alarm).toBeNull()
     expect(world.running()).toEqual([])
 
+    // An outdated route ends in an error, after which the Worker asks for the current one.
+    const closed = (await world.slot('a')).fetch(new Request('https://app/x'))
+    await expect(closed).rejects.toThrow('closed')
+
     await world.release(V3, { DURABULL_CONTAINER_FENCED: undefined })
     expect(await world.ask()).toBe('app@v3')
   })

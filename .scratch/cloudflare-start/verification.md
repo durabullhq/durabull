@@ -84,6 +84,13 @@ What 10 ms cost, measured with an artificial delay between the container and Pos
 | Connections, one queue | 1 | 5 to 6 ms | 15 to 16 ms |
 | Queue list | 3 | 12 ms | 45 ms |
 
+From a computer on the West Coast, alternating between both platforms, 60 requests each:
+
+| Request | Render | Cloudflare |
+| --- | --- | --- |
+| No query | 29 ms | 34 ms |
+| One query | 34 ms | 41 ms |
+
 ## Size
 
 | | Before | After |
