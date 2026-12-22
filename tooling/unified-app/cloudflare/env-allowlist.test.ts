@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { resolve } from 'node:path'
 import {
-  CONTAINER_ENV_KEYS,
   collectContainerEnv,
+  CONTAINER_ENV_KEYS,
   containerInstance,
   isContainerFenced,
+  missingSettings,
   resolveDeployPublicEnv,
   shouldKeepContainerAwake,
 } from './env-allowlist'
@@ -70,6 +71,20 @@ test('forwards allowlisted non-empty strings and nothing else', () => {
     })
   ).toEqual({ DATABASE_URL: 'postgres://db.example/durabull', TRUST_PROXY: 'true' })
   expect(collectContainerEnv({ TRUST_PROXY: 'false' }).TRUST_PROXY).toBe('false')
+})
+
+test('names the settings without which the container cannot start', () => {
+  const complete = {
+    DATABASE_URL: 'postgres://db',
+    BETTER_AUTH_SECRET: 'a',
+    DURABULL_REDIS_URL_ENCRYPTION_KEY: 'b',
+    DURABULL_SECRET_ENCRYPTION_KEY: 'c',
+  }
+  expect(missingSettings(complete)).toEqual([])
+  expect(missingSettings({ ...complete, DATABASE_URL: ' ', BETTER_AUTH_SECRET: undefined })).toEqual([
+    'DATABASE_URL',
+    'BETTER_AUTH_SECRET',
+  ])
 })
 
 test('stays awake unless it is a standby or fenced', () => {

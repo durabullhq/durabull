@@ -5,9 +5,10 @@ import {
   collectContainerEnv,
   containerInstance,
   isContainerFenced,
+  missingSettings,
   shouldKeepContainerAwake,
 } from './env-allowlist'
-import { ContainerLifecycle } from './lifecycle'
+import { ContainerLifecycle, ContainerNotReadyError } from './lifecycle'
 import { createSurfaceSelector, surfaceSwitch } from './surface'
 
 export interface Env {
@@ -58,10 +59,18 @@ export class DurabullContainer extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const lifecycle = this.#require()
+    if (!this.#configured()) return unavailable('Service temporarily unavailable')
     const wasRunning = lifecycle.running
-    const response = await lifecycle.fetch(request)
-    if (!wasRunning) await this.ctx.container?.setInactivityTimeout(INACTIVITY_MS)
-    return response
+    try {
+      const response = await lifecycle.fetch(request)
+      if (!wasRunning) await this.ctx.container?.setInactivityTimeout(INACTIVITY_MS)
+      return response
+    } catch (error) {
+      // Answered here, because the Worker repeats reads that end in an exception.
+      if (!(error instanceof ContainerNotReadyError)) throw error
+      console.error(`[container] ${error.message}`)
+      return unavailable(RESTARTING)
+    }
   }
 
   /** Watchdog. Runs every minute, and from the cron trigger in case the alarm was lost. */
@@ -70,6 +79,7 @@ export class DurabullContainer extends DurableObject<Env> {
     if (isContainerFenced(this.env)) return lifecycle.stop()
     if (!shouldKeepContainerAwake(this.env)) return
     await this.#scheduleCheck()
+    if (!this.#configured()) return
     await lifecycle.check()
     await this.ctx.container?.setInactivityTimeout(INACTIVITY_MS)
   }
@@ -96,6 +106,12 @@ export class DurabullContainer extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + CHECK_INTERVAL_MS)
   }
 
+  #configured(): boolean {
+    const missing = missingSettings(this.env)
+    if (missing.length > 0) console.error(`[container] Not started; missing ${missing.join(', ')}`)
+    return missing.length === 0
+  }
+
   #require(): ContainerLifecycle {
     if (!this.#lifecycle) throw new Error('No container is attached to this Durable Object')
     return this.#lifecycle
@@ -107,6 +123,8 @@ function backend(env: Env): DurableObjectStub<DurabullContainer> {
   const locationHint = env.DURABULL_CONTAINER_LOCATION as DurableObjectLocationHint | undefined
   return env.DURABULL_APP.getByName('primary', locationHint ? { locationHint } : undefined)
 }
+
+const RESTARTING = 'The service is restarting. Please retry in a few seconds.'
 
 function unavailable(message: string): Response {
   return Response.json(
@@ -130,7 +148,7 @@ async function forward(request: Request, env: Env): Promise<Response> {
       // Deploying restarts the Durable Object under requests that are in progress.
       if (replayable && attempt < 3) continue
       console.error('[worker] Backend unavailable:', error)
-      return unavailable('The service is restarting. Please retry in a few seconds.')
+      return unavailable(RESTARTING)
     }
   }
 }

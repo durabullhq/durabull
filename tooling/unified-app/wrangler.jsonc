@@ -40,7 +40,7 @@
   // Secrets are never written here: `wrangler secret put NAME [--env production]`.
   "vars": {
     "NODE_ENV": "production",
-    // Set to the address `wrangler deploy` prints the first time.
+    // A placeholder. The deploy script replaces it with DURABULL_TEST_URL from .env.local.
     "APP_BASE_URL": "https://durabull-unified.example.workers.dev",
     "DURABULL_CLOUD": "true",
     "DURABULL_BACKGROUND_ENABLED": "false",

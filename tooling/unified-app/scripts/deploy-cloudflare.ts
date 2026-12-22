@@ -31,10 +31,16 @@ async function run(command: string[], env: Record<string, string> = {}) {
   if (code !== 0) throw new Error(`Command failed (${code}): ${command.join(' ')}`)
 }
 
-const { target, env } = resolveDeployPublicEnv(passthrough, config.vars)
+// Kept out of the public repository: the test deployment uses the production database.
+const testUrl = process.env.DURABULL_TEST_URL?.trim()
+const { target, env } = resolveDeployPublicEnv(passthrough, {
+  ...config.vars,
+  ...(testUrl ? { APP_BASE_URL: testUrl } : {}),
+})
 console.log(`Deploying ${target}: ${env.NEXT_PUBLIC_WEB_APP_URL}`)
-if (target === 'test' && env.NEXT_PUBLIC_WEB_APP_URL?.includes('.example.')) {
-  console.warn('APP_BASE_URL in wrangler.jsonc is still the placeholder; sign-in will not work yet.')
+if (target === 'test') {
+  if (testUrl) passthrough.push('--var', `APP_BASE_URL:${env.NEXT_PUBLIC_WEB_APP_URL}`)
+  else console.warn('Sign-in will not work yet: set DURABULL_TEST_URL to the address printed below.')
 }
 
 if (!skipStage) {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   ContainerLifecycle,
+  ContainerNotReadyError,
   type ContainerSpec,
   ContainerUnavailableError,
   type LifecycleStorage,
@@ -80,6 +81,8 @@ const TIMINGS = {
   probeMs: 20,
   drainMs: 50,
   stopMs: 40,
+  pauseMs: 60,
+  maxPauseMs: 100,
 }
 
 function fakeStorage() {
@@ -154,14 +157,14 @@ describe('starting', () => {
       spec: () => ({ image: 'a', env: {}, instance: { vcpu: 1, memoryMib: 256, diskMb: 2000 } }),
       timings: { ...TIMINGS, waitMs: 20 },
     })
-    await expect(slow.fetch(request())).rejects.toBeInstanceOf(ContainerUnavailableError)
+    await expect(slow.fetch(request())).rejects.toBeInstanceOf(ContainerNotReadyError)
     await slow.ensureReady()
     expect((await slow.fetch(request())).status).toBe(200)
     expect(container.starts).toHaveLength(1)
   })
 
   test('gives up after the deadline and can recover later', async () => {
-    const { container, lifecycle } = setup({ crashes: 4 })
+    const { container, lifecycle } = setup({ crashes: 3 })
     const impatient = new ContainerLifecycle({
       container: container as unknown as Container,
       storage: fakeStorage(),
@@ -170,6 +173,22 @@ describe('starting', () => {
     })
     await expect(impatient.fetch(request())).rejects.toBeInstanceOf(ContainerUnavailableError)
     expect((await lifecycle.fetch(request())).status).toBe(200)
+  })
+
+  test('pauses when the container keeps exiting, then recovers on its own', async () => {
+    const { container, lifecycle } = setup({ crashes: 3 })
+    await expect(lifecycle.fetch(request())).rejects.toBeInstanceOf(ContainerNotReadyError)
+    expect(container.starts).toHaveLength(3)
+
+    // During the pause requests are answered at once and start nothing.
+    const asked = Date.now()
+    await expect(lifecycle.fetch(request())).rejects.toBeInstanceOf(ContainerNotReadyError)
+    expect(Date.now() - asked).toBeLessThan(30)
+    expect(container.starts).toHaveLength(3)
+
+    await Bun.sleep(TIMINGS.pauseMs)
+    expect((await lifecycle.fetch(request())).status).toBe(200)
+    expect(container.starts).toHaveLength(4)
   })
 })
 
@@ -264,6 +283,8 @@ describe('failures', () => {
     failures = 1
     const write = lifecycle.fetch(request('/api/jobs', { method: 'POST', body: '{}' }))
     await expect(write).rejects.toBeInstanceOf(ContainerUnavailableError)
+    // The Worker may repeat a dropped read, but not a start that failed.
+    await expect(write).rejects.not.toBeInstanceOf(ContainerNotReadyError)
     expect(container.log.filter((entry) => entry.startsWith('POST'))).toHaveLength(1)
   })
 

@@ -29,6 +29,9 @@ needs to survive: its disk is empty after every restart.
   answered with 503 and `Retry-After`; it is never sent twice.
 - **Outages.** The public site and the dashboard's files do not depend on the container.
   API requests wait up to 30 seconds for it and then get 503.
+- **A container that cannot start** is tried three times, then again after a pause that grows from
+  five seconds to a minute. Requests get 503 at once during a pause. If one of the four settings that
+  are always needed is missing, the container is not started and the log names the setting.
 - **Migrations** run when the container starts. `scripts/build.ts` ships them only up to a
   reviewed ceiling, because Render's image must be able to use the same database until it is
   retired. A new migration fails the build until somebody has reviewed it there.
@@ -60,9 +63,12 @@ The demo's Redis only listens inside the container and requires a password of at
 characters. Members can point a connection at any address, `127.0.0.1` included, so the
 password is what keeps them out.
 
+The test deployment's address goes into `tooling/unified-app/.env.local`, which Git ignores, as
+`DURABULL_TEST_URL`. The first deployment prints it.
+
 The public pages have their analytics IDs built in. A production deployment stops if
 `NEXT_PUBLIC_POSTHOG_KEY` or `NEXT_PUBLIC_GA_MEASUREMENT_ID` is missing; keep them in
-`tooling/unified-app/.env.local`, which Git ignores.
+the same file.
 
 ## Cost
 

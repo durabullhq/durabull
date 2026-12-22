@@ -28,7 +28,7 @@ Shares the production database but runs no background jobs, no billing and no de
 - [ ] PostgreSQL accepts connections from outside Render. Cloudflare publishes no fixed outgoing
       addresses for containers, so an IP allowlist has to be opened or replaced by TLS and a strong
       password.
-- [ ] Set `APP_BASE_URL` in `wrangler.jsonc` to the workers.dev address.
+- [ ] Put the workers.dev address in `tooling/unified-app/.env.local` as `DURABULL_TEST_URL`.
 - [ ] Enter the four secrets that are always needed, then `bun run deploy:cloudflare`.
 - [ ] Check sign-in, connections, queues, jobs, MCP and both sites. `?surface=site` and
       `?surface=app` switch between them.

@@ -95,6 +95,19 @@ export function collectContainerEnv(
   return result
 }
 
+/** Without these the application refuses to start, so starting it would only repeat the failure. */
+const REQUIRED_KEYS = [
+  'DATABASE_URL',
+  'BETTER_AUTH_SECRET',
+  'DURABULL_REDIS_URL_ENCRYPTION_KEY',
+  'DURABULL_SECRET_ENCRYPTION_KEY',
+] as const satisfies readonly ContainerEnvKey[]
+
+export function missingSettings(env: Record<string, unknown>): string[] {
+  const present = collectContainerEnv(env)
+  return REQUIRED_KEYS.filter((key) => !present[key]?.trim())
+}
+
 export function shouldKeepContainerAwake(env: Record<string, unknown>): boolean {
   if (isContainerFenced(env)) return false
   const raw = env.DURABULL_BACKGROUND_ENABLED

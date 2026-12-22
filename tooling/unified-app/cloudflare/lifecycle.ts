@@ -22,6 +22,9 @@ export interface LifecycleTimings {
   drainMs: number
   /** How long the process may take to exit after SIGTERM. */
   stopMs: number
+  /** Pause after giving up on a container that keeps exiting; doubles up to `maxPauseMs`. */
+  pauseMs: number
+  maxPauseMs: number
 }
 
 export const DEFAULT_TIMINGS: LifecycleTimings = {
@@ -31,13 +34,22 @@ export const DEFAULT_TIMINGS: LifecycleTimings = {
   probeMs: 10_000,
   drainMs: 10_000,
   stopMs: 10_000,
+  pauseMs: 5_000,
+  maxPauseMs: 60_000,
 }
 
 /** Consecutive failed probes after which a running container counts as hung. */
 const MAX_FAILED_PROBES = 3
+/** Consecutive exits before becoming ready after which starting is paused. */
+const MAX_FAILED_STARTS = 3
 
 export class ContainerUnavailableError extends Error {
   override name = 'ContainerUnavailableError'
+}
+
+/** There is nothing to retry right now: the full wait is over, or starting keeps failing. */
+export class ContainerNotReadyError extends ContainerUnavailableError {
+  override name = 'ContainerNotReadyError'
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -92,6 +104,9 @@ export class ContainerLifecycle {
   /** Settles when the current container exits. Null while none is being watched. */
   #exited: Promise<string> | null = null
   #failedProbes = 0
+  /** Times in a row that starting was given up, and when to try again. */
+  #pauses = 0
+  #retryAt = 0
   readonly #active = new Set<Promise<unknown>>()
 
   constructor(options: {
@@ -123,7 +138,7 @@ export class ContainerLifecycle {
 
     for (let attempt = 1; ; attempt += 1) {
       if ((await within(this.ensureReady(), this.#timings.waitMs)) === 'timeout') {
-        throw new ContainerUnavailableError('The container is still starting')
+        throw new ContainerNotReadyError('The container is still starting')
       }
       const forwarded = this.#container
         .getTcpPort(CONTAINER_PORT)
@@ -149,6 +164,9 @@ export class ContainerLifecycle {
   /** Resolves when a container with the current configuration accepts requests. */
   async ensureReady(): Promise<void> {
     if (this.#ready && this.#container.running) return
+    if (!this.#transition && Date.now() < this.#retryAt) {
+      throw new ContainerNotReadyError('The container keeps exiting; the next start is delayed')
+    }
     await (this.#transition ?? this.#exclusively(() => this.#converge()))
   }
 
@@ -218,6 +236,7 @@ export class ContainerLifecycle {
 
     const deadline = Date.now() + this.#timings.startMs
     let backoffMs = 250
+    let failedStarts = 0
     while (Date.now() < deadline) {
       if (!this.#container.running) {
         console.log(`[container] Starting ${spec.image}`)
@@ -234,12 +253,21 @@ export class ContainerLifecycle {
       if ((await this.#untilReadyOrExited(this.#watch(), deadline)) === 'ready') {
         this.#ready = true
         this.#failedProbes = 0
+        this.#pauses = 0
         return
       }
+      if (!this.#container.running && ++failedStarts >= MAX_FAILED_STARTS) {
+        const pauseMs = Math.min(this.#timings.pauseMs * 2 ** this.#pauses, this.#timings.maxPauseMs)
+        this.#pauses += 1
+        this.#retryAt = Date.now() + pauseMs
+        throw new ContainerNotReadyError(
+          `The container exited ${failedStarts} times while starting; next try in ${pauseMs / 1000} s`
+        )
+      }
       await sleep(backoffMs)
-      backoffMs = Math.min(backoffMs * 2, 5_000)
+      backoffMs *= 2
     }
-    throw new ContainerUnavailableError('The container did not become ready in time')
+    throw new ContainerNotReadyError('The container did not become ready in time')
   }
 
   async #untilReadyOrExited(exited: Promise<string>, deadline: number): Promise<'ready' | 'not'> {
