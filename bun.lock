@@ -329,8 +329,6 @@
       "name": "@durabull/unified-app",
       "dependencies": {
         "@durabull/api": "workspace:*",
-        "@durabull/fleet-demo-workload": "workspace:*",
-        "@durabull/scripts": "workspace:*",
       },
       "devDependencies": {
         "@cloudflare/workers-types": "^5.20261216.1",

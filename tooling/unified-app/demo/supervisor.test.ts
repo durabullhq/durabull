@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { planDemo, redisConfig } from './demo'
+import { planDemo, redisConfig } from './supervisor'
 
 const PASSWORD = 'a-long-random-demo-password'
 const LOCAL = `redis://default:${PASSWORD}@127.0.0.1:6380/0`

@@ -2,7 +2,8 @@
  * How public requests map to static files and to the backend.
  *
  * This module only uses web standards, so the exact same code decides in the
- * Cloudflare Worker (production) and in `server.ts` (local runs and tests).
+ * Cloudflare Worker, in the container that serves everything by itself on Render,
+ * and in `server.ts` (local runs and tests).
  *
  * Files live under three prefixes:
  *   /assets/**  content-hashed bundles of both surfaces, shared
@@ -23,6 +24,11 @@ export interface SiteOptions {
   files: StaticFiles
   backend: (request: Request) => Response | Promise<Response>
   surfaceOf: (url: URL, request: Request) => Surface
+  /**
+   * The platform in front ends TLS and sends plain http to https itself, so every request
+   * arrives here as http. Redirecting those would never end.
+   */
+  tlsEndsBefore?: boolean
 }
 
 const APEX_HOST = 'durabull.io'
@@ -123,7 +129,7 @@ async function withRange(request: Request, file: Response): Promise<Response> {
   return new Response(slice, { status: 206, headers })
 }
 
-export function createSiteHandler({ files, backend, surfaceOf }: SiteOptions) {
+export function createSiteHandler({ files, backend, surfaceOf, tlsEndsBefore }: SiteOptions) {
   const serve = async (
     request: Request,
     key: string,
@@ -143,7 +149,7 @@ export function createSiteHandler({ files, backend, surfaceOf }: SiteOptions) {
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
     // Cloudflare hands over plain http as it is, so nobody else sends it to https.
-    if (url.protocol === 'http:' && PUBLIC_HOSTS.has(url.hostname)) {
+    if (!tlsEndsBefore && url.protocol === 'http:' && PUBLIC_HOSTS.has(url.hostname)) {
       return new Response(null, {
         status: 301,
         headers: { Location: `https://${url.hostname}${url.pathname}${url.search}` },

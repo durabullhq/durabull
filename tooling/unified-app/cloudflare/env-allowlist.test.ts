@@ -23,14 +23,18 @@ const NOT_FORWARDED: Record<string, string> = {
   DATABASE_SSL: 'unused',
   DURABULL_APP_VERSION: 'compiled into the executable',
   DURABULL_AUTHLESS: 'self-hosted mode; would disable sign-in',
+  DURABULL_BACKGROUND_LEASE: 'Render only; here the rollout object decides who runs the jobs',
   DURABULL_BUILD_ID: 'compiled into the executable',
   DURABULL_BUILD_TIME: 'compiled into the executable',
   DURABULL_ENV_CONNECTIONS: 'self-hosted mode',
   DURABULL_MIGRATIONS_DIR: 'fixed by the image',
+  DEMO_HEALTH_MAX_AGE_HOURS: 'the demo is not part of production',
+  DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING: 'the demo is not part of production',
   DURABULL_PGLITE_DIR: 'the container always uses PostgreSQL',
   DURABULL_REDIS_PORT: 'local development',
   DURABULL_REDIS_URL_DEFAULT: 'self-hosted mode',
   DURABULL_RELEASE_CHANNEL: 'compiled into the executable',
+  DURABULL_SHUTDOWN_DRAIN_MS: 'Render only, where a deploy stops the old release while it works',
   GITHUB_SHA: 'set by build systems only',
   MCP_AUTHLESS_BEARER_TOKEN: 'self-hosted mode',
   RENDER: 'set by Render only',
@@ -43,7 +47,7 @@ async function variablesReadByTheContainer(): Promise<Set<string>> {
   for (const [, name = ''] of schema.matchAll(/^ {2}([A-Z][A-Z0-9_]+):/gm)) found.add(name)
 
   const sources = new Bun.Glob(
-    '{apps/api/src,packages/{analytics,auth,billing,dal,email,fleet-demo-workload,mcp,utils}/src}/**/*.{ts,tsx}'
+    '{apps/api/src,packages/{analytics,auth,billing,dal,email,mcp,utils}/src}/**/*.{ts,tsx}'
   )
   for await (const file of sources.scan({ cwd: root })) {
     if (/\.test\.|test-preload|\/client\.ts$/.test(file) && !file.includes('/db/client.ts')) {

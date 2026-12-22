@@ -8,7 +8,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Each commit on main is released, so its run has to finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   BUN_VERSION: "1.5.0"
@@ -58,7 +59,7 @@ jobs:
         run: |
           bun run --cwd apps/web build:start
           bun run --cwd apps/web assemble:edge
-          bun test apps/web/server apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/cloudflare tooling/unified-app/server
+          bun test apps/web/server apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/cloudflare tooling/unified-app/server tooling/unified-app/demo tooling/unified-app/scripts
           bun run --cwd apps/web test:unit -- src/marketing/components/google-analytics.test.ts src/marketing/lib/hosts.test.ts
 
       - name: Verify MCP protocol, apps, plugins and authorization
@@ -146,6 +147,15 @@ jobs:
         working-directory: packages/dal
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/durabull_test
+
+      - name: Run job ownership and delivery tests on PostgreSQL
+        run: |
+          docker exec "$POSTGRES" createdb -U postgres durabull_jobs_test
+          bun test packages/dal/src/repositories/background-lease.test.ts packages/dal/src/repositories/pending-work.test.ts packages/dal/src/repositories/billing.postgres.test.ts
+          bun test apps/api/src/lib/failed-job-notifications.test.ts
+        env:
+          POSTGRES: ${{ job.services.postgres.id }}
+          DURABULL_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/durabull_jobs_test
 
       - name: Run E2E tests
         run: bun run test:e2e
@@ -305,3 +315,118 @@ jobs:
         run: bash tooling/scripts/docker-image-smoke.sh
         env:
           DURABULL_IMAGE: durabull-ci:${{ github.sha }}
+
+  # What Render runs: site, dashboard, API and jobs in one container.
+  render-image:
+    name: Render Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun run --cwd tooling/unified-app build:image --render
+        env:
+          DURABULL_BUILD_ID: ${{ github.sha }}
+
+      - name: Run it like Render does, including a deploy
+        run: bun tooling/unified-app/scripts/smoke.ts --render
+
+      - name: Keep the tested image for the release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save durabull-render:review | gzip -1 > render-image.tar.gz
+
+      - name: Upload the tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-image
+          path: render-image.tar.gz
+          compression-level: 0
+          retention-days: 3
+
+  render-release:
+    name: Release to Render
+    needs: [checks, e2e, e2e-authless, render-image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    # One release at a time, and none is interrupted halfway.
+    concurrency:
+      group: render-release
+      cancel-in-progress: false
+    env:
+      IMAGE: ghcr.io/durabullhq/durabull
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Download the tested image
+        uses: actions/download-artifact@v4
+        with:
+          name: render-image
+
+      - name: Publish it
+        id: publish
+        run: |
+          gunzip -c render-image.tar.gz | docker load
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag durabull-render:review "$IMAGE:cloud-$GITHUB_SHA"
+          docker push "$IMAGE:cloud-$GITHUB_SHA"
+          image="$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$IMAGE:cloud-$GITHUB_SHA" | grep "^$IMAGE@sha256:" | head -n 1)"
+          test -n "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Leave it to a newer commit if there is one
+        id: tip
+        run: |
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          echo "current=$([ "$tip" = "$GITHUB_SHA" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      # Off until the repository variable RENDER_DEPLOY is "on".
+      - name: Deploy
+        if: vars.RENDER_DEPLOY == 'on' && steps.tip.outputs.current == 'true'
+        run: bun tooling/unified-app/scripts/render.ts "$RELEASE" "$GITHUB_SHA"
+        env:
+          RELEASE: ${{ steps.publish.outputs.image }}
+          CLOUD_DEPLOY_HOOK_URL: ${{ secrets.CLOUD_DEPLOY_HOOK_URL }}
+
+      # Render's service is set to this tag: a restart or a change of settings uses it.
+      - name: Mark it as the live release
+        if: vars.RENDER_DEPLOY == 'on' && steps.tip.outputs.current == 'true'
+        run: docker buildx imagetools create --tag "$IMAGE:cloud" "$RELEASE"
+        env:
+          RELEASE: ${{ steps.publish.outputs.image }}

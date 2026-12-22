@@ -90,25 +90,3 @@ jobs:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
-
-  trigger-cloud-deploy-hook:
-    name: Trigger Cloud Deploy Hook
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    needs: docker
-    if: success() && github.event_name == 'push'
-    steps:
-      - name: Validate deploy hook secret
-        run: |
-          if [ -z "${{ secrets.CLOUD_DEPLOY_HOOK_URL }}" ]; then
-            echo "CLOUD_DEPLOY_HOOK_URL secret must be configured."
-            exit 1
-          fi
-
-      - name: POST deploy hook
-        env:
-          CLOUD_DEPLOY_HOOK_URL: ${{ secrets.CLOUD_DEPLOY_HOOK_URL }}
-        run: |
-          curl --fail --silent --show-error --request POST \
-            --header "Content-Type: application/json" \
-            --data "{\"repository\":\"${{ github.repository }}\",\"ref\":\"${{ github.ref_name }}\",\"sha\":\"${{ github.sha }}\"}" \
-            "$CLOUD_DEPLOY_HOOK_URL"

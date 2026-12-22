@@ -282,22 +282,6 @@ describe('a good release', () => {
     expect(old.log.indexOf('sent')).toBeGreaterThan(0)
     expect(old.log.indexOf('sent')).toBeLessThan(old.log.indexOf('signal 15'))
   })
-
-  test('waits until the demo has data, without depending on it', async () => {
-    const world = new World()
-    await world.release(V1)
-    const next = world.container('b')
-    next.status.demo = 'starting'
-    world.deploy(V2)
-    void world.rollout.route(V2)
-    await Bun.sleep(1)
-    const rolling = world.settle()
-    await Bun.sleep(20)
-    expect(await world.ask()).toBe('app@v1')
-    next.status.demo = 'ready'
-    await rolling
-    expect(await world.ask()).toBe('app@v2')
-  })
 })
 
 describe('a broken release', () => {

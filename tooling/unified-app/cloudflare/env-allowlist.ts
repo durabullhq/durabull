@@ -38,20 +38,6 @@ export const CONTAINER_ENV_KEYS = [
   'DURABULL_REDIS_HEALTH_HISTORY_ENABLED',
   'DURABULL_REDIS_HEALTH_RETENTION_DAYS',
   'DURABULL_WEBHOOK_ALLOW_HTTP',
-  'DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING',
-  'DEMO_HEALTH_MAX_AGE_HOURS',
-  'DURABULL_DEMO_ENABLED',
-  'DURABULL_DEMO_REDIS_MAX_MB',
-  'WORKLOAD_REDIS_URL',
-  'WORKLOAD_LOG_LEVEL',
-  'WORKLOAD_RESET_ON_BOOT',
-  'WORKLOAD_NAMESPACE_QUEUES',
-  'WORKLOAD_COMPLETED_JOB_RETENTION',
-  'WORKLOAD_FAILED_JOB_RETENTION',
-  'WORKLOAD_JOB_LOG_RETENTION',
-  'WORKLOAD_EVENT_STREAM_MAX_LEN',
-  'WORKLOAD_METRICS_MAX_DATA_POINTS',
-  'WORKLOAD_HEARTBEAT_MS',
   'MCP_TELEMETRY_LOG',
   'LINEAR_OAUTH_CLIENT_ID',
   'LINEAR_OAUTH_CLIENT_SECRET',
@@ -109,13 +95,7 @@ export function missingSettings(env: Record<string, unknown>): string[] {
 }
 
 /** Values that belong to Render and get new ones here. */
-const NOT_COPIED = new Set<string>([
-  'NODE_ENV',
-  'PORT',
-  // The demo's Redis moves into the container and gets its own password.
-  'DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING',
-  'WORKLOAD_REDIS_URL',
-])
+const NOT_COPIED = new Set<string>(['NODE_ENV', 'PORT'])
 
 /**
  * Which of another platform's variables become secrets here. The test deployment only

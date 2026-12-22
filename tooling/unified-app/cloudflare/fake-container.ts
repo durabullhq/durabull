@@ -14,7 +14,7 @@ export class FakeContainer {
   log: string[] = []
   starts: ContainerStartupOptions[] = []
   hung = false
-  status: ContainerStatus = { pending: 0, held: true, demo: 'off' }
+  status: ContainerStatus = { pending: 0, held: true }
   respond: (request: Request) => Promise<Response> = async () => new Response('ok')
   #bootedAt = 0
   #exit: PromiseWithResolvers<void> | null = null

@@ -1,5 +1,8 @@
 # Durabull on Cloudflare
 
+Production is moving to a single service on Render: see [RENDER.md](RENDER.md). This page describes the
+Cloudflare deployment, which stays available as the way back until that move is finished.
+
 One command deploys the whole product as one Worker with one small container:
 
 ```sh
@@ -13,7 +16,7 @@ bun run deploy:cloudflare -- --env production   # durabull.io and app.durabull.i
 | Dashboard | Cloudflare's edge, as static files | `apps/web` (`vite build`) |
 | Request routing | Worker | `apps/web/server/site.ts`, `cloudflare/worker.ts` |
 | API, MCP, auth, billing, alerts, background jobs | Container: one executable compiled with `bun compile` | `server/main.ts` |
-| Demo Redis, demo workload, demo reseeding | The same container, as separate processes | `server/demo.ts` |
+| Demo Redis, demo workload, demo reseeding | Not part of the product anymore; the source is kept | `demo/` |
 
 PostgreSQL and customers' Redis servers stay where they are. Nothing in the container
 needs to survive: its disk is empty after every restart.
@@ -21,9 +24,8 @@ needs to survive: its disk is empty after every restart.
 ## How it behaves
 
 - **One container, two while deploying.** Two slots take turns. A new release starts in the idle
-  one while the old one keeps serving. Once it has run its migrations, answered its health check
-  and filled the demo, new requests go to it; the old one finishes the requests it has (up to 30
-  seconds) and exits. Only then does the new one take over the background jobs, which must have
+  one while the old one keeps serving. Once it has run its migrations and answered its health
+  check, new requests go to it; the old one finishes the requests it has (up to 30 seconds) and exits. Only then does the new one take over the background jobs, which must have
   exactly one owner. `cloudflare/rollout.ts` decides, `cloudflare/slot.ts` is one slot.
 - **A release that does not become healthy** is discarded after three tries, and the old one keeps
   serving. `deploy:cloudflare` waits for the result and fails in that case. Fix it or go back soon:
@@ -35,7 +37,8 @@ needs to survive: its disk is empty after every restart.
 - **Changing a secret** is a release like any other.
 - **Between deployments** the container is checked every minute, and restarted when it exits or
   hangs. Reads that are cut off are repeated, writes never are.
-- **Location.** Cloudflare picks a data center when a slot is created and never moves it. The first
+- **Location.** Cloudflare picks a data center when a slot is created and does not promise that its
+  container always starts there. The first
   start creates 16 candidates, measures how long each needs to connect to the database, and keeps
   the best two. Each query costs one round trip, so this decides how fast the dashboard feels.
   Which slot serves is remembered by one small object per Cloudflare location, near the visitors,
@@ -76,12 +79,7 @@ the application reads a variable that is neither listed nor excluded on purpose.
 | --- | --- |
 | Always, with the same values as before | `DATABASE_URL`, `BETTER_AUTH_SECRET`, `DURABULL_REDIS_URL_ENCRYPTION_KEY`, `DURABULL_SECRET_ENCRYPTION_KEY` |
 | In production | the `STRIPE_*` settings, `RESEND_API_KEY`, `EMAIL_FROM`, the Google, GitHub, Slack and Linear credentials, `POSTHOG_KEY` and any other setting Render has |
-| For the demo | `DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING` and `WORKLOAD_REDIS_URL`, both `redis://default:<password>@127.0.0.1:6380` |
 | Optional | `DURABULL_CONTAINER_VCPU` (0.5), `DURABULL_CONTAINER_MEMORY_MIB` (512), `DURABULL_CONTAINER_DISK_MB` (2000), `DURABULL_CONTAINER_LOCATION` (`wnam`; where the first start looks for the slots, see above) |
-
-The demo's Redis only listens inside the container and requires a password of at least 24
-characters. Members can point a connection at any address, `127.0.0.1` included, so the
-password is what keeps them out.
 
 The test deployment's address goes into `tooling/unified-app/.env.local`, which Git ignores, as
 `DURABULL_TEST_URL`. The first deployment prints it.
@@ -100,24 +98,18 @@ git archive origin/main:apps/docs/content/documentation | tar -x -C "$docs"
 export DURABULL_DOCS_DIR="$docs"
 ```
 
-## Moving the app
+## Background jobs
 
-`wrangler.jsonc` describes where the move stands, so a plain production deployment is always safe.
-Each step changes that file, and `cloudflare/production.test.ts` refuses combinations that would
-answer visitors with 503 or run the background jobs twice.
-
-| Step | Route `app.durabull.io/*` | `CONTAINER_FENCED` | `BACKGROUND_ENABLED` | `DEMO_ENABLED` |
-| --- | --- | --- | --- | --- |
-| Public site only (now) | no | `true` | `false` | `false` |
-| App answers here, Render still runs the jobs | yes | remove | `false` | `false` |
-| Render's app is suspended | yes | remove | `true` | `true` |
-
-Render's release cannot turn its background jobs off, so the last step waits until it is suspended.
+Exactly one deployment may run them. Cloudflare's container does not take part in the lease that
+releases on Render use, so the two must never both have `DURABULL_BACKGROUND_ENABLED` on.
+`wrangler.jsonc` says whether this one owns them, and `scripts/release.ts` refuses a production
+release in which that differs from the live version. Handing them over is therefore always a
+separate, deliberate step. Merges to `main` deploy to Render only.
 
 ## Cost
 
-Measured with the demo running: 0.017 vCPU on average and 151 MiB of memory. Memory and disk are
-billed for as long as the container runs, CPU only while it is used.
+Memory and disk are billed for as long as the container runs, CPU only while it is used. The table is
+for the default size. Production has 2 GB of memory, which adds about $9.
 
 | Per month | |
 | --- | --- |

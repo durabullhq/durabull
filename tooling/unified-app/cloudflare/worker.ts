@@ -25,7 +25,10 @@ function release(env: Env): Release {
   return { id: env.RELEASE.id, timestamp: env.RELEASE.timestamp }
 }
 
-/** Only applies when an object is created for the first time; it never moves afterwards. */
+/**
+ * Best effort, and only when an object is created for the first time: changing the hint later does
+ * not move it. Its container is not guaranteed to run in the same place either.
+ */
 function near(env: Env): DurableObjectNamespaceGetDurableObjectOptions | undefined {
   const locationHint = env.DURABULL_CONTAINER_LOCATION as DurableObjectLocationHint | undefined
   return locationHint ? { locationHint } : undefined

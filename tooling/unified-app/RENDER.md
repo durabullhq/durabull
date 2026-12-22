@@ -1,0 +1,92 @@
+# Durabull on Render
+
+One web service with one container runs everything: the public site, the dashboard, the API, MCP and
+the background jobs. PostgreSQL and customers' Redis servers stay where they are. There is no demo,
+no cron job, no worker and no Key Value instance.
+
+The image is one executable, compiled ahead of time with Bun 1.5 (`server/main.ts`), next to static
+files that are compressed when the image is built. Its base has no shell and no package manager.
+
+## Settings of the service
+
+These live in Render's dashboard, because an image service keeps them there. Nothing in this
+repository changes them.
+
+| Setting | Value |
+| --- | --- |
+| Compute plan | 0.5 CPU, 512 MB |
+| Image URL | `ghcr.io/durabullhq/durabull:cloud` |
+| Health check path | `/api/health` |
+| Shutdown delay | 30 seconds, Render's default |
+| Instances | 1 |
+| Persistent disk | None. A disk would make every deploy an outage |
+
+Environment variables stay as they were. The image brings its own values for `DURABULL_CLOUD`,
+`DURABULL_PUBLIC_DIR`, `DURABULL_MARKETING_HOSTS`, `DURABULL_MIGRATIONS_DIR`,
+`DURABULL_BACKGROUND_LEASE` and `DURABULL_SHUTDOWN_DRAIN_MS`, so none of those may be set in the
+dashboard: a value there wins. `DURABULL_CLOUD` was never set at Render before. It gives every visitor
+a rate limit of their own instead of one for all, and stops a start with the wrong encryption keys. `DURABULL_BACKGROUND_ENABLED=false` turns the jobs off.
+
+## Deploying
+
+A merge to `main` runs `.github/workflows/ci.yml`:
+
+1. `render-image` builds the image and runs it the way Render does: health check, both surfaces,
+   compression, no public internal routes, one process, then a deploy with two releases side by side.
+2. `render-release` waits for every other check, publishes that same image as `cloud-<commit>`,
+   skips it if `main` has moved on, and asks Render to deploy exactly this digest.
+3. It then waits until `app.durabull.io` answers with the new commit three times in a row and moves
+   the tag `cloud`, which Render uses after a restart or a change of settings.
+
+Two things on GitHub control step 2: the secret `CLOUD_DEPLOY_HOOK_URL` in the environment
+`production`, and the repository variable `RENDER_DEPLOY`. Until the variable is `on`, images are
+published but not deployed.
+
+Releases of the self-hosted image (`v*` tags) no longer touch the service.
+
+## Going back
+
+Run the workflow **Redeploy an Earlier Release** with the full hash of a commit that was live
+before. It takes the image that is already published, so nothing is rebuilt. **Rollback** in Render's
+dashboard works too, but the next restart by a change of settings uses the tag `cloud` again.
+
+Neither undoes a database migration. `scripts/build.ts` therefore ships migrations only up to a
+reviewed ceiling, and a new one fails the build until somebody has checked that the previous release
+still works with it.
+
+## Who runs the background jobs
+
+Render runs the old and the new release at the same time during every deploy. The jobs must run
+once, so a row in PostgreSQL (`background_lease`) says who owns them:
+
+| Time | Old release | New release |
+| --- | --- | --- |
+| 0 s | Owns the jobs, renews its lease every 20 s | Starts, asks for the lease every 5 s |
+| Healthy | Gets no new requests | Serves requests, still waits for the lease |
+| +60 s | `SIGTERM`: starts nothing new, gives back what it has not sent, finishes the rest for up to 20 s | Waits |
+| up to +80 s | Gives the lease back and exits | Takes over within 5 s |
+| +90 s | Would be killed by Render | |
+
+- **Crash.** The lease ends 60 seconds after its last renewal. The restarted process takes over then.
+- **Slow or broken release.** It never gets the lease while the old release renews it, no matter how
+  long it takes. A fixed start delay could not promise that.
+- **Frozen process.** It loses the lease like a crashed one. When it wakes up, the database refuses
+  its new claims, because each claim carries the number of the lease it was made under.
+- **Clocks.** Only the database's clock counts.
+
+What a lease cannot do:
+
+- A message the provider has accepted, but that was not recorded before a crash, is sent again.
+  Webhooks carry an `Idempotency-Key`, so their receivers can tell. Email, Slack and Linear cannot.
+- A delivery that was claimed but not sent before a crash waits ten minutes, a Stripe event five.
+- Versions without the lease (1.49.0 and older) do not take part. Turn their jobs off first.
+
+## Watching it
+
+- Memory should level off. The old version started at about 290 MB, grew by about 500 MB a day and
+  was killed at 2 GB every three to four days. That was a leak: Bun 1.3 kept every analytics context
+  and through it each MCP request. `mcp-analytics.test.ts` fails if requests stay in memory again.
+- Each queue that is polled or opened in the dashboard costs 35 to 105 KB, until nobody has used it for
+  five minutes. A few thousand monitored queues are what would call for the next plan, not traffic.
+- The Billing page splits outbound bandwidth into HTTP responses and service-initiated traffic. The
+  second part is what the jobs send to PostgreSQL and to customers' Redis servers.

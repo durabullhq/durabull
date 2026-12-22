@@ -20,6 +20,4 @@ export interface ContainerStatus {
   pending: number
   /** True until the background jobs were handed to this container. */
   held: boolean
-  /** The demo fills its Redis with data first. */
-  demo: 'off' | 'starting' | 'ready'
 }

@@ -1,4 +1,4 @@
-import { type ContainerStatus, HOLD_BACKGROUND_KEY } from './contract'
+import { HOLD_BACKGROUND_KEY } from './contract'
 import {
   collectContainerEnv,
   containerInstance,
@@ -12,8 +12,6 @@ import type { Release, SlotControl } from './rollout'
 const CHECK_INTERVAL_MS = 60_000
 /** Without this the container would stop shortly after the last request. */
 const INACTIVITY_MS = 15 * 60_000
-/** How long filling the demo with data may hold up a release. */
-const DEMO_WAIT_MS = 60_000
 
 export const RESTARTING = 'The service is restarting. Please retry in a few seconds.'
 
@@ -191,14 +189,7 @@ export class Slot implements SlotControl {
     const health = await this.#lifecycle.fetch(new Request('http://container/api/health'))
     await health.body?.cancel()
     if (!health.ok) throw new Error(`The health check answered ${health.status}`)
-
-    const deadline = Date.now() + DEMO_WAIT_MS
-    let status: ContainerStatus | null = await this.#lifecycle.status()
-    while (status?.demo === 'starting' && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 250))
-      status = await this.#lifecycle.status()
-    }
-    if (!status) throw new Error('The container stopped answering')
+    if (!(await this.#lifecycle.status())) throw new Error('The container stopped answering')
   }
 
   async #save(state: SlotState): Promise<void> {

@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import {
   holdBackgroundOwnership,
   onServerShutdown,
@@ -9,7 +10,7 @@ import {
   READY_PATH,
 } from '../cloudflare/contract'
 import buildInfo from './build-info.json'
-import { planDemo, superviseDemo } from './demo'
+import { createWholeProduct } from './whole-product'
 
 /**
  * Bun closes a connection after `idleTimeout` seconds without a byte in either
@@ -32,8 +33,11 @@ export async function startServer(): Promise<void> {
     process.env[key] ||= value
   }
 
+  // Where Cloudflare serves the static files and its Durable Objects hand over the jobs, the
+  // container only has the backend. With a directory of files it is the whole product by itself.
+  const publicDirectory = process.env.DURABULL_PUBLIC_DIR?.trim()
+
   let release = process.env[HOLD_BACKGROUND_KEY] === 'true' ? holdBackgroundOwnership() : null
-  let demo: ContainerStatus['demo'] = 'off'
 
   // Importing the API connects to PostgreSQL, applies migrations and starts the
   // background jobs. Listening only starts afterwards, so an accepted connection
@@ -44,23 +48,27 @@ export async function startServer(): Promise<void> {
     port: Number(process.env.PORT ?? 3000),
     hostname: '0.0.0.0',
     idleTimeout: IDLE_TIMEOUT_SECONDS,
-    // The Worker never forwards these paths, so only the Durable Object can reach them.
-    routes: {
-      [READY_PATH]: (_request, self) =>
-        Response.json({
-          pending: Math.max(0, self.pendingRequests - 1),
-          held: release !== null,
-          demo,
-        } satisfies ContainerStatus),
-      [ACTIVATE_PATH]: {
-        POST: () => {
-          release?.()
-          release = null
-          return new Response(null, { status: 204 })
+    // The Worker never forwards these paths, so only the Durable Object can reach them. Without
+    // a Worker in front they would be public.
+    routes: publicDirectory
+      ? undefined
+      : {
+          [READY_PATH]: (_request, self) =>
+            Response.json({
+              pending: Math.max(0, self.pendingRequests - 1),
+              held: release !== null,
+            } satisfies ContainerStatus),
+          [ACTIVATE_PATH]: {
+            POST: () => {
+              release?.()
+              release = null
+              return new Response(null, { status: 204 })
+            },
+          },
         },
-      },
-    },
-    fetch: api.fetch,
+    fetch: publicDirectory
+      ? createWholeProduct(resolve(publicDirectory), (request) => api.fetch(request))
+      : api.fetch,
   })
 
   onServerShutdown(async () => {
@@ -79,22 +87,4 @@ export async function startServer(): Promise<void> {
       if (timer) clearTimeout(timer)
     }
   })
-
-  // The demo is a showcase: whatever goes wrong with it must never affect the product.
-  try {
-    const plan = planDemo(process.env)
-    if (plan) {
-      const supervisor = superviseDemo(plan)
-      onServerShutdown(supervisor.stop)
-      demo = 'starting'
-      void supervisor.seeded.then(() => {
-        demo = 'ready'
-      })
-    }
-  } catch (error) {
-    console.error(
-      '[demo] Not started:',
-      error instanceof Error ? error.message : 'invalid configuration'
-    )
-  }
 }

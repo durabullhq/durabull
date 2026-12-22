@@ -13,11 +13,15 @@ function parseHosts(raw: unknown): string[] {
 
 /**
  * Production tells the public site and the dashboard apart by hostname. A test
- * deployment only has one workers.dev hostname, so there `?surface=site` and
- * `?surface=app` switch between the two and a cookie remembers the choice.
+ * deployment only has the one hostname its platform gives it, so there `?surface=site`
+ * and `?surface=app` switch between the two and a cookie remembers the choice.
  */
 function isShared(hostname: string): boolean {
-  return hostname.endsWith('.workers.dev') || hostname === 'localhost'
+  return (
+    hostname.endsWith('.workers.dev') ||
+    hostname.endsWith('.onrender.com') ||
+    hostname === 'localhost'
+  )
 }
 
 export function createSurfaceSelector(siteHosts: unknown) {
