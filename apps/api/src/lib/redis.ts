@@ -75,9 +75,8 @@ const REDIS_FAILURE_RETENTION_MS = 60 * 60_000
 const REDIS_SWEEP_INTERVAL_MS = 60_000
 // Longer than any request or poll keeps using a client it was handed
 const REDIS_IDLE_MS = 30 * 60_000
-// Above the queue cap, queues go once unused for this long; queues in steady use are never dropped
-const REDIS_CROWDED_IDLE_MS = 5 * 60_000
-const MAX_CACHED_QUEUES = 2_000
+// A queue is cheap to build again on its client, but costs 35 to 105 KB for as long as it is cached
+const QUEUE_IDLE_MS = 5 * 60_000
 const DEFAULT_QUEUE_SCAN_COUNT = 1000
 
 function extractQueueNameFromMetaKey(key: string): string | null {
@@ -215,9 +214,8 @@ function sweepIdleRedis() {
   if (now - lastSweepAt < REDIS_SWEEP_INTERVAL_MS) return
   lastSweepAt = now
 
-  const queueIdleMs = queues.size > MAX_CACHED_QUEUES ? REDIS_CROWDED_IDLE_MS : REDIS_IDLE_MS
   for (const [queueKey, cached] of queues) {
-    if (now - cached.lastUsedAt < queueIdleMs) continue
+    if (now - cached.lastUsedAt < QUEUE_IDLE_MS) continue
     queues.delete(queueKey)
     detachQueue(cached.queue)
   }

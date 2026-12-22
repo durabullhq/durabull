@@ -576,14 +576,14 @@ describe('redis client reuse and release', () => {
     await getQueue('conn-idle', url, 'idle')
     const busy = await getQueue('conn-idle', url, 'busy')
 
-    for (const minute of [10, 20, 29]) {
+    for (const minute of [2, 4]) {
       minutes(minute)
       await getQueue('conn-idle', url, 'busy')
     }
     await flushPromises()
     expect(queueInstances[0]?.closed).toBe(false)
 
-    minutes(31)
+    minutes(6)
     expect(await getQueue('conn-idle', url, 'busy')).toBe(busy)
     await flushPromises()
     expect(queueInstances[0]).toMatchObject({ name: 'idle', closed: true, schedulerClosed: true })
@@ -603,23 +603,6 @@ describe('redis client reuse and release', () => {
 
     await getQueue('conn-left', url, 'email')
     expect(redisInstances).toHaveLength(3)
-  })
-
-  it('releases queues sooner once more than 2,000 are cached, never ones in use', async () => {
-    const { getQueue } = await importFreshRedis()
-    await Promise.all(
-      Array.from({ length: 2_001 }, (_, index) => getQueue('conn-many', url, `queue-${index}`))
-    )
-    minutes(4)
-    const inUse = await getQueue('conn-many', url, 'queue-0')
-
-    minutes(6)
-    expect(await getQueue('conn-many', url, 'queue-0')).toBe(inUse)
-    await flushPromises()
-    expect(queueInstances.filter((queue) => !queue.closed).map((queue) => queue.name)).toEqual([
-      'queue-0',
-    ])
-    expect(redisInstances[0]?.quits).toBe(0)
   })
 
   it('closes only the clients of a connection that was deleted or changed', async () => {
