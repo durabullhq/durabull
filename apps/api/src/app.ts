@@ -574,6 +574,15 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     const headers = new Headers(c.req.raw.headers)
     headers.delete('host')
     headers.delete('connection')
+    // This path shares the app's origin, so browsers attach the session cookie.
+    headers.delete('cookie')
+    headers.delete('authorization')
+    // PostHog is behind Cloudflare too, which refuses requests that carry its own headers.
+    const clientIp = headers.get('cf-connecting-ip')
+    if (clientIp) headers.set('x-forwarded-for', clientIp)
+    for (const name of [...headers.keys()]) {
+      if (name.startsWith('cf-') || name === 'cdn-loop') headers.delete(name)
+    }
     headers.set('x-forwarded-host', url.host)
 
     try {
