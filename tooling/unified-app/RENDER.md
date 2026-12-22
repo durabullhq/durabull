@@ -57,9 +57,10 @@ A merge to `main` runs `.github/workflows/ci.yml`:
 3. It then waits until `app.durabull.io` answers with the new commit three times in a row and moves
    the tag `cloud`, which Render uses after a restart or a change of settings.
 
-Two things on GitHub control step 2: the secret `CLOUD_DEPLOY_HOOK_URL` and the repository variable
-`RENDER_DEPLOY`. Unless the variable is `on`, images are published but not deployed. The job runs in
-the environment `production`, which only accepts `main`.
+Two things on GitHub control step 2, both set for the repository and not for an environment: the
+secret `CLOUD_DEPLOY_HOOK_URL` and the variable `RENDER_DEPLOY`. Unless the variable is `on`, images
+are published but not deployed. The job runs in the environment `production`, which only accepts
+`main`. A secret of the same name there would win over the repository's.
 
 Releases of the self-hosted image (`v*` tags) no longer touch the service.
 
