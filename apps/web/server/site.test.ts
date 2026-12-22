@@ -96,6 +96,20 @@ describe('public site', () => {
     expect(await location('//evil.example/x')).toBe('https://durabull.io/evil.example/x')
   })
 
+  test('moves plain http to https at the same address, before anything is served', async () => {
+    const before = forwarded.length
+    for (const host of ['durabull.io', 'www.durabull.io', 'app.durabull.io']) {
+      const pages = await get(`http://${host}/pricing?a=1`)
+      expect(pages.status).toBe(301)
+      expect(pages.headers.get('Location')).toBe(`https://${host}/pricing?a=1`)
+    }
+    const api = await get('http://app.durabull.io/api/auth/sign-in', { method: 'POST', body: '{}' })
+    expect(api.headers.get('Location')).toBe('https://app.durabull.io/api/auth/sign-in')
+    expect(forwarded.length).toBe(before)
+    // Local runs have no certificate.
+    expect((await get('http://localhost:3000/pricing')).status).toBe(200)
+  })
+
   test('is not indexed on other hostnames', async () => {
     const response = await get('https://beta.durabull.io/')
     expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow')
@@ -147,7 +161,9 @@ describe('files', () => {
       const asset = await get(`https://${host}/assets/app-abc.js`)
       expect(await asset.text()).toBe('window.app = true')
       expect(asset.headers.get('Cache-Control')).toContain('immutable')
-      expect((await get(`https://${host}/assets/old-def.js`)).status).toBe(404)
+      const missing = await get(`https://${host}/assets/old-def.js`)
+      expect(missing.status).toBe(404)
+      expect(missing.headers.has('Cache-Control')).toBe(false)
     }
   })
 

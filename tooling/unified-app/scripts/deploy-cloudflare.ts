@@ -142,5 +142,7 @@ async function waitUntilLive(origin: string, version: string) {
 const version = await deploy()
 if (version && !args.includes('--no-wait') && (target === 'production' || testUrl)) {
   console.log(`Waiting for ${version} to serve; until then the previous release does.`)
-  await waitUntilLive(env.NEXT_PUBLIC_WEB_APP_URL ?? '', version)
+  // The public site reaches this Worker before the dashboard's hostname does.
+  const origin = target === 'production' ? env.NEXT_PUBLIC_SITE_URL : env.NEXT_PUBLIC_WEB_APP_URL
+  await waitUntilLive(origin ?? '', version)
 }

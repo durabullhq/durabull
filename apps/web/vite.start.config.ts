@@ -1,11 +1,12 @@
 import { createReadStream, existsSync, statSync } from 'node:fs'
-import { cp, mkdir } from 'node:fs/promises'
+import { cp, rm } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import viteReact from '@vitejs/plugin-react'
 import mdx from 'fumadocs-mdx/vite'
 import { defineConfig, isRunnableDevEnvironment, type Plugin } from 'vite'
 import * as contentConfig from './marketing-source.config'
+import { docsDirectory, docsFrom } from './scripts/docs-directory'
 import { isMarketingHost } from './src/marketing/lib/hosts'
 import spa, { createSharedWebPlugins } from './vite.config'
 
@@ -93,7 +94,8 @@ function copyMarketingPublicPlugin(): Plugin {
     },
     async closeBundle() {
       const target = join(webRoot, 'dist-start/marketing-public')
-      await mkdir(target, { recursive: true })
+      // Files from an earlier build must not be published again.
+      await rm(target, { recursive: true, force: true })
       await cp(marketingPublicRoot, target, { recursive: true })
     },
   }
@@ -230,6 +232,7 @@ export default defineConfig(({ command }) => {
     build: { outDir: 'dist-start' },
     plugins: [
       copyMarketingPublicPlugin(),
+      docsFrom(docsDirectory()),
       mdx(contentConfig, {
         configPath: './marketing-source.config.ts',
         outDir: './.marketing-source',

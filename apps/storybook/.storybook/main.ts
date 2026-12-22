@@ -11,7 +11,8 @@ const config: StorybookConfig = {
   addons: ['@storybook/addon-docs', '@storybook/addon-a11y'],
   framework: '@storybook/react-vite',
   staticDirs: ['../public', '../../web/public-marketing', '../../web/public'],
-  core: { disableTelemetry: true },
+  // project.json would publish when Storybook was first set up on the building machine.
+  core: { disableTelemetry: true, disableProjectJson: true },
   typescript: { reactDocgen: 'react-docgen' },
   async viteFinal(config) {
     config.plugins = [...(config.plugins ?? []), tailwindcss(), mcpAppPlugin(root)]

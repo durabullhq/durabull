@@ -91,6 +91,29 @@ The public pages have their analytics IDs built in. A production deployment stop
 the same file. A test deployment leaves them out. `--skip-stage` and `--reuse-web` refuse a build
 that was made for the other target.
 
+The documentation on this branch describes code that is not released yet. To deploy only the
+public site before the release, build it with the released text, and so without `--skip-stage`:
+
+```sh
+docs=$(mktemp -d)
+git archive origin/main:apps/docs/content/documentation | tar -x -C "$docs"
+export DURABULL_DOCS_DIR="$docs"
+```
+
+## Moving the app
+
+`wrangler.jsonc` describes where the move stands, so a plain production deployment is always safe.
+Each step changes that file, and `cloudflare/production.test.ts` refuses combinations that would
+answer visitors with 503 or run the background jobs twice.
+
+| Step | Route `app.durabull.io/*` | `CONTAINER_FENCED` | `BACKGROUND_ENABLED` | `DEMO_ENABLED` |
+| --- | --- | --- | --- | --- |
+| Public site only (now) | no | `true` | `false` | `false` |
+| App answers here, Render still runs the jobs | yes | remove | `false` | `false` |
+| Render's app is suspended | yes | remove | `true` | `true` |
+
+Render's release cannot turn its background jobs off, so the last step waits until it is suspended.
+
 ## Cost
 
 Measured with the demo running: 0.017 vCPU on average and 151 MiB of memory. Memory and disk are

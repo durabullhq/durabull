@@ -6,11 +6,12 @@ import { articles } from '../src/marketing/lib/compare/articles'
 import { alternativeTargets, competitors } from '../src/marketing/lib/compare/catalog'
 import { REVIEWED_DATE } from '../src/marketing/lib/compare/editorial'
 import { MCP_FACTS } from '../src/marketing/lib/mcp-facts'
+import { docsDirectory } from './docs-directory'
 import { generateEditorialImages } from './generate-editorial-images'
 
 const webRoot = resolve(import.meta.dirname, '..')
 const repoRoot = resolve(webRoot, '../..')
-const docsRoot = resolve(webRoot, 'content/documentation')
+const docsRoot = docsDirectory()
 const outputRoot = resolve(webRoot, '.marketing-public')
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL?.trim() || 'https://durabull.io').replace(

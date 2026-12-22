@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import config from '../wrangler.jsonc'
 import { createSurfaceSelector, surfaceSwitch } from './surface'
 
 const select = createSurfaceSelector('durabull.io, www.durabull.io')
@@ -27,4 +28,11 @@ test('a single workers.dev address can show either surface', () => {
     surfaceSwitch(new URL(`${origin}//evil.example?surface=app`))?.headers.get('Location')
   ).toBe('/evil.example')
   expect(surfaceSwitch(new URL(`${origin}/?surface=other`))).toBeNull()
+})
+
+test('missing bundles reach the Worker, and the folders behind it are not public', () => {
+  // The asset store answers excluded addresses itself, with the headers of files that exist.
+  expect(config.assets.run_worker_first.filter((rule) => rule.startsWith('!'))).toEqual([])
+  expect(config.assets.run_worker_first).toEqual(expect.arrayContaining(['/site/*', '/app/*']))
+  expect(config.assets.not_found_handling).toBe('none')
 })

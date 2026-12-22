@@ -13,8 +13,10 @@
   "assets": {
     "directory": "./.build/edge",
     "binding": "ASSETS",
-    // The Worker maps hostnames to files; content-hashed assets skip it and are free.
-    "run_worker_first": ["/*", "!/assets/*"],
+    // Content-hashed bundles are served without the Worker and are free. Any address without a
+    // file goes to the Worker, which maps hostnames to these two folders. Do not exclude
+    // /assets/* here instead: a missing bundle would then be cached by browsers for a year.
+    "run_worker_first": ["/site/*", "/app/*"],
     "html_handling": "none",
     "not_found_handling": "none"
   },
@@ -65,13 +67,16 @@
     "production": {
       "name": "durabull-production",
       "workers_dev": false,
-      // Routes rather than custom domains: they only apply to hostnames whose DNS record
-      // is proxied (orange cloud), so each one moves on its own, and back within seconds,
-      // while its record keeps pointing at Render.
+      // Routes rather than custom domains: they only apply to hostnames whose DNS record is
+      // proxied (orange cloud), so each one moves on its own while its record still names Render.
+      // That record has to be a CNAME to onrender.com. With an A record Render keeps answering,
+      // because its own claim on the hostname then outranks this zone.
+      //
+      // `app.durabull.io/*` is left out on purpose while DURABULL_CONTAINER_FENCED is "true":
+      // it would answer 503 as soon as somebody turned the proxy on. See "Moving the app" in README.md.
       "routes": [
         { "pattern": "durabull.io/*", "zone_name": "durabull.io" },
-        { "pattern": "www.durabull.io/*", "zone_name": "durabull.io" },
-        { "pattern": "app.durabull.io/*", "zone_name": "durabull.io" }
+        { "pattern": "www.durabull.io/*", "zone_name": "durabull.io" }
       ],
       // Containers, bindings and vars are not inherited from the top level.
       "containers": [
@@ -95,10 +100,14 @@
         "BETTER_AUTH_URL": "https://app.durabull.io",
         "DURABULL_MARKETING_HOSTS": "durabull.io,www.durabull.io",
         "DURABULL_CONTAINER_LOCATION": "wnam",
+        "DURABULL_CONTAINER_MEMORY_MIB": "1024",
+        // Render still runs the app and all background jobs, which must only have one owner.
+        // Until it stops, nothing here may start them as well.
+        "DURABULL_CONTAINER_FENCED": "true",
         "DURABULL_CLOUD": "true",
-        "DURABULL_BACKGROUND_ENABLED": "true",
+        "DURABULL_BACKGROUND_ENABLED": "false",
         "DURABULL_BILLING_ENABLED": "true",
-        "DURABULL_DEMO_ENABLED": "true"
+        "DURABULL_DEMO_ENABLED": "false"
       }
     }
   }

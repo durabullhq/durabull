@@ -27,6 +27,7 @@ export interface SiteOptions {
 
 const APEX_HOST = 'durabull.io'
 const CANONICAL_HOSTS = new Set([APEX_HOST, 'app.durabull.io'])
+const PUBLIC_HOSTS = new Set([...CANONICAL_HOSTS, `www.${APEX_HOST}`])
 const BACKEND_PREFIXES = ['/api', '/mcp', '/.well-known', '/ingest']
 const HTML_TYPE = 'text/html; charset=utf-8'
 
@@ -141,6 +142,14 @@ export function createSiteHandler({ files, backend, surfaceOf }: SiteOptions) {
 
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
+    // Cloudflare hands over plain http as it is, so nobody else sends it to https.
+    if (url.protocol === 'http:' && PUBLIC_HOSTS.has(url.hostname)) {
+      return new Response(null, {
+        status: 301,
+        headers: { Location: `https://${url.hostname}${url.pathname}${url.search}` },
+      })
+    }
+
     const surface = surfaceOf(url, request)
     if (surface === 'app' && isBackendPath(url.pathname)) return backend(request)
 

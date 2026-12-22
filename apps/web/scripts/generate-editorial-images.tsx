@@ -87,6 +87,8 @@ export async function generateEditorialImages(outputRoot: string) {
           color: '#171914',
           fontFamily: 'Geist',
           padding: 64,
+          // Unlike next/og, satori adds padding and borders to the size by default.
+          boxSizing: 'border-box',
           position: 'relative',
         }}
       >
@@ -140,6 +142,7 @@ export async function generateEditorialImages(outputRoot: string) {
                 alignItems: 'center',
                 justifyContent: 'center',
                 height: 80,
+                boxSizing: 'border-box',
                 border: `1px solid ${i === 2 ? '#b34d1c' : '#bbc0ac'}`,
                 background: i === 2 ? '#f0dfcf' : '#e7eadf',
                 color: i === 2 ? '#a63b08' : '#5b6850',

@@ -24,7 +24,7 @@
     "assemble:edge": "bun scripts/build-edge.ts",
     "start:unified": "bun server.ts",
     "prepare:marketing": "bun scripts/prepare-marketing.ts",
-    "test:routing": "bun test server"
+    "test:routing": "bun test server scripts"
   },
   "dependencies": {
     "@codemirror/commands": "^6.10.3",
