@@ -29,7 +29,10 @@
     }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }]
+    "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }],
+    // The default lets a busy object keep its old code and settings for five minutes, and this
+    // one is always busy. A deployment has to decide at once who runs the background jobs.
+    "code_update_strategy": { "mode": "immediate" }
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DurabullContainer"] }],
   "observability": {
@@ -70,7 +73,8 @@
         }
       ],
       "durable_objects": {
-        "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }]
+        "bindings": [{ "name": "DURABULL_APP", "class_name": "DurabullContainer" }],
+        "code_update_strategy": { "mode": "immediate" }
       },
       "vars": {
         "NODE_ENV": "production",

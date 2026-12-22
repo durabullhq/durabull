@@ -9,8 +9,8 @@
  * works before the repository's Bun version is installed.
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import { parseArgs, parseEnv } from 'node:util'
 import { unstable_readConfig } from 'wrangler'
 import { databaseUrlProblems, secretsToCopy } from '../cloudflare/env-allowlist.ts'
@@ -24,6 +24,12 @@ const file = positionals[0]
 if (!file || !['', 'production'].includes(flags.env)) {
   console.error('Usage: node scripts/copy-secrets.ts <file.env> [--env production] [--dry-run]')
   process.exit(2)
+}
+
+// This repository is public: a file with secrets must never be where it could be committed.
+if (realpathSync(file).startsWith(realpathSync(resolve(unifiedDir, '../..')) + sep)) {
+  console.error('Move this file out of the repository first, for example to your Downloads folder.')
+  process.exit(1)
 }
 
 const config = unstable_readConfig({ config: resolve(unifiedDir, 'wrangler.jsonc'), env: flags.env })

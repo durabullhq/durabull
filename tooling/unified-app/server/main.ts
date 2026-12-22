@@ -13,8 +13,15 @@ const role = process.argv[2] ?? 'server'
 
 switch (role) {
   case 'server': {
-    const { startServer } = await import('./server')
-    await startServer()
+    try {
+      const { startServer } = await import('./server')
+      await startServer()
+    } catch (error) {
+      // The API logs uncaught errors and carries on, which is right once it serves requests.
+      // Before that it would leave a process that never listens and is never replaced.
+      console.error('[startup] Failed:', error)
+      process.exit(1)
+    }
     break
   }
   case 'demo-workload':

@@ -42,6 +42,8 @@ export const DEFAULT_TIMINGS: LifecycleTimings = {
 const MAX_FAILED_PROBES = 3
 /** Consecutive exits before becoming ready after which starting is paused. */
 const MAX_FAILED_STARTS = 3
+/** Times in a row that `startMs` may pass before a container that never got ready is replaced. */
+const MAX_SLOW_STARTS = 3
 
 export class ContainerUnavailableError extends Error {
   override name = 'ContainerUnavailableError'
@@ -107,6 +109,7 @@ export class ContainerLifecycle {
   /** Times in a row that starting was given up, and when to try again. */
   #pauses = 0
   #retryAt = 0
+  #slowStarts = 0
   readonly #active = new Set<Promise<unknown>>()
 
   constructor(options: {
@@ -254,6 +257,7 @@ export class ContainerLifecycle {
         this.#ready = true
         this.#failedProbes = 0
         this.#pauses = 0
+        this.#slowStarts = 0
         return
       }
       if (!this.#container.running && ++failedStarts >= MAX_FAILED_STARTS) {
@@ -266,6 +270,13 @@ export class ContainerLifecycle {
       }
       await sleep(backoffMs)
       backoffMs *= 2
+    }
+    // It may be busy with a long migration, so it gets more time before it counts as stuck.
+    this.#slowStarts += 1
+    if (this.#slowStarts >= MAX_SLOW_STARTS) {
+      console.error('[container] Never became ready; removing it')
+      this.#slowStarts = 0
+      await this.#halt()
     }
     throw new ContainerNotReadyError('The container did not become ready in time')
   }

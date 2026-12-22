@@ -175,6 +175,25 @@ describe('starting', () => {
     expect((await lifecycle.fetch(request())).status).toBe(200)
   })
 
+  test('replaces a container that runs but never becomes ready', async () => {
+    const { container } = setup()
+    const own = new ContainerLifecycle({
+      container: container as unknown as Container,
+      storage: fakeStorage(),
+      spec: () => ({ image: 'a', env: {}, instance: { vcpu: 1, memoryMib: 256, diskMb: 2000 } }),
+      timings: { ...TIMINGS, startMs: 30 },
+    })
+    container.hung = true
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      expect(container.starts).toHaveLength(attempt === 1 ? 0 : 1)
+      await expect(own.ensureReady()).rejects.toBeInstanceOf(ContainerNotReadyError)
+    }
+    expect(container.running).toBe(false)
+    container.hung = false
+    expect((await own.fetch(request())).status).toBe(200)
+    expect(container.starts).toHaveLength(2)
+  })
+
   test('pauses when the container keeps exiting, then recovers on its own', async () => {
     const { container, lifecycle } = setup({ crashes: 3 })
     await expect(lifecycle.fetch(request())).rejects.toBeInstanceOf(ContainerNotReadyError)
