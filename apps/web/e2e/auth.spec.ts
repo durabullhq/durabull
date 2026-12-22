@@ -431,3 +431,28 @@ test.describe('Authentication Integration', () => {
     })
   }
 })
+
+
+test.describe('Account switching', () => {
+  test.use({ storageState: { cookies: [], origins: [] } })
+  test('does not reuse the previous organization after signing in as another user', async ({ page }) => {
+    test.setTimeout(60000)
+    const slug = `switch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    await signUpUser(page, { email: createUniqueEmail('switch'), password: TEST_USER_PASSWORD, name: 'Switch User' })
+    await page.getByLabel('Organization name').fill('Switch Organization')
+    await page.getByLabel('URL', { exact: true }).fill(slug)
+    await expect(page.getByRole('button', { name: 'Create organization' })).toBeEnabled({ timeout: 15000 })
+    await page.getByRole('button', { name: 'Create organization' }).click()
+    await page.waitForURL(new RegExp(`/${slug}(?:/|$)`), { timeout: 20000 })
+    await expect(page.getByTestId('org-selector')).toBeVisible({ timeout: 15000 })
+    await page.getByTestId('user-menu').click()
+    await page.getByTestId('sign-out').click()
+    await expect(page.getByTestId('login-form')).toBeVisible({ timeout: 15000 })
+    await page.getByLabel('Email').fill('admin@example.com')
+    await page.getByLabel('Password', { exact: true }).fill('password')
+    await page.getByRole('button', { name: 'Sign In' }).click()
+    await page.waitForURL(new RegExp(`/${TEST_ORG_SLUG}(?:/|$)`), { timeout: 20000 })
+    await expect(page.getByTestId('org-selector')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('org-selector')).not.toContainText('Switch Organization')
+  })
+})
