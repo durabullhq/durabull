@@ -38,8 +38,16 @@ import { __settledFailedJobsTestUtils } from './settled-failed-jobs'
  */
 const realEmail = { ...email }
 const realRedis = { ...redisModule }
-const mutableEnv = env as { DATABASE_URL?: string; DURABULL_ENV_CONNECTIONS?: boolean }
-const original = { ...mutableEnv }
+const mutableEnv = env as {
+  DATABASE_URL?: string
+  DURABULL_ENV_CONNECTIONS?: boolean
+  DURABULL_REDIS_URL_ENCRYPTION_KEY?: string
+}
+const original = {
+  DATABASE_URL: mutableEnv.DATABASE_URL,
+  DURABULL_ENV_CONNECTIONS: mutableEnv.DURABULL_ENV_CONNECTIONS,
+  DURABULL_REDIS_URL_ENCRYPTION_KEY: mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY,
+}
 const originalDir = process.env.DURABULL_PGLITE_DIR
 const ORG = 'failed-job-notifications'
 const queueName = 'reports'
@@ -107,6 +115,7 @@ beforeAll(async () => {
   process.env.DURABULL_PGLITE_DIR = directory
   mutableEnv.DATABASE_URL = process.env.DURABULL_TEST_POSTGRES_URL
   mutableEnv.DURABULL_ENV_CONNECTIONS = false
+  mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = '0123456789abcdef'.repeat(4)
   await closeDb()
   const db = await getDb()
   const now = new Date()
