@@ -405,7 +405,12 @@ jobs:
           gunzip -c render-image.tar.gz | docker load
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag durabull-render:review "$IMAGE:cloud-$GITHUB_SHA"
-          docker push "$IMAGE:cloud-$GITHUB_SHA"
+          # The registry sometimes refuses a complete upload ("unknown blob"); a second try goes through.
+          for attempt in 1 2 3; do
+            docker push "$IMAGE:cloud-$GITHUB_SHA" && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 10
+          done
           image="$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$IMAGE:cloud-$GITHUB_SHA" | grep "^$IMAGE@sha256:" | head -n 1)"
           test -n "$image"
           echo "image=$image" >> "$GITHUB_OUTPUT"
@@ -427,6 +432,11 @@ jobs:
       # Render's service is set to this tag: a restart or a change of settings uses it.
       - name: Mark it as the live release
         if: vars.RENDER_DEPLOY == 'on' && steps.tip.outputs.current == 'true'
-        run: docker buildx imagetools create --tag "$IMAGE:cloud" "$RELEASE"
+        run: |
+          for attempt in 1 2 3; do
+            docker buildx imagetools create --tag "$IMAGE:cloud" "$RELEASE" && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 10
+          done
         env:
           RELEASE: ${{ steps.publish.outputs.image }}
