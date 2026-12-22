@@ -42,6 +42,8 @@
     "NODE_ENV": "production",
     // A placeholder. The deploy script replaces it with DURABULL_TEST_URL from .env.local.
     "APP_BASE_URL": "https://durabull-unified.example.workers.dev",
+    // Western North America, near the database. Only read when the object is first created.
+    "DURABULL_CONTAINER_LOCATION": "wnam",
     "DURABULL_CLOUD": "true",
     "DURABULL_BACKGROUND_ENABLED": "false",
     "DURABULL_BILLING_ENABLED": "false",
@@ -75,6 +77,7 @@
         "APP_BASE_URL": "https://app.durabull.io",
         "BETTER_AUTH_URL": "https://app.durabull.io",
         "DURABULL_MARKETING_HOSTS": "durabull.io,www.durabull.io",
+        "DURABULL_CONTAINER_LOCATION": "wnam",
         "DURABULL_CLOUD": "true",
         "DURABULL_BACKGROUND_ENABLED": "true",
         "DURABULL_BILLING_ENABLED": "true",

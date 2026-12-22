@@ -4,9 +4,11 @@ import {
   collectContainerEnv,
   CONTAINER_ENV_KEYS,
   containerInstance,
+  databaseUrlProblems,
   isContainerFenced,
   missingSettings,
   resolveDeployPublicEnv,
+  secretsToCopy,
   shouldKeepContainerAwake,
 } from './env-allowlist'
 
@@ -85,6 +87,55 @@ test('names the settings without which the container cannot start', () => {
     'DATABASE_URL',
     'BETTER_AUTH_SECRET',
   ])
+})
+
+describe("copying another platform's settings", () => {
+  const render = {
+    DATABASE_URL: 'postgres://db',
+    BETTER_AUTH_SECRET: 'a',
+    DURABULL_REDIS_URL_ENCRYPTION_KEY: 'b',
+    DURABULL_SECRET_ENCRYPTION_KEY: 'c',
+    DATABASE_MIGRATION_URL: '',
+    APP_BASE_URL: 'https://app.durabull.io',
+    STRIPE_SECRET_KEY: 'd',
+    RESEND_API_KEY: 'e',
+    WORKLOAD_REDIS_URL: 'redis://render',
+    RENDER_REGION: 'oregon',
+  }
+
+  test('the test deployment gets nothing that could reach customers', () => {
+    const { secrets, missing, ignored } = secretsToCopy(render, 'test', {})
+    expect(Object.keys(secrets).sort()).toEqual([
+      'BETTER_AUTH_SECRET',
+      'DATABASE_URL',
+      'DURABULL_REDIS_URL_ENCRYPTION_KEY',
+      'DURABULL_SECRET_ENCRYPTION_KEY',
+    ])
+    expect(missing).toEqual([])
+    expect(ignored).toContain('STRIPE_SECRET_KEY')
+  })
+
+  test('production gets everything the application reads and wrangler.jsonc does not set', () => {
+    const { secrets, missing } = secretsToCopy(
+      { ...render, BETTER_AUTH_SECRET: undefined },
+      'production',
+      { APP_BASE_URL: 'https://app.durabull.io' }
+    )
+    expect(secrets).toMatchObject({ STRIPE_SECRET_KEY: 'd', RESEND_API_KEY: 'e' })
+    for (const key of ['APP_BASE_URL', 'WORKLOAD_REDIS_URL', 'RENDER_REGION']) {
+      expect(secrets).not.toHaveProperty(key)
+    }
+    expect(missing).toEqual(['BETTER_AUTH_SECRET'])
+  })
+
+  test('recognises database addresses that cannot work in the container', () => {
+    const base = 'postgresql://user:pass@db.example.com:5432/postgres'
+    expect(databaseUrlProblems(`${base}?sslmode=verify-full`)).toEqual([])
+    expect(databaseUrlProblems(`${base}?sslrootcert=system`)).toHaveLength(1)
+    expect(databaseUrlProblems(`${base}?sslrootcert=/root/ca.pem`)).toHaveLength(1)
+    expect(databaseUrlProblems('postgres://user:pass@dpg-abc-a/db')).toHaveLength(1)
+    expect(databaseUrlProblems('not an address')).toHaveLength(1)
+  })
 })
 
 test('stays awake unless it is a standby or fenced', () => {

@@ -108,6 +108,59 @@ export function missingSettings(env: Record<string, unknown>): string[] {
   return REQUIRED_KEYS.filter((key) => !present[key]?.trim())
 }
 
+/** Values that belong to Render and get new ones here. */
+const NOT_COPIED = new Set<string>([
+  'NODE_ENV',
+  'PORT',
+  // The demo's Redis moves into the container and gets its own password.
+  'DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING',
+  'WORKLOAD_REDIS_URL',
+])
+
+/**
+ * Which of another platform's variables become secrets here. The test deployment only
+ * gets what it needs to start, so it cannot send email, take payments or post to Slack.
+ */
+export function secretsToCopy(
+  source: Record<string, string | undefined>,
+  target: 'production' | 'test',
+  /** Names already set in wrangler.jsonc, which must not be secrets as well. */
+  vars: Record<string, unknown>
+): { secrets: Record<string, string>; missing: string[]; ignored: string[] } {
+  const wanted = new Set<string>(
+    target === 'test'
+      ? [...REQUIRED_KEYS, 'DATABASE_MIGRATION_URL']
+      : CONTAINER_ENV_KEYS.filter((key) => !NOT_COPIED.has(key) && !(key in vars))
+  )
+  const secrets: Record<string, string> = {}
+  const ignored: string[] = []
+  for (const [key, value] of Object.entries(source)) {
+    if (!value?.trim()) continue
+    if (wanted.has(key)) secrets[key] = value
+    else ignored.push(key)
+  }
+  return { secrets, missing: REQUIRED_KEYS.filter((key) => !secrets[key]), ignored }
+}
+
+/** Reasons why a database address that works elsewhere would not work in the container. */
+export function databaseUrlProblems(value: string): string[] {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return ['is not a valid address']
+  }
+  const problems: string[] = []
+  if (!/^postgres(ql)?:$/.test(url.protocol)) problems.push('is not a PostgreSQL address')
+  if (!url.hostname.includes('.')) problems.push('names a host that only exists inside Render')
+  const certificate = url.searchParams.get('sslrootcert')
+  if (certificate === 'system') problems.push('contains sslrootcert=system, which the driver cannot read')
+  else if (certificate && certificate !== '/etc/ssl/certs/ca-certificates.crt') {
+    problems.push('points to a certificate file that is not in the container')
+  }
+  return problems
+}
+
 export function shouldKeepContainerAwake(env: Record<string, unknown>): boolean {
   if (isContainerFenced(env)) return false
   const raw = env.DURABULL_BACKGROUND_ENABLED

@@ -25,11 +25,11 @@ current image cannot live with.
 Shares the production database but runs no background jobs, no billing and no demo.
 
 - [ ] The newest row of `__drizzle_migrations` is `20261112140000`, so starting it changes nothing.
-- [ ] PostgreSQL accepts connections from outside Render. Cloudflare publishes no fixed outgoing
-      addresses for containers, so an IP allowlist has to be opened or replaced by TLS and a strong
-      password.
+- [ ] PostgreSQL (PlanetScale, us-west-2) accepts connections from anywhere. Cloudflare publishes no
+      fixed outgoing addresses for containers, so do not add PlanetScale IP restrictions: they
+      would lock the application out.
 - [ ] Put the workers.dev address in `tooling/unified-app/.env.local` as `DURABULL_TEST_URL`.
-- [ ] Enter the four secrets that are always needed, then `bun run deploy:cloudflare`.
+- [ ] `bun run deploy:cloudflare`, then copy the secrets with `node scripts/copy-secrets.ts <file>`.
 - [ ] Check sign-in, connections, queues, jobs, MCP and both sites. `?surface=site` and
       `?surface=app` switch between them.
 - [ ] Two visitors have separate rate limits: `X-RateLimit-Remaining` on `/api/health` counts down
@@ -54,7 +54,8 @@ Visitors notice nothing: the answers stay the same.
 
 ## 4. Prepare production on Cloudflare
 
-- [ ] Enter all production secrets. Compare the names with Render's list.
+- [ ] Copy the production secrets with `node scripts/copy-secrets.ts <file> --env production` and
+      check the names it did not copy. Enter the demo's two new Redis addresses by hand.
 - [ ] Put both analytics IDs in `tooling/unified-app/.env.local`.
 - [ ] Billing: `DURABULL_BILLING_ENFORCEMENT` is `on` at Render, and these queries return 0. If not,
       stop: plan limits would start to apply to somebody.

@@ -45,9 +45,14 @@ redeploying never removes them:
 
 ```sh
 cd tooling/unified-app
-bunx wrangler secret put DATABASE_URL                    # test deployment
-bunx wrangler secret put DATABASE_URL --env production
+node scripts/copy-secrets.ts render.env                    # test deployment
+node scripts/copy-secrets.ts render.env --env production
+bunx wrangler secret put RESEND_API_KEY --env production   # a single one
 ```
+
+`copy-secrets.ts` reads the `.env` file that Render's *Environment* page downloads and copies what
+belongs here: for the test deployment only what it needs to start, for production everything the
+application reads. It prints names, never values. Delete the file afterwards.
 
 `cloudflare/env-allowlist.ts` lists every variable that reaches the container. A test fails when
 the application reads a variable that is neither listed nor excluded on purpose.
@@ -57,7 +62,7 @@ the application reads a variable that is neither listed nor excluded on purpose.
 | Always, with the same values as before | `DATABASE_URL`, `BETTER_AUTH_SECRET`, `DURABULL_REDIS_URL_ENCRYPTION_KEY`, `DURABULL_SECRET_ENCRYPTION_KEY` |
 | In production | the `STRIPE_*` settings, `RESEND_API_KEY`, `EMAIL_FROM`, the Google, GitHub, Slack and Linear credentials, `POSTHOG_KEY` and any other setting Render has |
 | For the demo | `DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING` and `WORKLOAD_REDIS_URL`, both `redis://default:<password>@127.0.0.1:6380` |
-| Optional | `DURABULL_CONTAINER_VCPU` (0.5), `DURABULL_CONTAINER_MEMORY_MIB` (512), `DURABULL_CONTAINER_DISK_MB` (2000), `DURABULL_CONTAINER_LOCATION` (a Durable Object location hint, read only when the object is first created) |
+| Optional | `DURABULL_CONTAINER_VCPU` (0.5), `DURABULL_CONTAINER_MEMORY_MIB` (512), `DURABULL_CONTAINER_DISK_MB` (2000), `DURABULL_CONTAINER_LOCATION` (`wnam`; a Durable Object location hint, read only when the object is first created. Cloudflare picks the container's location near it, without a guarantee) |
 
 The demo's Redis only listens inside the container and requires a password of at least 24
 characters. Members can point a connection at any address, `127.0.0.1` included, so the

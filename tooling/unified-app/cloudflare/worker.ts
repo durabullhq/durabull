@@ -121,7 +121,7 @@ export class DurabullContainer extends DurableObject<Env> {
 function backend(env: Env): DurableObjectStub<DurabullContainer> {
   // Applies when the object is created for the first time; it never moves afterwards.
   const locationHint = env.DURABULL_CONTAINER_LOCATION as DurableObjectLocationHint | undefined
-  return env.DURABULL_APP.getByName('primary', locationHint ? { locationHint } : undefined)
+  return env.DURABULL_APP.getByName('main', locationHint ? { locationHint } : undefined)
 }
 
 const RESTARTING = 'The service is restarting. Please retry in a few seconds.'
