@@ -6,7 +6,6 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import { HTTPException } from 'hono/http-exception'
-import { logger } from 'hono/logger'
 import { secureHeaders } from 'hono/secure-headers'
 
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
@@ -331,16 +330,18 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     )
   })
 
-  // Middleware
+  // Middleware (path-only request logging so OAuth codes/state query strings never hit logs)
   if (enableLogging) {
-    const requestLogger = logger()
     app.use('*', async (c, next) => {
       if (c.req.path === '/api/health') {
         await next()
         return
       }
 
-      await requestLogger(c, next)
+      const start = performance.now()
+      await next()
+      const durationMs = Math.round(performance.now() - start)
+      console.log(`${c.req.method} ${c.req.path} ${c.res.status} ${durationMs}ms`)
     })
   }
 
@@ -522,14 +523,36 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   const posthogApiHost = getPosthogApiHost()
   const posthogAssetsHost = posthogApiHost.replace('.i.posthog.com', '-assets.i.posthog.com')
 
-  // CORS for PostHog proxy - allows cross-origin requests from docs site
+  // CORS for PostHog proxy - allows cross-origin requests from marketing/docs hosts
+  const productionIngestOrigins = new Set([
+    'https://durabull.io',
+    'https://www.durabull.io',
+    'https://app.durabull.io',
+  ])
+  if (env.APP_BASE_URL) {
+    try {
+      productionIngestOrigins.add(new URL(env.APP_BASE_URL).origin)
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const configuredMarketingHosts = process.env.DURABULL_MARKETING_HOSTS
+  if (configuredMarketingHosts) {
+    for (const rawHost of configuredMarketingHosts.split(',')) {
+      const host = rawHost.trim().toLowerCase()
+      if (host && host !== 'localhost' && !host.includes('://') && !host.includes('/')) {
+        productionIngestOrigins.add(`https://${host}`)
+      }
+    }
+  }
+
   app.use(
     '/ingest/*',
     cors({
       origin:
         env.NODE_ENV === 'production'
-          ? ['https://durabull.io', 'https://www.durabull.io', 'https://app.durabull.io']
-          : ['http://localhost:3002', 'https://durabull.io'],
+          ? [...productionIngestOrigins]
+          : ['http://localhost:3002', 'http://localhost:5173', 'https://durabull.io'],
       allowMethods: ['GET', 'POST', 'OPTIONS'],
       allowHeaders: ['Content-Type'],
     })
@@ -551,6 +574,15 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     const headers = new Headers(c.req.raw.headers)
     headers.delete('host')
     headers.delete('connection')
+    // This path shares the app's origin, so browsers attach the session cookie.
+    headers.delete('cookie')
+    headers.delete('authorization')
+    // PostHog is behind Cloudflare too, which refuses requests that carry its own headers.
+    const clientIp = headers.get('cf-connecting-ip')
+    if (clientIp) headers.set('x-forwarded-for', clientIp)
+    for (const name of [...headers.keys()]) {
+      if (name.startsWith('cf-') || name === 'cdn-loop') headers.delete(name)
+    }
     headers.set('x-forwarded-host', url.host)
 
     try {

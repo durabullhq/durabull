@@ -12,8 +12,8 @@ copyright and license notices.
 
 ## Set up a development environment
 
-Use Bun `1.3.5` and Node.js `20.19+` or `22.12+`. The
-[local development guide](apps/docs/content/documentation/getting-started/local-development.mdx)
+Use Bun `1.5.0` and Node.js `20.19+` or `22.12+`. The
+[local development guide](apps/web/content/documentation/getting-started/local-development.mdx)
 covers a minimal authless setup and a full seeded stack.
 
 ```bash
@@ -35,15 +35,15 @@ preview screenshots or browser logs.
 
 ## Edit the documentation
 
-Public guides live in `apps/docs/content/documentation/` as MDX. Every page needs `title` and
+Public guides live in `apps/web/content/documentation/` as MDX. Every page needs `title` and
 `description` frontmatter. Sidebar order comes from `meta.json`; add new public guides there.
 Use `/documentation/<path>` links in the site and relative file links in repository Markdown.
 
 ```bash
-bun run dev:docs
+bun run dev:unified
 ```
 
-Open **http://localhost:3002/documentation** and inspect the pages you changed. Start instructions
+Open **http://localhost:5173/documentation** and inspect the pages you changed. Start instructions
 with prerequisites and a clear outcome, identify the working directory for commands, and use
 complete examples with clearly marked placeholders. Check claims against the current source code.
 
@@ -56,8 +56,8 @@ of committing generated output. For MCP capability changes, update both the publ
 For documentation changes:
 
 ```bash
-bun run --filter @durabull/docs typecheck
-bun run build:docs
+bun run --filter @durabull/web typecheck
+bun run build:edge
 bun test packages/mcp/src/tools/docs-consistency.test.ts
 git diff --check
 ```

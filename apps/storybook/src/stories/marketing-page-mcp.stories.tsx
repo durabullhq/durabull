@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import McpPage from '../../../docs/app/(home)/mcp/page'
-import '@docs/styles/v2.css'
+import McpPage from '@/marketing/pages/mcp'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/Pages/MCP',
   component: McpPage,

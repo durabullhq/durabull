@@ -27,7 +27,7 @@ import {
 } from '@durabull/dal'
 import { getRedisHealthRetentionDays } from '../lib/redis-health-history'
 import { recordBillingEvent } from './analytics'
-import { isBillingEnabled } from './config'
+import { isBillingEnabled, shouldCheckStoredBillingProtections } from './config'
 import {
   BillingStateUnverifiedError,
   FeatureNotEntitledError,
@@ -447,7 +447,7 @@ export function getStorageRetentionDays(
 
 /** Whether a member's access to an organization is suspended by the plan's seat limit. */
 export async function isMemberSuspended(organizationId: string, userId: string): Promise<boolean> {
-  if (!isBillingEnabled()) return false
+  if (!shouldCheckStoredBillingProtections()) return false
   return billingRepository.isMemberSuspended(organizationId, userId)
 }
 
@@ -455,7 +455,7 @@ export async function isResourceSuspended(
   kind: 'connection' | 'alert_rule' | 'alert_destination' | 'service_account' | 'invitation',
   resourceId: string
 ): Promise<boolean> {
-  if (!isBillingEnabled()) return false
+  if (!shouldCheckStoredBillingProtections()) return false
   return billingRepository.isSuspended(kind, resourceId)
 }
 
@@ -464,7 +464,7 @@ export async function suspendedResourceIds(
   organizationId: string,
   kind: 'connection' | 'alert_rule' | 'alert_destination' | 'service_account' | 'invitation'
 ): Promise<Set<string>> {
-  if (!isBillingEnabled()) return new Set()
+  if (!shouldCheckStoredBillingProtections()) return new Set()
   return billingRepository.suspendedIds(organizationId, kind)
 }
 
@@ -477,7 +477,7 @@ export async function suspendedResourceIds(
 export async function filterPlanAccessibleConnections<
   T extends { id: string; organizationId: string },
 >(connections: T[], userId: string | null): Promise<T[]> {
-  if (!isBillingEnabled()) return connections
+  if (!shouldCheckStoredBillingProtections()) return connections
   const memberSuspended = new Map<string, boolean>()
   const suspended = new Map<string, Set<string>>()
   const result: T[] = []

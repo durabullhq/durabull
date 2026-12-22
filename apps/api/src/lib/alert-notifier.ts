@@ -16,6 +16,7 @@ import {
   linearJobIssueRepository,
   organization,
   type RedisConnection,
+  STALE_CLAIM_MS,
 } from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
@@ -37,6 +38,7 @@ import {
   serializeAlertWebhookPayload,
 } from './alert-webhook-payload'
 import { getWebhookDeliveryTarget } from './alert-webhook-url'
+import { backgroundFence, mayContinueBackgroundWork } from './background-tasks'
 import { createLinearIssue, LinearApiError } from './linear-client'
 import { resolveLinearIssueFields } from './linear-field-resolver'
 import { getValidLinearAccessToken } from './linear-oauth'
@@ -112,14 +114,15 @@ export async function dispatchAlertNotification(
   event: AlertEvent,
   channels: NotificationChannel[],
   connection: AlertNotificationConnection,
-  ruleName: string
+  ruleName: string,
+  options?: Pick<ProcessAlertDeliveriesOptions, 'background'>
 ): Promise<void> {
   const deliveries = await Promise.all(
     channels.map((channel) => buildDeliveryInput(channel, event.id, event.organizationId))
   )
 
   await alertDeliveryRepository.enqueueMany(deliveries)
-  await processAlertDeliveries(event, connection, ruleName)
+  await processAlertDeliveries(event, connection, ruleName, options)
 }
 
 async function buildDeliveryInput(
@@ -163,11 +166,16 @@ async function buildDeliveryInput(
   }
 }
 
+/** Well before the claim goes stale: the slowest request still has to fit in between. */
+const MAX_CLAIM_AGE_TO_SEND_MS = STALE_CLAIM_MS / 2
+
 export type ProcessAlertDeliveriesOptions = {
   /** When set, claim and dispatch only this delivery (manual retry). */
   deliveryId?: string
   /** Used by the monitor sweep after it has already claimed delivery rows. */
   claimedDeliveries?: AlertDelivery[]
+  /** Background work: claim and send only while this process owns the jobs. */
+  background?: boolean
 }
 
 export async function processAlertDeliveries(
@@ -180,7 +188,11 @@ export async function processAlertDeliveries(
     options?.claimedDeliveries ??
     (options?.deliveryId
       ? await alertDeliveryRepository.claimById(options.deliveryId, event.id)
-      : await alertDeliveryRepository.claimDueForEvent(event.id))
+      : await alertDeliveryRepository.claimDueForEvent(
+          event.id,
+          undefined,
+          options?.background ? backgroundFence() : null
+        ))
   if (dueDeliveries.length === 0) return
 
   const currentEvent = await alertEventRepository.findById(event.id, event.organizationId)
@@ -200,6 +212,16 @@ export async function processAlertDeliveries(
   const organizationSlug = await getOrganizationSlug(event.organizationId)
 
   for (const delivery of dueDeliveries) {
+    // Sending cannot be undone, so look at the claim right before. After a pause (or a long queue
+    // in front of this delivery) it may be about to go to another process, or be there already.
+    if (
+      Date.now() - requireClaimedAt(delivery).getTime() > MAX_CLAIM_AGE_TO_SEND_MS ||
+      (options?.background && !mayContinueBackgroundWork())
+    ) {
+      await alertDeliveryRepository.releaseClaim(delivery.id, requireClaimedAt(delivery))
+      continue
+    }
+
     if (delivery.channelType === 'webhook' && isWebhookDeliveryExpired(delivery.createdAt)) {
       await alertDeliveryRepository.markFailed(delivery.id, {
         error: WEBHOOK_DELIVERY_ABANDONED_MESSAGE,

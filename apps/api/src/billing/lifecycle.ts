@@ -1,4 +1,5 @@
-import { billingRepository } from '@durabull/dal'
+import { billingRepository, pendingWorkRepository } from '@durabull/dal'
+import { mayContinueBackgroundWork, trackBackgroundTask } from '../lib/background-tasks'
 import { expireStaleCheckoutAttempts } from './checkout'
 import { isBillingEnabled } from './config'
 import { materializeEntitlement, rebalanceCapacity } from './entitlements'
@@ -18,7 +19,7 @@ async function singleFlight(name: string, task: () => Promise<void>): Promise<vo
   if (inFlight.has(name)) return
   inFlight.add(name)
   try {
-    await task()
+    await trackBackgroundTask(task)
   } catch (error) {
     console.error(`[billing] ${name} failed:`, error instanceof Error ? error.message : error)
   } finally {
@@ -28,7 +29,8 @@ async function singleFlight(name: string, task: () => Promise<void>): Promise<vo
 
 /** Drain the durable webhook inbox. */
 export async function runInboxPass(): Promise<void> {
-  for (let round = 0; round < 10; round += 1) {
+  if (!(await pendingWorkRepository.hasBillingEvents())) return
+  for (let round = 0; round < 10 && mayContinueBackgroundWork(); round += 1) {
     const result = await processWebhookInbox({ limit: 25 })
     if (result.processed + result.failed < 25) break
   }
@@ -42,6 +44,7 @@ export async function runInboxPass(): Promise<void> {
 export async function runEntitlementSweep(now = new Date()): Promise<void> {
   const due = await billingRepository.listEntitlementsDue(now)
   for (const organizationId of due) {
+    if (!mayContinueBackgroundWork()) return
     await materializeEntitlement(organizationId, { reason: 'deadline', now })
   }
 
@@ -53,6 +56,7 @@ export async function runEntitlementSweep(now = new Date()): Promise<void> {
   let backfilled = 0
   for (const organization of organizations) {
     if (known.has(organization.id)) continue
+    if (!mayContinueBackgroundWork()) return
     await materializeEntitlement(organization.id, { reason: 'backfill', now })
     backfilled += 1
     if (backfilled >= 200) break
@@ -64,6 +68,7 @@ export async function runEntitlementSweep(now = new Date()): Promise<void> {
   // remain over their limits cost nothing here.
   await billingRepository.pruneStaleSuspensions()
   for (const organizationId of await billingRepository.listOrganizationsWithRestorableSuspensions()) {
+    if (!mayContinueBackgroundWork()) return
     await rebalanceCapacity(organizationId)
   }
 
@@ -95,7 +100,10 @@ export function startBillingLifecycle(): void {
     setInterval(
       () =>
         void singleFlight('reconcile', async () => {
-          const result = await reconcileAllOrganizations({ reason: 'scheduled' })
+          const result = await reconcileAllOrganizations({
+            reason: 'scheduled',
+            mayContinue: mayContinueBackgroundWork,
+          })
           if (result.failed > 0) {
             console.error(
               `[billing] ALERT scheduled reconciliation failed for ${result.failed} organization(s)`

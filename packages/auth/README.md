@@ -99,5 +99,5 @@ identity boundary for callers.
 - Use HTTPS and trusted origins in production, keep `.env` private, and preserve the auth secret.
 - Organization creation is enabled for users. Apply deployment access controls appropriate to your team.
 
-See [Security and Hardening](../../apps/docs/content/documentation/operations/security-and-hardening.mdx)
+See [Security and Hardening](../../apps/web/content/documentation/operations/security-and-hardening.mdx)
 for the full deployment guidance.

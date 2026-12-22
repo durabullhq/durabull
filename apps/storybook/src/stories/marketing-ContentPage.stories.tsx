@@ -1,6 +1,6 @@
-import { ContentGrid, ContentPage } from '@docs/components/v2/content-page'
+import { ContentGrid, ContentPage } from '@/marketing/components/v2/content-page'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 
 const meta = {
   title: 'Marketing/V2 / Content Page/ContentPage',

@@ -36,13 +36,13 @@ Durabull serves first-party consent at `/consent`.
 5. Send `Authorization: Bearer <access_token>` to `{APP_BASE_URL}/mcp` for `POST`, `GET`, or `DELETE`.
 
 `mcp:discover` is required for transport smoke (`ping`). Queue, job, log, and diagnostic tools
-require their catalog scopes; see the [MCP scope and tool tables](../apps/docs/content/documentation/integrations/mcp-server.mdx).
+require their catalog scopes; see the [MCP scope and tool tables](../apps/web/content/documentation/integrations/mcp-server.mdx).
 Write scopes must be requested explicitly and are labeled **can make changes** on the consent screen.
 
 Consent submission uses `POST /api/auth/oauth2/consent` with a session cookie. Denial redirects
 with `error=access_denied`.
 
-This differs from [Linear alerts OAuth](../apps/docs/content/documentation/integrations/linear.mdx):
+This differs from [Linear alerts OAuth](../apps/web/content/documentation/integrations/linear.mdx):
 there Durabull is Linear's OAuth client; for MCP, Durabull authorizes external clients.
 
 ## Discovery endpoints

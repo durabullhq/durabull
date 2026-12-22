@@ -15,9 +15,9 @@ function loadEnvFile(): void {
   // Cwd first: when running `bun tooling/scripts/...` from the repo root, this is the real `.env`.
   // Module-relative `repoRoot` can disagree with cwd in some workspace/symlink layouts.
   const cwdEnvPath = path.join(process.cwd(), '.env')
-  loadDotenv({ path: cwdEnvPath })
+  loadDotenv({ path: cwdEnvPath, quiet: true })
   if (cwdEnvPath !== envPath) {
-    loadDotenv({ path: envPath })
+    loadDotenv({ path: envPath, quiet: true })
   }
   envLoaded = true
 }
@@ -106,6 +106,15 @@ const envSchema = z.object({
   DURABULL_REDIS_PORT: optionalInt,
   DURABULL_REDIS_URL_DEFAULT: optionalString,
   DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING: optionalString,
+  /** Disable background jobs for isolated tests or standby deployments. */
+  DURABULL_BACKGROUND_ENABLED: optionalBoolean,
+  /**
+   * Run the background jobs only while holding a lease in PostgreSQL, so that of several
+   * processes (old and new during a deploy) exactly one works on them.
+   */
+  DURABULL_BACKGROUND_LEASE: optionalBoolean,
+  /** Time that work in progress gets after SIGTERM. Defaults to 3000. */
+  DURABULL_SHUTDOWN_DRAIN_MS: optionalInt,
   DURABULL_ALERT_ENABLED: optionalBoolean,
   DURABULL_ALERT_POLL_INTERVAL_MS: optionalInt,
   DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS: optionalInt,

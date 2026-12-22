@@ -48,11 +48,15 @@ export const redisHealthSampleRepository = {
       .onConflictDoUpdate({
         target: [redisHealthSample.connectionId, redisHealthSample.capturedAt],
         set: {
-          ...data,
-          capturedAt,
-          // Polling can run more than once per minute. Keep alert-triggering
-          // peaks for the minute while advancing raw counters and capacity
-          // metadata with the latest observation.
+          // `excluded` is the row above, so its values are sent only once. Polling can run more
+          // than once per minute. Keep alert-triggering peaks for the minute while advancing raw
+          // counters and capacity metadata with the latest observation.
+          memoryCapacitySource: sql`excluded.memory_capacity_source`,
+          memoryCapacityBytes: sql`excluded.memory_capacity_bytes`,
+          cpuSeconds: sql`excluded.cpu_seconds`,
+          maxClients: sql`excluded.max_clients`,
+          evictedKeys: sql`excluded.evicted_keys`,
+          rejectedConnections: sql`excluded.rejected_connections`,
           memoryUsagePercent: sql`greatest(${redisHealthSample.memoryUsagePercent}, excluded.memory_usage_percent)`,
           usedMemoryBytes: sql`greatest(${redisHealthSample.usedMemoryBytes}, excluded.used_memory_bytes)`,
           residentMemoryBytes: sql`greatest(${redisHealthSample.residentMemoryBytes}, excluded.resident_memory_bytes)`,

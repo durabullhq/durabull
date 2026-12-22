@@ -1,7 +1,7 @@
 import type { FeatureKey } from '@durabull/billing'
 import { MCP_WRITE_TOOL_NAMES } from '@durabull/mcp'
 import { recordBillingEvent } from '../../billing/analytics'
-import { isBillingEnabled } from '../../billing/config'
+import { isBillingEnabled, shouldCheckStoredBillingProtections } from '../../billing/config'
 import { getEntitlement, isMemberSuspended, isResourceSuspended } from '../../billing/entitlements'
 import { FeatureNotEntitledError } from '../../billing/errors'
 import type { McpPrincipal } from './types'
@@ -50,7 +50,8 @@ export async function evaluateMcpBillingPolicy(input: {
   connectionId: string | null
   connectionOrganizationId: string | null
 }): Promise<McpBillingDecision> {
-  if (!isBillingEnabled()) return { allowed: true }
+  const billingEnabled = isBillingEnabled()
+  if (!billingEnabled && !shouldCheckStoredBillingProtections()) return { allowed: true }
 
   const organizationId =
     input.principal.type === 'service_account'
@@ -70,8 +71,10 @@ export async function evaluateMcpBillingPolicy(input: {
       }
     }
   } else {
-    const automationDenied = await deniedFeature(organizationId, 'automation.service_accounts')
-    if (automationDenied) return automationDenied
+    if (billingEnabled) {
+      const automationDenied = await deniedFeature(organizationId, 'automation.service_accounts')
+      if (automationDenied) return automationDenied
+    }
     if (await isResourceSuspended('service_account', input.principal.serviceAccountId)) {
       return {
         allowed: false,
@@ -95,7 +98,7 @@ export async function evaluateMcpBillingPolicy(input: {
     }
   }
 
-  if (WRITE_TOOLS.has(input.operationName)) {
+  if (billingEnabled && WRITE_TOOLS.has(input.operationName)) {
     const writeDenied = await deniedFeature(organizationId, 'mcp.write')
     if (writeDenied) return writeDenied
   }

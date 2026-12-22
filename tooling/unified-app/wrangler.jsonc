@@ -1,0 +1,145 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // One deployment: static files at Cloudflare's edge plus one container for the
+  // API and background jobs. See README.md for the design and the runbook.
+  //
+  // The top level is the test deployment. It lives on a workers.dev address, shares
+  // the production database, and therefore runs in standby: no background jobs and
+  // no billing. `--env production` is the real one.
+  "name": "durabull-unified",
+  "main": "./cloudflare/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./.build/edge",
+    "binding": "ASSETS",
+    // Content-hashed bundles are served without the Worker and are free. Any address without a
+    // file goes to the Worker, which maps hostnames to these two folders. Do not exclude
+    // /assets/* here instead: a missing bundle would then be cached by browsers for a year.
+    "run_worker_first": ["/site/*", "/app/*"],
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  // Restarts the container's own watchdog in case it was ever lost.
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "containers": [
+    {
+      "class_name": "DurabullContainer",
+      // Cannot be changed later. The older "default" policy is deprecated.
+      "scheduling_policy": "durable_object",
+      "images": { "app": { "dockerfile": "./Dockerfile" } }
+    }
+  ],
+  // Two containers take turns, one per release; see cloudflare/rollout.ts. Code updates keep
+  // Cloudflare's default mode, "deferred": the old release finishes its requests undisturbed.
+  "durable_objects": {
+    "bindings": [
+      { "name": "DURABULL_APP", "class_name": "DurabullContainer" },
+      { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" },
+      { "name": "DURABULL_SIGNPOST", "class_name": "DurabullSignpost" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["DurabullContainer"] },
+    { "tag": "v2", "new_sqlite_classes": ["DurabullRollout"] },
+    { "tag": "v3", "new_sqlite_classes": ["DurabullSignpost"] }
+  ],
+  "version_metadata": { "binding": "RELEASE" },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  },
+  // Secrets are never written here: `wrangler secret put NAME [--env production]`.
+  "vars": {
+    "NODE_ENV": "production",
+    // A placeholder. The deploy script replaces it with DURABULL_TEST_URL from .env.local.
+    "APP_BASE_URL": "https://durabull-unified.example.workers.dev",
+    // Western North America. A hint, not a promise; see "Location" in README.md.
+    "DURABULL_CONTAINER_LOCATION": "wnam",
+    "DURABULL_CLOUD": "true",
+    "DURABULL_BACKGROUND_ENABLED": "false",
+    "DURABULL_BILLING_ENABLED": "false"
+  },
+  "env": {
+    // The way back while production moves to Render; see RENDER.md. The Worker's name, the class
+    // names and the objects' names are where the state lives that says which container serves and
+    // owns the background jobs. Renaming any of them, or giving them a jurisdiction, would start a
+    // second owner that knows nothing of the first.
+    "production": {
+      "name": "durabull-production",
+      "workers_dev": false,
+      // Releases do not touch these. After a change here: `wrangler triggers deploy --env production`.
+      "routes": [
+        { "pattern": "durabull.io", "custom_domain": true },
+        { "pattern": "www.durabull.io", "custom_domain": true },
+        { "pattern": "app.durabull.io", "custom_domain": true }
+      ],
+      // Kept in Cloudflare's dashboard, secrets and plain settings alike. A release takes over
+      // every name listed here as it is, and is refused if one is missing. A plain setting that is
+      // in neither this list nor `vars` is dropped.
+      "secrets": {
+        "required": [
+          "BETTER_AUTH_SECRET",
+          "DATABASE_MIGRATION_URL",
+          "DATABASE_URL",
+          "DURABULL_REDIS_URL_ENCRYPTION_KEY",
+          "DURABULL_SECRET_ENCRYPTION_KEY",
+          "DURABULL_TELEMETRY_COLLECT_SECRET",
+          "DURABULL_TELEMETRY_HMAC_SECRET",
+          "GITHUB_OAUTH_CLIENT_ID",
+          "GITHUB_OAUTH_CLIENT_SECRET",
+          "GOOGLE_OAUTH_CLIENT_ID",
+          "GOOGLE_OAUTH_CLIENT_SECRET",
+          "LINEAR_OAUTH_ACTOR",
+          "LINEAR_OAUTH_CLIENT_ID",
+          "LINEAR_OAUTH_CLIENT_SECRET",
+          "POSTHOG_HOST",
+          "POSTHOG_KEY",
+          "RESEND_API_KEY",
+          "SLACK_APP_ID",
+          "SLACK_CLIENT_ID",
+          "SLACK_CLIENT_SECRET",
+          "SLACK_SIGNING_SECRET",
+          "STRIPE_API_KEY",
+          "STRIPE_PAYMENT_METHOD_CONFIGURATION_ID",
+          "STRIPE_PORTAL_CONFIGURATION_ID",
+          "STRIPE_PRICE_BUSINESS_ANNUAL",
+          "STRIPE_PRICE_BUSINESS_MONTHLY",
+          "STRIPE_PRICE_TEAM_ANNUAL",
+          "STRIPE_PRICE_TEAM_MONTHLY",
+          "STRIPE_WEBHOOK_SECRET"
+        ]
+      },
+      // Containers, bindings and vars are not inherited from the top level.
+      "containers": [
+        {
+          "class_name": "DurabullContainer",
+          "scheduling_policy": "durable_object",
+          "images": { "app": { "dockerfile": "./Dockerfile" } }
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "DURABULL_APP", "class_name": "DurabullContainer" },
+          { "name": "DURABULL_ROLLOUT", "class_name": "DurabullRollout" },
+          { "name": "DURABULL_SIGNPOST", "class_name": "DurabullSignpost" }
+        ]
+      },
+      "version_metadata": { "binding": "RELEASE" },
+      "vars": {
+        "NODE_ENV": "production",
+        "APP_BASE_URL": "https://app.durabull.io",
+        "BETTER_AUTH_URL": "https://app.durabull.io",
+        "DURABULL_MARKETING_HOSTS": "durabull.io,www.durabull.io",
+        "DURABULL_CONTAINER_LOCATION": "wnam",
+        "DURABULL_CONTAINER_MEMORY_MIB": "2048",
+        "DURABULL_CLOUD": "true",
+        // The jobs must only ever have one owner. A release never starts or stops them: it is
+        // refused if this differs from the live version. See "Background jobs" in README.md.
+        "DURABULL_BACKGROUND_ENABLED": "true",
+        "DURABULL_BILLING_ENABLED": "true"
+      }
+    }
+  }
+}

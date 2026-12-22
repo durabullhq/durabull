@@ -4,6 +4,14 @@ import { getDb } from '../db/client'
 import { alertCheckCursor } from '../db/schemas/alert-check-cursor/schema'
 import type { AlertCheckCursor } from '../db/schemas/alert-check-cursor/types'
 
+export interface QuietObservation {
+  queueName: string
+  lastCheckedAt: Date
+  observationToken: string
+  lastFailedCount: number
+  lastCompletedCount: number
+}
+
 export const alertCheckCursorRepository = {
   async upsert(data: {
     connectionId: string
@@ -15,7 +23,6 @@ export const alertCheckCursorRepository = {
     observationToken?: string
   }): Promise<AlertCheckCursor> {
     const db = await getDb()
-    const now = new Date()
     const observationToken = data.observationToken ?? randomUUID()
 
     const [updated] = await db
@@ -31,18 +38,19 @@ export const alertCheckCursorRepository = {
       })
       .onConflictDoUpdate({
         target: [alertCheckCursor.connectionId, alertCheckCursor.queueName],
+        // `excluded` is the row above. Repeating its values would send the snapshot twice.
         set: {
-          lastCheckedAt: data.lastCheckedAt,
-          lastObservationToken: observationToken,
-          lastFailedCount: data.lastFailedCount,
-          lastCompletedCount: data.lastCompletedCount,
-          lastMetricsSnapshot: data.lastMetricsSnapshot ?? null,
-          updatedAt: now,
+          lastCheckedAt: sql`excluded.last_checked_at`,
+          lastObservationToken: sql`excluded.last_observation_token`,
+          lastFailedCount: sql`excluded.last_failed_count`,
+          lastCompletedCount: sql`excluded.last_completed_count`,
+          lastMetricsSnapshot: sql`excluded.last_metrics_snapshot`,
+          updatedAt: sql`excluded.updated_at`,
         },
-        setWhere: sql`${alertCheckCursor.lastCheckedAt} < ${data.lastCheckedAt}
+        setWhere: sql`${alertCheckCursor.lastCheckedAt} < excluded.last_checked_at
           OR (
-            ${alertCheckCursor.lastCheckedAt} = ${data.lastCheckedAt}
-            AND ${alertCheckCursor.lastObservationToken} <= ${observationToken}
+            ${alertCheckCursor.lastCheckedAt} = excluded.last_checked_at
+            AND ${alertCheckCursor.lastObservationToken} <= excluded.last_observation_token
           )`,
       })
       .returning()
@@ -52,6 +60,70 @@ export const alertCheckCursorRepository = {
     const current = await this.findByConnectionQueue(data.connectionId, data.queueName)
     if (!current) throw new Error('Alert check cursor conflict could not be resolved.')
     return current
+  },
+
+  /**
+   * Stores observations that no rule acts on, all in one statement. They need no snapshot,
+   * because an interrupted evaluation of them would have nothing to replay.
+   */
+  async recordQuiet(connectionId: string, observations: QuietObservation[]): Promise<void> {
+    if (observations.length === 0) return
+    const db = await getDb()
+    const rows = observations.map((o) => [
+      o.queueName,
+      o.lastCheckedAt.toISOString(),
+      o.observationToken,
+      o.lastFailedCount,
+      o.lastCompletedCount,
+    ])
+    await db.execute(sql`
+      INSERT INTO alert_check_cursor AS c (id, connection_id, queue_name, last_checked_at,
+        last_observation_token, last_failed_count, last_completed_count, last_metrics_snapshot)
+      SELECT gen_random_uuid(), ${connectionId}::uuid, r->>0, (r->>1)::timestamptz, r->>2,
+        (r->>3)::int, (r->>4)::int, '{"kind":"queue","evaluationApplied":true}'
+      FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) AS r
+      ON CONFLICT (connection_id, queue_name) DO UPDATE SET
+        last_checked_at = excluded.last_checked_at,
+        last_observation_token = excluded.last_observation_token,
+        last_failed_count = excluded.last_failed_count,
+        last_completed_count = excluded.last_completed_count,
+        last_metrics_snapshot = excluded.last_metrics_snapshot,
+        updated_at = excluded.updated_at
+      WHERE (c.last_checked_at, c.last_observation_token)
+        <= (excluded.last_checked_at, excluded.last_observation_token)
+    `)
+  },
+
+  /**
+   * Notes progress on the observation that `upsert` stored, without sending it again. False if
+   * a newer observation has replaced it in the meantime.
+   */
+  async patchSnapshot(
+    observation: {
+      connectionId: string
+      queueName: string
+      lastCheckedAt: Date
+      observationToken: string
+    },
+    patch: { evaluationApplied?: boolean; historyPersisted?: boolean }
+  ): Promise<boolean> {
+    const db = await getDb()
+    const rows = await db
+      .update(alertCheckCursor)
+      .set({
+        lastMetricsSnapshot: sql`${alertCheckCursor.lastMetricsSnapshot} || ${JSON.stringify(patch)}::jsonb`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(alertCheckCursor.connectionId, observation.connectionId),
+          eq(alertCheckCursor.queueName, observation.queueName),
+          eq(alertCheckCursor.lastCheckedAt, observation.lastCheckedAt),
+          eq(alertCheckCursor.lastObservationToken, observation.observationToken)
+        )
+      )
+      .returning({ id: alertCheckCursor.id })
+    return rows.length > 0
   },
 
   async findByConnectionQueue(

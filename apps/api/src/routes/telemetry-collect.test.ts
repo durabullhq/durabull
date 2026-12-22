@@ -195,6 +195,9 @@ describe('telemetry collect route', () => {
   })
 
   it('rejects replayed signed collect requests', async () => {
+    globalThis.fetch = mock(
+      async () => new Response(null, { status: 200 })
+    ) as unknown as typeof fetch
     const app = createTelemetryRouteApp()
     const body = collectPayload()
     const signed = signedCollectRequest(body)

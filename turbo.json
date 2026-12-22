@@ -11,7 +11,7 @@
         "GITHUB_SHA",
         "VERCEL_GIT_COMMIT_SHA"
       ],
-      "outputs": ["dist/**", ".output/**", ".next/**", "out/**", "release/**"],
+      "outputs": ["dist/**", "dist-start/**", "dist-edge/**", ".output/**", "release/**"],
       "passThroughEnv": [
         "DATABASE_URL",
         "DATABASE_MIGRATION_URL",
@@ -25,8 +25,11 @@
         "GITHUB_SHA",
         "VITE_PUBLIC_APP_URL",
         "VERCEL_GIT_COMMIT_SHA",
+        "NEXT_PUBLIC_SITE_URL",
         "NEXT_PUBLIC_WEB_APP_URL",
         "NEXT_PUBLIC_POSTHOG_KEY",
+        "NEXT_PUBLIC_GA_MEASUREMENT_ID",
+        "GA_MEASUREMENT_ID",
         "POSTHOG_KEY",
         "POSTHOG_HOST"
       ]
@@ -51,8 +54,11 @@
         "GITHUB_SHA",
         "VITE_PUBLIC_APP_URL",
         "VERCEL_GIT_COMMIT_SHA",
+        "NEXT_PUBLIC_SITE_URL",
         "NEXT_PUBLIC_WEB_APP_URL",
         "NEXT_PUBLIC_POSTHOG_KEY",
+        "NEXT_PUBLIC_GA_MEASUREMENT_ID",
+        "GA_MEASUREMENT_ID",
         "POSTHOG_KEY",
         "POSTHOG_HOST"
       ]

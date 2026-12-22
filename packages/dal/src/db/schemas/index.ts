@@ -53,6 +53,9 @@ export type {
   NewAuthSession,
   NewAuthVerification,
 } from './auth/types'
+// Background lease schema exports
+export { backgroundLease } from './background-lease/schema'
+export type { BackgroundLease, NewBackgroundLease } from './background-lease/types'
 // Billing schema exports
 export {
   type BillingCheckoutAttemptStatus,
