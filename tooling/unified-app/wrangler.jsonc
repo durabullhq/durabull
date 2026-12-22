@@ -100,7 +100,7 @@
         "BETTER_AUTH_URL": "https://app.durabull.io",
         "DURABULL_MARKETING_HOSTS": "durabull.io,www.durabull.io",
         "DURABULL_CONTAINER_LOCATION": "wnam",
-        "DURABULL_CONTAINER_MEMORY_MIB": "1024",
+        "DURABULL_CONTAINER_MEMORY_MIB": "2048",
         // Render still runs the app and all background jobs, which must only have one owner.
         // Until it stops, nothing here may start them as well.
         "DURABULL_CONTAINER_FENCED": "true",
