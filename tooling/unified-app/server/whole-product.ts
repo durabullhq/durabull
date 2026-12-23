@@ -1,10 +1,10 @@
 import { bunFiles } from '../../../apps/web/server/bun-files'
 import { createSiteHandler } from '../../../apps/web/server/site'
-import { createSurfaceSelector, surfaceSwitch } from '../cloudflare/surface'
+import { createSurfaceSelector, surfaceSwitch } from './surface'
 
 /**
- * Public site, dashboard and API from one process, for platforms that run a single container.
- * `directory` holds the files that Cloudflare would serve from its edge.
+ * Public site, dashboard and API from one process. `directory` holds the static files that
+ * `apps/web/scripts/build-edge.ts` assembled.
  */
 export function createWholeProduct(
   directory: string,
@@ -14,7 +14,6 @@ export function createWholeProduct(
     files: bunFiles(directory),
     backend,
     surfaceOf: createSurfaceSelector(process.env.DURABULL_MARKETING_HOSTS),
-    tlsEndsBefore: true,
   })
   return (request) => {
     const url = new URL(request.url)

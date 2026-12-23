@@ -3,23 +3,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit -p cloudflare && tsc --noEmit",
-    "test": "bun test cloudflare server demo scripts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test server demo scripts",
     "test:docker": "bun scripts/local-proof.ts",
     "test:browser": "node scripts/browser-proof.cjs",
-    "build:image": "bun scripts/build.ts",
-    "deploy:cloudflare": "bun scripts/deploy-cloudflare.ts",
-    "deploy:cloudflare:dry-run": "bun scripts/deploy-cloudflare.ts --dry-run"
+    "build:image": "bun scripts/build.ts"
   },
   "dependencies": {
     "@durabull/api": "workspace:*"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261216.1",
     "@durabull/mcp": "workspace:*",
     "@playwright/test": "^1.58.1",
     "@types/bun": "^1.5.0",
-    "@types/node": "^22.10.5",
-    "wrangler": "^4.176.0"
+    "@types/node": "^22.10.5"
   }
 }

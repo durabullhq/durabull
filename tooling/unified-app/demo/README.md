@@ -1,8 +1,7 @@
 # The public demo, set aside
 
-Nothing in here runs in production. The demo was retired together with Render, and its source is kept
-for a later rethink. `cloudflare/production.test.ts` fails if any of it gets back into the production
-executable or its settings.
+Nothing in here runs in production. The demo was retired, and its source is kept for a later rethink.
+`server/main.test.ts` fails if any of it gets back into the production executable.
 
 | Part | Where |
 | --- | --- |

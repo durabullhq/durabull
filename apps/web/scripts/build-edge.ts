@@ -1,6 +1,6 @@
 /**
- * Assemble `dist-edge/public`, the static files that Cloudflare serves (layout
- * in server/site.ts). Marketing pages and documentation are rendered here, once
+ * Assemble `dist-edge/public`, the static files of both surfaces (layout in
+ * server/site.ts). Marketing pages and documentation are rendered here, once
  * per build, so serving them needs neither a server nor a database.
  *
  * Expects `dist` (vite build) and `dist-start` (vite build --config vite.start.config.ts).
@@ -121,17 +121,6 @@ if (missing.length > 0) {
 const notFound = await render('/this-page-does-not-exist/')
 if (notFound.status !== 404) throw new Error(`Unknown pages must be 404, got ${notFound.status}`)
 await writeFile(join(output, 'site/404.html'), await notFound.text())
-
-// `/assets/*` bypasses the Worker, so its headers have to be declared here.
-await writeFile(
-  join(output, '_headers'),
-  [
-    '/assets/*',
-    '  Cache-Control: public, max-age=31536000, immutable',
-    '  X-Content-Type-Options: nosniff',
-    '',
-  ].join('\n')
-)
 
 const unlisted = [...linkedFrom.keys()].filter((path) => !missing.includes(path))
 console.log(

@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import config from '../wrangler.jsonc'
 import { createSurfaceSelector, surfaceSwitch } from './surface'
 
 const select = createSurfaceSelector('durabull.io, www.durabull.io')
@@ -14,8 +13,8 @@ test('production goes by hostname and ignores the cookie', () => {
   expect(surfaceSwitch(new URL('https://durabull.io/?surface=app'))).toBeNull()
 })
 
-test('a single workers.dev address can show either surface', () => {
-  const origin = 'https://durabull-unified.someone.workers.dev'
+test('a single onrender.com address can show either surface', () => {
+  const origin = 'https://durabull-latest.onrender.com'
   expect(surface(origin)).toBe('app')
   expect(surface(origin, 'a=1; durabull_surface=site')).toBe('site')
   expect(surface(origin, 'not_durabull_surface=site')).toBe('app')
@@ -28,11 +27,4 @@ test('a single workers.dev address can show either surface', () => {
     surfaceSwitch(new URL(`${origin}//evil.example?surface=app`))?.headers.get('Location')
   ).toBe('/evil.example')
   expect(surfaceSwitch(new URL(`${origin}/?surface=other`))).toBeNull()
-})
-
-test('missing bundles reach the Worker, and the folders behind it are not public', () => {
-  // The asset store answers excluded addresses itself, with the headers of files that exist.
-  expect(config.assets.run_worker_first.filter((rule) => rule.startsWith('!'))).toEqual([])
-  expect(config.assets.run_worker_first).toEqual(expect.arrayContaining(['/site/*', '/app/*']))
-  expect(config.assets.not_found_handling).toBe('none')
 })

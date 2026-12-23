@@ -1,14 +1,5 @@
 import { resolve } from 'node:path'
-import {
-  holdBackgroundOwnership,
-  onServerShutdown,
-} from '../../../apps/api/src/lib/background-tasks'
-import {
-  ACTIVATE_PATH,
-  type ContainerStatus,
-  HOLD_BACKGROUND_KEY,
-  READY_PATH,
-} from '../cloudflare/contract'
+import { onServerShutdown } from '../../../apps/api/src/lib/background-tasks'
 import buildInfo from './build-info.json'
 import { createWholeProduct } from './whole-product'
 
@@ -28,16 +19,15 @@ export async function startServer(): Promise<void> {
     )
   }
 
+  const publicDirectory = process.env.DURABULL_PUBLIC_DIR?.trim()
+  if (!publicDirectory) {
+    throw new Error('DURABULL_PUBLIC_DIR has to name the directory with the static files')
+  }
+
   // Report the build the browser bundles were made from, so clients see one version.
   for (const [key, value] of Object.entries(buildInfo as Record<string, string>)) {
     process.env[key] ||= value
   }
-
-  // Where Cloudflare serves the static files and its Durable Objects hand over the jobs, the
-  // container only has the backend. With a directory of files it is the whole product by itself.
-  const publicDirectory = process.env.DURABULL_PUBLIC_DIR?.trim()
-
-  let release = process.env[HOLD_BACKGROUND_KEY] === 'true' ? holdBackgroundOwnership() : null
 
   // Importing the API connects to PostgreSQL, applies migrations and starts the
   // background jobs. Listening only starts afterwards, so an accepted connection
@@ -48,27 +38,7 @@ export async function startServer(): Promise<void> {
     port: Number(process.env.PORT ?? 3000),
     hostname: '0.0.0.0',
     idleTimeout: IDLE_TIMEOUT_SECONDS,
-    // The Worker never forwards these paths, so only the Durable Object can reach them. Without
-    // a Worker in front they would be public.
-    routes: publicDirectory
-      ? undefined
-      : {
-          [READY_PATH]: (_request, self) =>
-            Response.json({
-              pending: Math.max(0, self.pendingRequests - 1),
-              held: release !== null,
-            } satisfies ContainerStatus),
-          [ACTIVATE_PATH]: {
-            POST: () => {
-              release?.()
-              release = null
-              return new Response(null, { status: 204 })
-            },
-          },
-        },
-    fetch: publicDirectory
-      ? createWholeProduct(resolve(publicDirectory), (request) => api.fetch(request))
-      : api.fetch,
+    fetch: createWholeProduct(resolve(publicDirectory), (request) => api.fetch(request)),
   })
 
   onServerShutdown(async () => {

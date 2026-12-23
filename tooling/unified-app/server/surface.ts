@@ -17,11 +17,7 @@ function parseHosts(raw: unknown): string[] {
  * and `?surface=app` switch between the two and a cookie remembers the choice.
  */
 function isShared(hostname: string): boolean {
-  return (
-    hostname.endsWith('.workers.dev') ||
-    hostname.endsWith('.onrender.com') ||
-    hostname === 'localhost'
-  )
+  return hostname.endsWith('.onrender.com') || hostname === 'localhost'
 }
 
 export function createSurfaceSelector(siteHosts: unknown) {

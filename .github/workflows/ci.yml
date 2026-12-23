@@ -59,7 +59,7 @@ jobs:
         run: |
           bun run --cwd apps/web build:start
           bun run --cwd apps/web assemble:edge
-          bun test apps/web/server apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/cloudflare tooling/unified-app/server tooling/unified-app/demo tooling/unified-app/scripts
+          bun test apps/web/server apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/server tooling/unified-app/demo tooling/unified-app/scripts
           bun run --cwd apps/web test:unit -- src/marketing/components/google-analytics.test.ts src/marketing/lib/hosts.test.ts
 
       - name: Verify MCP protocol, apps, plugins and authorization
@@ -346,12 +346,12 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build
-        run: bun run --cwd tooling/unified-app build:image --render
+        run: bun run --cwd tooling/unified-app build:image
         env:
           DURABULL_BUILD_ID: ${{ github.sha }}
 
       - name: Run it like Render does, including a deploy
-        run: bun tooling/unified-app/scripts/smoke.ts --render
+        run: bun tooling/unified-app/scripts/smoke.ts
 
       - name: Keep the tested image for the release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -106,43 +106,6 @@ export function backgroundFence(): BackgroundFence | null {
   return owner?.fence() ?? null
 }
 
-let hold: Promise<void> | null = null
-
-/**
- * For hosts that run two versions side by side while deploying: keeps this process from
- * becoming the background owner until the returned function is called.
- */
-export function holdBackgroundOwnership(): () => void {
-  let release = () => {}
-  hold = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  return release
-}
-
-/** Runs `start` right away, or, without blocking startup, once the hold is released. */
-export async function whenBackgroundOwner(
-  start: () => Promise<unknown>,
-  retryMs = 5_000
-): Promise<void> {
-  if (!hold) {
-    await start()
-    return
-  }
-  void hold.then(async () => {
-    // Requests are being served by now, so a failure must not end the process.
-    for (;;) {
-      try {
-        await start()
-        return
-      } catch (error) {
-        console.error('[background] Could not take over; trying again:', error)
-        await new Promise((resolve) => setTimeout(resolve, retryMs))
-      }
-    }
-  })
-}
-
 export interface GracefulShutdownDeps {
   stopLoops: () => void
   drain: (timeoutMs: number) => Promise<void>

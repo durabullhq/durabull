@@ -57,14 +57,6 @@ describe('one container behind a platform that ends TLS', () => {
     }
   })
 
-  test('has no public way to take over the background jobs', async () => {
-    const paths = ['/__container/activate', '/__container/ready', '/__rollout/x']
-    for (const path of paths) {
-      const response = await handle(new Request(`http://app.durabull.io${path}`, { method: 'POST' }))
-      expect(response.status, path).toBe(405)
-    }
-  })
-
   test('shows both surfaces on the address of a service without a domain', async () => {
     const home = 'http://durabull-latest.onrender.com/'
     expect(await text(home)).toContain('dashboard')

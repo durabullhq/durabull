@@ -24,7 +24,6 @@ import {
   setBackgroundOwner,
   startBackgroundOwnership,
   stopBackgroundWork,
-  whenBackgroundOwner,
 } from './lib/background-tasks'
 import { startRedisHealthCleanupJob, stopRedisHealthCleanupJob } from './lib/redis-health-cleanup'
 import {
@@ -122,7 +121,7 @@ if (backgroundEnabled && env.DURABULL_BACKGROUND_LEASE && env.DATABASE_URL) {
   })
   setBackgroundOwner(backgroundLease)
 } else {
-  await whenBackgroundOwner(startBackgroundLoops)
+  await startBackgroundLoops()
 }
 
 // Serve static files from web app build (for production)
