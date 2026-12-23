@@ -1,3 +1,6 @@
 .build
+# Older checkouts can still hold secrets in these, and this repository is public.
+.dev.vars
+.dev.vars.*
 .env
 .env.*
