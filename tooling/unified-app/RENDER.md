@@ -62,6 +62,9 @@ secret `CLOUD_DEPLOY_HOOK_URL` and the variable `RENDER_DEPLOY`. Unless the vari
 are published but not deployed. The job runs in the environment `production`, which only accepts
 `main`. A secret of the same name there would win over the repository's.
 
+The public pages have their analytics IDs built in. `render-image` reads them from the repository
+secrets `NEXT_PUBLIC_POSTHOG_KEY` and `NEXT_PUBLIC_GA_MEASUREMENT_ID`; a release without them fails.
+
 Releases of the self-hosted image (`v*` tags) no longer touch the service.
 
 ## Going back

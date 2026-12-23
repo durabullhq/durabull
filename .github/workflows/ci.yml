@@ -323,7 +323,18 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    # The public pages have these built in. They are no secrets on the site, but stay out of the log.
+    env:
+      NEXT_PUBLIC_POSTHOG_KEY: ${{ secrets.NEXT_PUBLIC_POSTHOG_KEY }}
+      NEXT_PUBLIC_GA_MEASUREMENT_ID: ${{ secrets.NEXT_PUBLIC_GA_MEASUREMENT_ID }}
     steps:
+      - name: Refuse a release without the site's analytics IDs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          for name in NEXT_PUBLIC_POSTHOG_KEY NEXT_PUBLIC_GA_MEASUREMENT_ID; do
+            [ -n "${!name}" ] || { echo "::error::The repository secret $name is missing"; exit 1; }
+          done
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
