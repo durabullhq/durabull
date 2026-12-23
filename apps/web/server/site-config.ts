@@ -1,6 +1,8 @@
 /**
  * Settings of the public site that belong to whoever runs it. The pages are rendered at build time
  * and published in one image for everybody, so they ask the server for these when they open.
+ *
+ * Kept in this directory because the image is built from it without the rest of the website.
  */
 export const SITE_CONFIG_PATH = '/api/site-config'
 

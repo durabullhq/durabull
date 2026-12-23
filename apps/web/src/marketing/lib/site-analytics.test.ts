@@ -10,9 +10,11 @@ const tag = () => document.getElementById('durabull-google-analytics') as HTMLSc
 async function open(hostname: string, answer: () => Response) {
   const ask = vi.fn(async () => answer())
   vi.stubGlobal('fetch', ask)
-  const { startSiteAnalytics } = await import('./site-analytics')
+  const { posthogReady, startSiteAnalytics } = await import('./site-analytics')
+  const ready = vi.fn()
+  void posthogReady.then(ready)
   await startSiteAnalytics(hostname)
-  return { ask, startSiteAnalytics }
+  return { ask, ready, startSiteAnalytics }
 }
 
 describe('analytics of the public site', () => {
@@ -24,9 +26,12 @@ describe('analytics of the public site', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it('starts once, with what the server is configured for', async () => {
-    const { ask, startSiteAnalytics } = await open('durabull.io', () => Response.json(configured))
+    const { ask, ready, startSiteAnalytics } = await open('durabull.io', () =>
+      Response.json(configured)
+    )
     await startSiteAnalytics('durabull.io')
     expect(ask).toHaveBeenCalledExactlyOnceWith('/api/site-config')
+    expect(ready).toHaveBeenCalledOnce()
     expect(posthog.init).toHaveBeenCalledExactlyOnceWith(
       'phc_example',
       expect.objectContaining({ api_host: 'https://app.durabull.io/ingest' })
@@ -35,7 +40,10 @@ describe('analytics of the public site', () => {
   })
 
   it('starts nothing when nothing is configured or the server does not answer', async () => {
-    await open('durabull.io', () => Response.json({ posthogKey: null, gaMeasurementId: null }))
+    const { ready } = await open('durabull.io', () =>
+      Response.json({ posthogKey: null, gaMeasurementId: null })
+    )
+    expect(ready).not.toHaveBeenCalled()
     vi.resetModules()
     await open('durabull.io', () => new Response('Not found', { status: 404 }))
     vi.resetModules()

@@ -9,7 +9,7 @@
  *   /site/**    marketing pages and documentation, rendered at build time
  *   /app/**     the dashboard's single page application
  */
-import { readSiteConfig, SITE_CONFIG_PATH } from '../src/marketing/lib/site-config'
+import { readSiteConfig, SITE_CONFIG_PATH } from './site-config'
 
 export type Surface = 'site' | 'app'
 
