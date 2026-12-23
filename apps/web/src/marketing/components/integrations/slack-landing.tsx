@@ -6,6 +6,7 @@ import { MarketingLink as Link } from '@/marketing/components/link'
 import { usePostHog } from 'posthog-js/react'
 import { useState } from 'react'
 import { CONTACT_EMAIL, WEB_APP_URL } from '@/marketing/lib/config'
+import { posthogReady } from '@/marketing/lib/site-analytics'
 import { slackFaqs } from '@/marketing/lib/slack-faqs'
 import { EmberField } from '../v2/ember-field'
 import { FaqItem } from '../v2/faq'
@@ -25,11 +26,12 @@ const SCREENSHOTS = '/images/integrations/slack'
 function useSlackLandingTracker() {
   const posthog = usePostHog()
   return (event: 'slack_connect_clicked' | 'slack_docs_clicked', placement: string) => {
-    try {
-      posthog?.capture(event, { slack_surface: 'marketing_site', slack_source: placement })
-    } catch {
-      // Analytics must never block navigation.
-    }
+    // Never holds up the link: a click before PostHog has started is sent as soon as it has.
+    posthogReady
+      .then(() =>
+        posthog.capture(event, { slack_surface: 'marketing_site', slack_source: placement })
+      )
+      .catch(() => {})
   }
 }
 

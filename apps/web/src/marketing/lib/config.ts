@@ -3,10 +3,10 @@
  */
 
 // The URL of the main web application (for auth links)
-export const WEB_APP_URL = process.env.NEXT_PUBLIC_WEB_APP_URL || 'https://app.durabull.io'
+export const WEB_APP_URL = process.env.PUBLIC_WEB_APP_URL || 'https://app.durabull.io'
 
 // Site URL for this docs/marketing site
-export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://durabull.io'
+export const SITE_URL = process.env.PUBLIC_SITE_URL || 'https://durabull.io'
 
 // Team inbox for support, sales and security
 export const CONTACT_EMAIL = 'hello@durabull.io'

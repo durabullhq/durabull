@@ -31,10 +31,6 @@ const exclusions: Record<string, string> = {
     'Root dashboard telemetry/provider shell; exercised by screen stories.',
   'apps/web/src/components/dashboard-layout.tsx':
     'Root dashboard chrome shell; exercised by screen stories.',
-  'apps/web/src/marketing/components/posthog-provider.tsx':
-    'Telemetry provider; intentionally disabled in the public catalog.',
-  'apps/web/src/marketing/components/google-analytics.tsx':
-    'Telemetry injection; intentionally disabled in the public catalog.',
   'apps/web/src/marketing/components/docs-layout.tsx':
     'Fumadocs layout wrapper; requires TanStack Start router context.',
   'apps/web/src/marketing/components/link.tsx':

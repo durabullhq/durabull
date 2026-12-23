@@ -28,6 +28,10 @@ dashboard: a value there wins. `DURABULL_CLOUD` was never set at Render before. 
 a rate limit of their own instead of one for all, and stops a start with the wrong encryption keys.
 `DURABULL_BACKGROUND_ENABLED=false` turns the jobs off.
 
+The public site asks the service for its analytics settings when a page opens, at `/api/site-config`.
+`POSTHOG_KEY` is the one the dashboard uses, and `GA_MEASUREMENT_ID` turns on Google Analytics. Without
+them nothing is loaded. Neither is part of the image, and both only count visits to `durabull.io`.
+
 The plan cannot be changed while the service is suspended. A resume starts the image from the table.
 
 ## Domains

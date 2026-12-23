@@ -10,6 +10,7 @@ import {
   effectiveMonthly,
   PRICING_FAQS,
 } from '@/marketing/lib/pricing'
+import { posthogReady } from '@/marketing/lib/site-analytics'
 import { FaqSection } from './faq'
 import { Eyebrow, Reveal } from './reveal'
 import { DrawnCheck, TiltCard } from './tilt-card'
@@ -123,9 +124,7 @@ export function V2PricingPlans() {
   const posthog = usePostHog()
 
   useEffect(() => {
-    if (posthog && (posthog as { __loaded?: boolean }).__loaded) {
-      posthog.capture('pricing_viewed', { page: '/pricing' })
-    }
+    void posthogReady.then(() => posthog.capture('pricing_viewed', { page: '/pricing' }))
   }, [posthog])
 
   return (

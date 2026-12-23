@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createGtagShim, isCanonicalAnalyticsHost } from './google-analytics'
 
-describe('MarketingGoogleAnalytics helpers', () => {
+describe('Google Analytics', () => {
   it('pushes an Arguments object (not a plain Array) to window.dataLayer for gtag.js compatibility', () => {
     const mockWindow = {} as Window
     const gtag = createGtagShim(mockWindow)

@@ -36,8 +36,8 @@ const config: StorybookConfig = {
       __DURABULL_APP_VERSION__: JSON.stringify('storybook'),
       __DURABULL_BUILD_ID__: JSON.stringify('public-preview'),
       __DURABULL_BUILD_TIME__: 'null',
-      'process.env.NEXT_PUBLIC_WEB_APP_URL': JSON.stringify('https://app.durabull.io'),
-      'process.env.NEXT_PUBLIC_SITE_URL': JSON.stringify('https://durabull.io'),
+      'process.env.PUBLIC_WEB_APP_URL': JSON.stringify('https://app.durabull.io'),
+      'process.env.PUBLIC_SITE_URL': JSON.stringify('https://durabull.io'),
     }
     config.esbuild = { ...config.esbuild, jsx: 'automatic', jsxImportSource: 'react' }
     config.build = { ...config.build, sourcemap: false }

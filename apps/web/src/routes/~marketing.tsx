@@ -1,18 +1,16 @@
 import { createFileRoute, Outlet } from '@tanstack/react-router'
-import { MarketingGoogleAnalytics } from '@/marketing/components/google-analytics'
-import { PostHogProvider } from '@/marketing/components/posthog-provider'
+import { useEffect } from 'react'
+import { startSiteAnalytics } from '@/marketing/lib/site-analytics'
 import MarketingErrorPage from '@/marketing/pages/error'
 import MarketingNotFoundPage from '@/marketing/pages/not-found'
 import fonts from '@/marketing/styles/fonts.css?url'
 import styles from '@/marketing/styles/marketing.css?url'
 
 function MarketingLayoutRoute() {
-  return (
-    <PostHogProvider>
-      <MarketingGoogleAnalytics />
-      <Outlet />
-    </PostHogProvider>
-  )
+  useEffect(() => {
+    void startSiteAnalytics()
+  }, [])
+  return <Outlet />
 }
 
 export const Route = createFileRoute('/~marketing')({

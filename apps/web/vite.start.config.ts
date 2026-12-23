@@ -183,10 +183,8 @@ export default defineConfig(({ command }) => {
   // local developer .env files commonly set APP_BASE_URL=http://localhost:5173.
   const first = (...keys: string[]) => keys.map((key) => process.env[key]?.trim()).find(Boolean)
   const publicEnvironment = {
-    WEB_APP_URL: first('NEXT_PUBLIC_WEB_APP_URL') || 'https://app.durabull.io',
-    SITE_URL: first('NEXT_PUBLIC_SITE_URL') || 'https://durabull.io',
-    POSTHOG_KEY: first('NEXT_PUBLIC_POSTHOG_KEY', 'POSTHOG_KEY') || '',
-    GA_MEASUREMENT_ID: first('NEXT_PUBLIC_GA_MEASUREMENT_ID', 'GA_MEASUREMENT_ID') || '',
+    WEB_APP_URL: first('PUBLIC_WEB_APP_URL') || 'https://app.durabull.io',
+    SITE_URL: first('PUBLIC_SITE_URL') || 'https://durabull.io',
   }
 
   if (
@@ -224,7 +222,7 @@ export default defineConfig(({ command }) => {
       __DURABULL_START__: 'true',
       ...Object.fromEntries(
         Object.entries(publicEnvironment).map(([name, value]) => [
-          `process.env.NEXT_PUBLIC_${name}`,
+          `process.env.PUBLIC_${name}`,
           JSON.stringify(value),
         ])
       ),

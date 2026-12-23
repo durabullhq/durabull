@@ -14,13 +14,11 @@ const repoRoot = resolve(webRoot, '../..')
 const docsRoot = docsDirectory()
 const outputRoot = resolve(webRoot, '.marketing-public')
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL?.trim() || 'https://durabull.io').replace(
+const SITE_URL = (process.env.PUBLIC_SITE_URL?.trim() || 'https://durabull.io').replace(/\/$/, '')
+const WEB_APP_URL = (process.env.PUBLIC_WEB_APP_URL?.trim() || 'https://app.durabull.io').replace(
   /\/$/,
   ''
 )
-const WEB_APP_URL = (
-  process.env.NEXT_PUBLIC_WEB_APP_URL?.trim() || 'https://app.durabull.io'
-).replace(/\/$/, '')
 const GITHUB_REPO_URL = 'https://github.com/durabullhq/durabull'
 
 const verifiedCompetitors = competitors.filter((item) => item.researchStatus !== 'limited')
