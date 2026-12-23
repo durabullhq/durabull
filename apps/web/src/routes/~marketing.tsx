@@ -1,17 +1,16 @@
 import { createFileRoute, Outlet } from '@tanstack/react-router'
-import { SiteAnalytics } from '@/marketing/components/site-analytics'
+import { useEffect } from 'react'
+import { startSiteAnalytics } from '@/marketing/lib/site-analytics'
 import MarketingErrorPage from '@/marketing/pages/error'
 import MarketingNotFoundPage from '@/marketing/pages/not-found'
 import fonts from '@/marketing/styles/fonts.css?url'
 import styles from '@/marketing/styles/marketing.css?url'
 
 function MarketingLayoutRoute() {
-  return (
-    <>
-      <SiteAnalytics />
-      <Outlet />
-    </>
-  )
+  useEffect(() => {
+    void startSiteAnalytics()
+  }, [])
+  return <Outlet />
 }
 
 export const Route = createFileRoute('/~marketing')({

@@ -1,5 +1,4 @@
 import posthog from 'posthog-js'
-import { useEffect } from 'react'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 import { isCanonicalAnalyticsHost, startGoogleAnalytics } from '@/marketing/lib/google-analytics'
 import { SITE_CONFIG_PATH, type SiteConfig } from '@/marketing/lib/site-config'
@@ -38,11 +37,4 @@ export async function startSiteAnalytics(hostname = window.location.hostname): P
   } catch {
     // The site works the same without analytics.
   }
-}
-
-export function SiteAnalytics() {
-  useEffect(() => {
-    void startSiteAnalytics()
-  }, [])
-  return null
 }
