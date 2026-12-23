@@ -329,7 +329,7 @@ jobs:
       NEXT_PUBLIC_GA_MEASUREMENT_ID: ${{ secrets.NEXT_PUBLIC_GA_MEASUREMENT_ID }}
     steps:
       - name: Refuse a release without the site's analytics IDs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.repository == 'durabullhq/durabull' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           for name in NEXT_PUBLIC_POSTHOG_KEY NEXT_PUBLIC_GA_MEASUREMENT_ID; do
             [ -n "${!name}" ] || { echo "::error::The repository secret $name is missing"; exit 1; }
