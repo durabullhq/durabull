@@ -1,6 +1,6 @@
 import { identifyUser, resetIdentity } from '@durabull/analytics/client'
 import { authClient } from '@durabull/auth/client'
-import { useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { appConfigQueryKey } from './use-app-config'
@@ -100,6 +100,12 @@ export function hasAuthError(result: AuthResponse): boolean {
 }
 
 /**
+ * The user whose sign-in each query client last refetched the app config for. Many components
+ * call useAuth at once, so a per-component ref would refetch once for each of them.
+ */
+const appConfigSyncedUserIds = new WeakMap<QueryClient, string>()
+
+/**
  * Convenience hook that provides the session with loading state
  * and auth methods with proper typing.
  */
@@ -108,7 +114,6 @@ export function useAuth() {
   const session = useSession()
   const queryClient = useQueryClient()
   const identifiedUserIdRef = useRef<string | null>(null)
-  const appConfigSyncUserIdRef = useRef<string | null>(null)
 
   const user = session.data?.user ?? null
   const sessionData = session.data?.session ?? null
@@ -136,15 +141,15 @@ export function useAuth() {
   // The server updates user.lastSignInAt during this request.
   useEffect(() => {
     if (!user) {
-      appConfigSyncUserIdRef.current = null
+      appConfigSyncedUserIds.delete(queryClient)
       return
     }
 
-    if (appConfigSyncUserIdRef.current === user.id) {
+    if (appConfigSyncedUserIds.get(queryClient) === user.id) {
       return
     }
 
-    appConfigSyncUserIdRef.current = user.id
+    appConfigSyncedUserIds.set(queryClient, user.id)
     void queryClient.invalidateQueries({ queryKey: appConfigQueryKey })
   }, [queryClient, user])
 

@@ -48,7 +48,7 @@ Behavior:
 - Returns `200` with JSON config on a successful request; middleware or initialization failures can still produce errors.
 - Works for both authenticated and unauthenticated requests.
 - In authless mode, returns authless/runtime flags from server env and mode.
-- If a valid signed-in user is present (non-authless mode), the API attempts to update that user's `lastSignInAt` timestamp before returning config.
+- If a valid signed-in user is present (non-authless mode), the API attempts to update that user's `lastSignInAt` timestamp before returning config. A timestamp less than five minutes old is left as it is.
 
 Response shape:
 

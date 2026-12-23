@@ -1,7 +1,6 @@
 import { isAllowedPosthogHostname } from '@durabull/analytics/server'
-import { getDatabaseMode, getDb, shouldUseEnvConnections, user } from '@durabull/dal'
+import { getDatabaseMode, shouldUseEnvConnections } from '@durabull/dal'
 import { env } from '@durabull/env'
-import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
@@ -14,6 +13,7 @@ import { getAuth } from './lib/auth'
 import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
 import { bootstrapServerAnalytics } from './lib/configure-server-analytics'
+import { touchUserLastSignIn } from './lib/last-sign-in'
 import { RedisUnavailableError } from './lib/redis'
 import { mountMcpWellKnownRoutes } from './mcp/auth/mount-well-known'
 import { mountMcpIngress } from './mcp/mount'
@@ -188,17 +188,6 @@ function getAppMode() {
     authless: config.authless,
     envConnections: config.envConnections,
     persistence: config.persistence,
-  }
-}
-
-async function touchUserLastSignIn(userId: string | undefined) {
-  if (!userId || isAuthlessMode()) return
-
-  try {
-    const db = await getDb()
-    await db.update(user).set({ lastSignInAt: new Date() }).where(eq(user.id, userId))
-  } catch (error) {
-    console.error('[app/config] Failed to update last_sign_in_at:', error)
   }
 }
 
