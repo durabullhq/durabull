@@ -32,7 +32,7 @@ The plan cannot be changed while the service is suspended. A resume starts the i
 
 ## Domains
 
-DNS is at Cloudflare, with the proxy on for all three names. No Worker is involved.
+DNS is at Cloudflare, with the proxy on for all three names.
 
 | Name | Where it goes |
 | --- | --- |
@@ -51,7 +51,7 @@ DNS is at Cloudflare, with the proxy on for all three names. No Worker is involv
 A merge to `main` runs `.github/workflows/ci.yml`:
 
 1. `render-image` builds the image and runs it the way Render does: health check, both surfaces,
-   compression, no public internal routes, one process, then a deploy with two releases side by side.
+   compression, one process, then a deploy with two releases side by side.
 2. `render-release` waits for every other check, publishes that same image as `cloud-<commit>`,
    skips it if `main` has moved on, and asks Render to deploy exactly this digest.
 3. It then waits until `app.durabull.io` answers with the new commit three times in a row and moves

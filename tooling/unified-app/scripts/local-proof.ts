@@ -6,16 +6,16 @@ import { createSiteHandler } from '../../../apps/web/server/site'
 import { exerciseApi } from './exercise-api'
 
 /**
- * Runs the exact image that Render serves today and the new one alternately
+ * Runs the last image from before the single container and the new one alternately
  * against the same database and Redis, and checks that nothing is lost either way.
  *
- * A small proxy plays Cloudflare's part: it uses the same routing code and the same
- * static files as the Worker, and forwards the rest to whichever container is running.
+ * A small proxy keeps one address for both: it serves the static files with the routing
+ * code of the product, and forwards the rest to whichever container is running.
  */
 
 const baseline =
   'ghcr.io/durabullhq/durabull@sha256:b280e203634e8c6eb439101f52ae7c06dcefeeb7e8681b8bc4992d1ec174dd56'
-const candidate = process.env.DURABULL_REVIEW_IMAGE || 'durabull-unified:review'
+const candidate = process.env.DURABULL_REVIEW_IMAGE || 'durabull-render:review'
 const scratch = await mkdtemp(join(tmpdir(), 'durabull-unified-'))
 const prefix = `durabull-unified-${crypto.randomUUID().slice(0, 8)}`
 const network = `${prefix}-net`,
@@ -202,7 +202,7 @@ try {
   }
   async function stop() {
     const began = Date.now()
-    await command(['docker', 'stop', '-t', '15', backend])
+    await command(['docker', 'stop', '-t', '30', backend])
     revisions.at(-1)!.stopMs = Date.now() - began
     await command(['docker', 'rm', backend])
     containers.delete(backend)
@@ -210,7 +210,7 @@ try {
   await start(baseline)
   await exerciseApi(origin, tlsRedisUrl, 'unused-local-token', {
     allowSelfSignedCerts: true,
-    runtimeName: 'exact Render baseline',
+    runtimeName: 'older image',
     async beforeSignOut(actor, connectionId) {
       const path = `/api/c/${connectionId}/queues/rollback-proof/jobs`
       const created = await actor(path, { name: 'retained', data: { rollback: true } })
@@ -353,7 +353,7 @@ try {
   })
   await exerciseApi(origin, tlsRedisUrl, 'unused-local-token', {
     allowSelfSignedCerts: true,
-    runtimeName: 'compiled backend behind the edge routing',
+    runtimeName: 'new image',
   })
   const email = `browser-${crypto.randomUUID()}@example.com`,
     browserPassword = `Proof-${crypto.randomUUID()}!`

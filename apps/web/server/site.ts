@@ -1,9 +1,8 @@
 /**
  * How public requests map to static files and to the backend.
  *
- * This module only uses web standards, so the exact same code decides in the
- * Cloudflare Worker, in the container that serves everything by itself on Render,
- * and in `server.ts` (local runs and tests).
+ * The exact same code decides in the container that runs on Render and in
+ * `server.ts` (local runs and tests).
  *
  * Files live under three prefixes:
  *   /assets/**  content-hashed bundles of both surfaces, shared
@@ -24,16 +23,10 @@ export interface SiteOptions {
   files: StaticFiles
   backend: (request: Request) => Response | Promise<Response>
   surfaceOf: (url: URL, request: Request) => Surface
-  /**
-   * The platform in front ends TLS and sends plain http to https itself, so every request
-   * arrives here as http. Redirecting those would never end.
-   */
-  tlsEndsBefore?: boolean
 }
 
 const APEX_HOST = 'durabull.io'
 const CANONICAL_HOSTS = new Set([APEX_HOST, 'app.durabull.io'])
-const PUBLIC_HOSTS = new Set([...CANONICAL_HOSTS, `www.${APEX_HOST}`])
 const BACKEND_PREFIXES = ['/api', '/mcp', '/.well-known', '/ingest']
 const HTML_TYPE = 'text/html; charset=utf-8'
 
@@ -107,7 +100,7 @@ function parseRange(header: string, size: number): ByteRange | 'unsatisfiable' |
   return start < size ? { start, end } : 'unsatisfiable'
 }
 
-/** Cloudflare serves static files whole; video playback in Safari needs byte ranges. */
+/** `files` answers with whole files; video playback in Safari needs byte ranges. */
 async function withRange(request: Request, file: Response): Promise<Response> {
   const requested = request.headers.get('Range')
   if (!requested || request.method !== 'GET' || file.status !== 200) return file
@@ -129,7 +122,7 @@ async function withRange(request: Request, file: Response): Promise<Response> {
   return new Response(slice, { status: 206, headers })
 }
 
-export function createSiteHandler({ files, backend, surfaceOf, tlsEndsBefore }: SiteOptions) {
+export function createSiteHandler({ files, backend, surfaceOf }: SiteOptions) {
   const serve = async (
     request: Request,
     key: string,
@@ -148,14 +141,6 @@ export function createSiteHandler({ files, backend, surfaceOf, tlsEndsBefore }: 
 
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
-    // Cloudflare hands over plain http as it is, so nobody else sends it to https.
-    if (!tlsEndsBefore && url.protocol === 'http:' && PUBLIC_HOSTS.has(url.hostname)) {
-      return new Response(null, {
-        status: 301,
-        headers: { Location: `https://${url.hostname}${url.pathname}${url.search}` },
-      })
-    }
-
     const surface = surfaceOf(url, request)
     if (surface === 'app' && isBackendPath(url.pathname)) return backend(request)
 

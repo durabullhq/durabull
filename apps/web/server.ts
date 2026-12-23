@@ -1,7 +1,7 @@
 /**
  * Runs the whole product in one Bun process: static files, dashboard and API.
- * Production splits the same parts between Cloudflare's edge and a container
- * (tooling/unified-app); this entry is for local runs and browser tests.
+ * Production runs the same parts in one container (tooling/unified-app); this
+ * entry is for local runs and browser tests.
  *
  * Needs `bun run build:edge` first. `localhost` serves the public site and
  * `127.0.0.1` the dashboard, unless DURABULL_MARKETING_HOSTS says otherwise.

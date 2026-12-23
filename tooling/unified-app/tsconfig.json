@@ -1,12 +1,10 @@
 {
-  // Also what `bun compile` checks the executable with. The Worker has its own.
+  // Also what `bun compile` checks the executable with.
   "extends": "../../apps/api/tsconfig.json",
   "compilerOptions": {
     "types": ["bun", "node"],
     "paths": {},
-    // Node.js runs scripts/copy-secrets.ts directly and needs full file names.
-    "noEmit": true,
-    "allowImportingTsExtensions": true
+    "noEmit": true
   },
   "include": ["server/**/*.ts", "scripts/**/*.ts", "demo/**/*.ts"]
 }

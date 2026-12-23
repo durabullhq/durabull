@@ -59,8 +59,7 @@
     "build:storybook": "turbo build --filter=@durabull/storybook",
     "test:storybook": "bun run --cwd apps/storybook test && bun run --cwd apps/storybook test:browser",
     "build:unified": "bun run --cwd tooling/unified-app build:image",
-    "test:unified": "bun run --cwd tooling/unified-app test:docker",
-    "deploy:cloudflare": "bun run --cwd tooling/unified-app deploy:cloudflare"
+    "test:unified": "bun run --cwd tooling/unified-app test:docker"
   },
   "engines": {
     "node": ">=20.19.0 || >=22.12.0"

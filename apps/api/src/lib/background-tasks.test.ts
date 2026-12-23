@@ -1,11 +1,9 @@
 import { expect, test } from 'bun:test'
 import {
   drainBackgroundTasks,
-  holdBackgroundOwnership,
   runGracefulShutdown,
   startBackgroundOwnership,
   trackBackgroundTask,
-  whenBackgroundOwner,
 } from './background-tasks'
 
 test('drain waits for in-flight and nested work before allowing database shutdown', async () => {
@@ -121,26 +119,4 @@ test('graceful shutdown still closes the database when a background task never s
   release()
   await hungTask
   await drainBackgroundTasks()
-})
-
-test('background jobs start right away, unless the host holds them back', async () => {
-  let starts = 0
-  const start = async () => {
-    starts += 1
-    if (starts === 2) throw new Error('database unreachable')
-  }
-  await whenBackgroundOwner(start)
-  expect(starts).toBe(1)
-
-  const release = holdBackgroundOwnership()
-  // Does not block: the server has to come up before it can be told to take over.
-  await whenBackgroundOwner(start, 1)
-  await Bun.sleep(5)
-  expect(starts).toBe(1)
-
-  release()
-  release()
-  await Bun.sleep(15)
-  // The first try failed, the second one succeeded, and nothing starts twice.
-  expect(starts).toBe(3)
 })
