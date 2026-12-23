@@ -20,10 +20,15 @@ async function open(hostname: string, answer: () => Response) {
 describe('analytics of the public site', () => {
   beforeEach(() => {
     vi.resetModules()
+    vi.stubEnv('PUBLIC_SITE_URL', 'https://durabull.io')
+    vi.stubEnv('PUBLIC_WEB_APP_URL', 'https://app.durabull.io')
     vi.mocked(posthog.init).mockClear()
     tag()?.remove()
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
 
   it('starts once, with what the server is configured for', async () => {
     const { ask, ready, startSiteAnalytics } = await open('durabull.io', () =>
