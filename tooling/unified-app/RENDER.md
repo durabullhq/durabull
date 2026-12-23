@@ -62,6 +62,13 @@ secret `CLOUD_DEPLOY_HOOK_URL` and the variable `RENDER_DEPLOY`. Unless the vari
 are published but not deployed. The job runs in the environment `production`, which only accepts
 `main`. A secret of the same name there would win over the repository's.
 
+Step 1 reads two more variables of the repository, again not of an environment:
+`NEXT_PUBLIC_POSTHOG_KEY` and `NEXT_PUBLIC_GA_MEASUREMENT_ID`. They are compiled into the public site,
+so a new value needs a new build, and setting them in Render's dashboard does nothing. If one is missing, the build for `main`
+fails and nothing is deployed. Pull requests, forks and local builds work without them; their site has
+no analytics. Every visitor's browser gets both values, so they are variables and not secrets, and
+GitHub prints them in the log of the build.
+
 Releases of the self-hosted image (`v*` tags) no longer touch the service.
 
 ## Going back

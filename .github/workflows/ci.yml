@@ -324,6 +324,21 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Without them the site is built without analytics, and nothing else would notice.
+      - name: Require the site's analytics IDs for a release
+        if: github.repository == 'durabullhq/durabull' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          missing=""
+          [ "$HAS_POSTHOG_KEY" = true ] || missing="$missing NEXT_PUBLIC_POSTHOG_KEY"
+          [ "$HAS_GA_MEASUREMENT_ID" = true ] || missing="$missing NEXT_PUBLIC_GA_MEASUREMENT_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::The public site would lose its analytics. Missing repository variables:$missing"
+            exit 1
+          fi
+        env:
+          HAS_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY != '' }}
+          HAS_GA_MEASUREMENT_ID: ${{ vars.NEXT_PUBLIC_GA_MEASUREMENT_ID != '' }}
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -349,6 +364,9 @@ jobs:
         run: bun run --cwd tooling/unified-app build:image --render
         env:
           DURABULL_BUILD_ID: ${{ github.sha }}
+          # Baked into the public site. The build works without them, but then has no analytics.
+          NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
+          NEXT_PUBLIC_GA_MEASUREMENT_ID: ${{ vars.NEXT_PUBLIC_GA_MEASUREMENT_ID }}
 
       - name: Run it like Render does, including a deploy
         run: bun tooling/unified-app/scripts/smoke.ts --render
