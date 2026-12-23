@@ -9,6 +9,8 @@
  *   /site/**    marketing pages and documentation, rendered at build time
  *   /app/**     the dashboard's single page application
  */
+import { readSiteConfig, SITE_CONFIG_PATH } from '../src/marketing/lib/site-config'
+
 export type Surface = 'site' | 'app'
 
 export interface StaticFiles {
@@ -197,6 +199,11 @@ export function createSiteHandler({ files, backend, surfaceOf }: SiteOptions) {
       return shell ?? new Response('Dashboard is not built', { status: 503 })
     }
 
+    if (pathname === SITE_CONFIG_PATH) {
+      return Response.json(readSiteConfig(process.env), {
+        headers: { ...headers, 'Cache-Control': 'no-store' },
+      })
+    }
     // `/v2/` was a public preview of the current home page.
     if (pathname === '/v2/') {
       return new Response(null, { status: 308, headers: { ...headers, Location: '/' } })

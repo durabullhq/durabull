@@ -68,6 +68,29 @@ describe('public site', () => {
     expect((await get('https://durabull.io/api/health')).status).toBe(404)
   })
 
+  test('tells the pages which analytics the server is configured for, at run time', async () => {
+    const names = ['POSTHOG_KEY', 'GA_MEASUREMENT_ID'] as const
+    const previous = names.map((name) => process.env[name])
+    const config = async () => {
+      const response = await get('https://durabull.io/api/site-config')
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      return response.json()
+    }
+    try {
+      for (const name of names) delete process.env[name]
+      expect(await config()).toEqual({ posthogKey: null, gaMeasurementId: null })
+      process.env.POSTHOG_KEY = ' phc_example '
+      process.env.GA_MEASUREMENT_ID = 'G-EXAMPLE'
+      expect(await config()).toEqual({ posthogKey: 'phc_example', gaMeasurementId: 'G-EXAMPLE' })
+    } finally {
+      names.forEach((name, index) => {
+        if (previous[index] === undefined) delete process.env[name]
+        else process.env[name] = previous[index]
+      })
+    }
+  })
+
   test('moves /ui and the retired /v2/ preview to addresses that work', async () => {
     const location = async (path: string) => {
       const response = await get(`https://durabull.io${path}`)

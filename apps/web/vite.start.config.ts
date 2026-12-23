@@ -185,8 +185,6 @@ export default defineConfig(({ command }) => {
   const publicEnvironment = {
     WEB_APP_URL: first('NEXT_PUBLIC_WEB_APP_URL') || 'https://app.durabull.io',
     SITE_URL: first('NEXT_PUBLIC_SITE_URL') || 'https://durabull.io',
-    POSTHOG_KEY: first('NEXT_PUBLIC_POSTHOG_KEY', 'POSTHOG_KEY') || '',
-    GA_MEASUREMENT_ID: first('NEXT_PUBLIC_GA_MEASUREMENT_ID', 'GA_MEASUREMENT_ID') || '',
   }
 
   if (

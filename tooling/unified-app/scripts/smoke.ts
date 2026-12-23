@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path'
 const POSTGRES = 'postgres:18-bookworm'
 const JOBS_STARTED = '[alert-monitor] Starting'
 const APP_HOST = 'app.example.com'
+const GA_MEASUREMENT_ID = 'G-SMOKETEST'
 /** Render's smallest paid instance. */
 const LIMITS = ['--memory', '512m', '--memory-swap', '512m', '--cpus', '0.5']
 const START_TIMEOUT_MS = 180_000
@@ -69,6 +70,7 @@ async function inLab(image: string, run: (lab: Lab) => Promise<void>): Promise<v
     DURABULL_REDIS_URL_ENCRYPTION_KEY: secret(),
     DURABULL_SECRET_ENCRYPTION_KEY: secret(),
     DURABULL_BILLING_ENABLED: 'false',
+    GA_MEASUREMENT_ID,
   }
 
   /** The image has neither a shell nor curl, so a second container asks the questions. */
@@ -176,6 +178,11 @@ export async function smoke(image: string, expectedBuildId: string): Promise<voi
       expect(packed.headers['content-encoding'] === 'br', `${host}/ is not compressed`)
     }
     expect(pages[0] !== pages[1], 'The public site and the dashboard are the same page')
+    const siteConfig = await visit(first.app, 'durabull.io', '/api/site-config')
+    expect(
+      siteConfig.status === 200 && JSON.parse(siteConfig.body).gaMeasurementId === GA_MEASUREMENT_ID,
+      `The public site does not get its settings: ${siteConfig.status} ${siteConfig.body}`
+    )
     const left = async (address: string) => {
       const answer = await visit(first.app, APP_HOST, '/api/app/version', {
         'cf-connecting-ip': address,

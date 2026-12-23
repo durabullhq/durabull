@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import { SITE_URL } from '@/marketing/lib/config'
 
 declare global {
@@ -31,25 +30,14 @@ export function createGtagShim(target: Window = window): (...args: unknown[]) =>
   }
 }
 
-export function MarketingGoogleAnalytics() {
-  const gaId = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim()
-  const enabled = process.env.NODE_ENV === 'production' && Boolean(gaId)
+export function startGoogleAnalytics(measurementId: string) {
+  const script = document.createElement('script')
+  script.id = 'durabull-google-analytics'
+  script.async = true
+  script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(measurementId)}`
+  document.head.append(script)
 
-  useEffect(() => {
-    if (!enabled || !gaId) return
-    if (!isCanonicalAnalyticsHost(window.location.hostname)) return
-    if (document.getElementById('durabull-google-analytics')) return
-
-    const script = document.createElement('script')
-    script.id = 'durabull-google-analytics'
-    script.async = true
-    script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}`
-    document.head.append(script)
-
-    window.gtag = createGtagShim(window)
-    window.gtag('js', new Date())
-    window.gtag('config', gaId)
-  }, [enabled, gaId])
-
-  return null
+  window.gtag = createGtagShim(window)
+  window.gtag('js', new Date())
+  window.gtag('config', measurementId)
 }
