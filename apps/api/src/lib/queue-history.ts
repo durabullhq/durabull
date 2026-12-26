@@ -24,21 +24,19 @@ const SAMPLE_RETENTION_MS = 27 * HOUR_MS
 const LATE_SAMPLE_MS = 10 * MINUTE_MS
 /** Newer samples are read as they are; older ones may only exist as hourly rows. */
 const SAMPLE_RANGE_MS = 25 * HOUR_MS
-const USUAL_ROLLUP_LOOKBACK_MS = 4 * HOUR_MS
 const WEEK_MS = 7 * DAY_MS
 
 /** Rows can be large, so deleting takes smaller steps than for health samples. */
 export const QUEUE_HISTORY_DELETE_BATCH = 500
 const MAX_DELETE_BATCHES = 40
 
-/** The first run after a start looks at every sample, in case earlier runs were missed. */
-let rolledUpOnce = false
+/** Hours before it have their rows. Zero after a start, in case earlier runs were missed. */
+let rolledUpUntil = 0
 
 /** Hourly: builds hourly rows, then removes samples and hourly rows that are too old. */
 export async function maintainQueueHistory(retentionDays: number, now = Date.now()): Promise<void> {
   const before = new Date(Math.floor((now - LATE_SAMPLE_MS) / HOUR_MS) * HOUR_MS)
-  const lookback = rolledUpOnce ? USUAL_ROLLUP_LOOKBACK_MS : SAMPLE_RETENTION_MS + 2 * HOUR_MS
-  const since = new Date(before.getTime() - lookback)
+  const since = new Date(rolledUpUntil)
   let failed = false
   for (const connectionId of await queueHistoryRepository.findConnectionsToRollUp(since, before)) {
     if (!mayContinueBackgroundWork()) return
@@ -49,7 +47,7 @@ export async function maintainQueueHistory(retentionDays: number, now = Date.now
       console.error(`[queue-history] Hourly rows failed for ${connectionId}:`, error)
     }
   }
-  rolledUpOnce = !failed
+  if (!failed) rolledUpUntil = before.getTime()
 
   // Without their hourly rows the samples are the only copy, so they stay for the next attempt.
   if (!failed) await deleteOlderThan(now - SAMPLE_RETENTION_MS, QUEUE_HISTORY_SAMPLE_MINUTES)
@@ -98,26 +96,35 @@ interface StoredRow {
   capturedAt: number
   /** Null when the row says nothing about the queue. */
   observation: Observation | null
-  gap: QueueHistoryGap | null
+  /** Why each count is missing or too small in this row, or null. */
+  gaps: Record<(typeof COUNTS)[number], QueueHistoryGap | null>
   uncountedQueues: number
 }
 
+const NO_GAPS = { added: null, completed: null, failures: null }
+
 function readQueueRow(row: QueueHistoryPointRow, knownSince: number | null): StoredRow {
   const capturedAt = row.capturedAt.getTime()
-  const nothing = { capturedAt, observation: null, gap: null, uncountedQueues: 0 }
+  const nothing = { capturedAt, observation: null, gaps: NO_GAPS, uncountedQueues: 0 }
   // Idle queues are not stored. A queue nobody knew at the time, or one beyond the limit, is not
   // stored either, and only the discovery date and the reach of the sample tell them apart.
   const idle = row.inScope && knownSince !== null && capturedAt >= knownSince
   if (row.value === null && !idle) return nothing
   const entry = decodeQueueHistoryEntry(row.value ?? '')
   if (!entry) return nothing
-  const count = (jobs: number, unknownSamples: number) => {
-    const known = row.countedSamples - unknownSamples
-    return known > 0 ? { jobs, seconds: (row.countedSeconds * known) / row.countedSamples } : null
+  const count = (jobs: number, unknownSeconds: number) => {
+    const seconds = row.countedSeconds - unknownSeconds
+    return seconds > 0 ? { jobs, seconds } : null
   }
+  const gap = (unknownSeconds: number) =>
+    unknownSeconds > 0 || entry.gap === 'incomplete' ? entry.gap : null
   return {
     capturedAt,
-    gap: entry.gap,
+    gaps: {
+      added: gap(entry.addedUnknown),
+      completed: gap(entry.completedUnknown),
+      failures: gap(entry.failuresUnknown),
+    },
     uncountedQueues: 0,
     observation: {
       capturedAt,
@@ -133,21 +140,25 @@ function readQueueRow(row: QueueHistoryPointRow, knownSince: number | null): Sto
 }
 
 function readTotalsRow(row: QueueHistoryTotalsRow): StoredRow {
-  const count = (jobs: number | null) =>
-    jobs === null || row.countedSeconds === 0 ? null : { jobs, seconds: row.countedSeconds }
+  const count = (jobs: number | null, seconds: number) =>
+    jobs === null || seconds === 0 ? null : { jobs, seconds }
   const capturedAt = row.capturedAt.getTime()
   return {
     capturedAt,
-    gap: null,
+    gaps: {
+      added: row.addedUnknownQueues > 0 ? 'untraceable' : null,
+      completed: row.completedUnknownQueues > 0 ? 'untraceable' : null,
+      failures: row.failuresUnknownQueues > 0 ? 'untraceable' : null,
+    },
     uncountedQueues: Math.max(row.completedUnknownQueues, row.failuresUnknownQueues),
     observation: {
       capturedAt,
       sampleCount: row.sampleCount,
       depths: row,
       counts: {
-        added: count(row.added),
-        completed: count(row.completed),
-        failures: count(row.failures),
+        added: count(row.added, row.addedSeconds),
+        completed: count(row.completed, row.completedSeconds),
+        failures: count(row.failures, row.failuresSeconds),
       },
     },
   }
@@ -160,11 +171,14 @@ interface Grid {
   bucketMs: number
 }
 
-/** Widens the buckets until the range fits the point budget with both ends included. */
+/**
+ * Widens the buckets until the range fits the point budget with both ends included. Rows from
+ * before `from` are not read, so a first bucket that could only hold such a row is left out.
+ */
 function buildGrid(from: number, to: number, targetPoints: number, stepMs: number): Grid {
   let bucketMs = Math.max(1, Math.ceil((to - from) / stepMs / targetPoints)) * stepMs
   while (true) {
-    const start = Math.floor(from / bucketMs) * bucketMs
+    const start = Math.floor((Math.ceil(from / stepMs) * stepMs) / bucketMs) * bucketMs
     const end = Math.floor(to / bucketMs) * bucketMs
     if ((end - start) / bucketMs + 1 <= targetPoints) return { start, end, bucketMs }
     bucketMs += stepMs
@@ -221,12 +235,20 @@ export interface QueueHistoryCount {
   reason: QueueHistoryGap | null
 }
 
-function countStatus(series: QueueHistoryPoint[], key: 'completed' | 'failed'): CountStatus {
-  const sampled = series.filter((point) => point.sampleCount > 0)
-  const known = sampled.filter((point) => point[`${key}PerMinute`] !== null)
-  if (known.length === 0) return 'unavailable'
-  // The first point after a start never has counts; that alone is not worth a remark.
-  return sampled.length - known.length > 1 ? 'partial' : 'available'
+/** From the least to the most important reason. */
+const GAP_ORDER: QueueHistoryGap[] = ['baseline', 'reset', 'incomplete', 'untraceable']
+
+function countAvailability(rows: StoredRow[], key: 'completed' | 'failures'): QueueHistoryCount {
+  const sampled = rows.filter((row) => row.observation !== null)
+  const missing = sampled.filter((row) => row.observation?.counts[key] === null)
+  const reason = sampled.reduce<QueueHistoryGap>((worst, { gaps }) => {
+    const gap = gaps[key] ?? 'baseline'
+    return GAP_ORDER.indexOf(gap) > GAP_ORDER.indexOf(worst) ? gap : worst
+  }, 'baseline')
+  if (missing.length === sampled.length) return { status: 'unavailable', reason }
+  // The first sample after a start never has counts; that alone is not worth a remark.
+  if (reason === 'baseline' && missing.length <= 1) return { status: 'available', reason: null }
+  return { status: 'partial', reason }
 }
 
 export type QueueHistoryComparison =
@@ -242,6 +264,8 @@ export type QueueHistoryComparison =
 
 export interface QueueHistoryOptions {
   connectionId: string
+  /** Which Redis and prefix the connection points to, see `queueHistorySource`. */
+  source: string
   /** Without a name, the totals of the connection. */
   queueName?: string
   from: Date
@@ -257,12 +281,12 @@ export interface QueueHistoryOptions {
 }
 
 export async function getQueueHistory(options: QueueHistoryOptions) {
-  const { connectionId, queueName } = options
+  const { connectionId, source, queueName } = options
   const [discovered, latest] = await Promise.all([
     queueName === undefined
       ? null
       : redisDiscoveredQueueRepository.findByConnectionAndName(connectionId, queueName),
-    queueHistoryRepository.findLatest(connectionId),
+    queueHistoryRepository.findLatest(connectionId, source),
   ])
   // Samples carry the start of their interval, so the first one may be dated before the discovery.
   const knownSince = discovered ? discovered.createdAt.getTime() - QUEUE_HISTORY_INTERVAL_MS : null
@@ -271,6 +295,7 @@ export async function getQueueHistory(options: QueueHistoryOptions) {
     if (toExclusive <= from) return []
     const range = {
       connectionId,
+      source,
       resolutionMinutes,
       from: new Date(from),
       toExclusive: new Date(toExclusive),
@@ -304,7 +329,9 @@ export async function getQueueHistory(options: QueueHistoryOptions) {
     (hourly ? QUEUE_HISTORY_ROLLUP_MINUTES : QUEUE_HISTORY_SAMPLE_MINUTES) * MINUTE_MS
   )
   const loadRange = hourly ? loadHourly : loadSamples
-  const rows = await loadRange(grid.start, grid.end + grid.bucketMs)
+  // Never before `from`, where the plan's window begins, even if the first bucket does.
+  const firstRow = Math.max(grid.start, from)
+  const rows = await loadRange(firstRow, grid.end + grid.bucketMs)
 
   // The current bucket stays empty for the first minutes. While samples arrive that is no gap.
   const latestAt = latest?.capturedAt.getTime() ?? null
@@ -317,22 +344,13 @@ export async function getQueueHistory(options: QueueHistoryOptions) {
     : comparison
   if (comparing) {
     const offsetMs = comparison.offsetDays * DAY_MS
-    const earlier = await loadRange(grid.start - offsetMs, grid.end + grid.bucketMs - offsetMs)
+    const earlier = await loadRange(firstRow - offsetMs, grid.end + grid.bucketMs - offsetMs)
     // Moved forward before they are put into buckets, because a bucket may not divide the offset.
     previous = { ...comparison, series: toSeries(earlier, grid, offsetMs) }
   }
 
   const sampledBuckets = series.filter((point) => point.sampleCount > 0).length
   const uncountedQueues = rows.reduce((most, row) => Math.max(most, row.uncountedQueues), 0)
-  const untraceable = uncountedQueues > 0 || rows.some((row) => row.gap === 'untraceable')
-  const availability = (key: 'completed' | 'failed'): QueueHistoryCount => {
-    const status = countStatus(series, key)
-    if (status === 'available' && uncountedQueues === 0) return { status, reason: null }
-    return {
-      status: status === 'available' ? 'partial' : status,
-      reason: untraceable ? 'untraceable' : 'baseline',
-    }
-  }
   const sampledThrough = latest?.sampledThrough ?? null
   return {
     collectionEnabled: isQueueHistoryEnabled(),
@@ -358,8 +376,8 @@ export async function getQueueHistory(options: QueueHistoryOptions) {
       totalBuckets: series.length,
       sampledBuckets,
     },
-    completed: availability('completed'),
-    failed: availability('failed'),
+    completed: countAvailability(rows, 'completed'),
+    failed: countAvailability(rows, 'failures'),
     /** Queues of the connection whose finished jobs could not be counted at some point. */
     uncountedQueues,
     series,
@@ -368,7 +386,7 @@ export async function getQueueHistory(options: QueueHistoryOptions) {
 }
 
 /**
- * The same weekdays one week earlier, or two for ranges beyond a week, so that weekends meet
+ * The same weekdays one week earlier (full days of 24 hours, so an hour off after a clock change), or two for ranges beyond a week, so that weekends meet
  * weekends. Only offered when all of the earlier period lies inside the visible window.
  */
 function planComparison(
@@ -388,6 +406,6 @@ function planComparison(
 
 export const __queueHistoryTestUtils = {
   reset: () => {
-    rolledUpOnce = false
+    rolledUpUntil = 0
   },
 }

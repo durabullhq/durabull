@@ -755,6 +755,7 @@ describe('Cloud billing', () => {
         connectionId: connection.id,
         resolutionMinutes: 60,
         capturedAt: hoursAgo(hours),
+        source: 'test',
         queueCount: 0,
         sampledQueues: 0,
         waiting: 0,

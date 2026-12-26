@@ -535,6 +535,8 @@ const app = new Hono()
       await readQueueHistory({
         organizationId,
         connectionId: c.get('connectionId'),
+        connectionUrl: c.get('connectionUrl'),
+        connectionPrefix: c.get('connectionPrefix'),
         queueName,
         query: c.req.valid('query'),
       })

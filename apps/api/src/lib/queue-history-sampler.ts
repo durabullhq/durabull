@@ -5,6 +5,7 @@ import {
   type QueueHistoryEntry,
   queueHistoryKey,
   queueHistoryRepository,
+  queueHistorySource,
   type RedisConnection,
   redisDiscoveredQueueRepository,
 } from '@durabull/dal'
@@ -13,6 +14,7 @@ import type { Redis } from 'ioredis'
 import { backgroundFence, mayContinueBackgroundWork } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
 import {
+  isReadable,
   parseQueueReading,
   QUEUE_READING_SCRIPT,
   type QueueReading,
@@ -27,11 +29,17 @@ import { getRedis } from './redis'
 export const QUEUE_HISTORY_INTERVAL_MS = QUEUE_HISTORY_SAMPLE_MINUTES * 60_000
 /** Queues per connection. Beyond it, the first ones in byte order of their names are sampled. */
 export const MAX_SAMPLED_QUEUES = 2_000
-/** One script call blocks the customer's Redis for about half a millisecond with this many. */
+/**
+ * One script call blocks the customer's Redis for less than a millisecond with this many, or two to
+ * three if the options of every waiting job are large and delayed.
+ */
 const QUEUES_PER_SCRIPT = 25
 /** Between two round trips the deadline and the job lease are checked. */
 const SCRIPTS_PER_ROUND_TRIP = 10
+/** Includes connecting. A sample that takes longer is left out, so totals never dip by accident. */
 const TIME_BUDGET_MS = 5_000
+/** A Redis that is too slow twice in a row is asked for fewer queues, but not for less than this. */
+const MIN_SAMPLED_QUEUES = QUEUES_PER_SCRIPT * SCRIPTS_PER_ROUND_TRIP
 /** Counters are compared over at most this time. After a longer pause, the chart shows a gap. */
 const MAX_COUNTED_MS = 3 * QUEUE_HISTORY_INTERVAL_MS
 
@@ -46,8 +54,12 @@ interface ConnectionState {
   slot: number
   readAt: number
   readings: Map<string, TimedReading>
-  /** Cluster proxies refuse scripts whose keys belong to different slots. */
+  /** Cluster proxies refuse scripts whose keys belong to different slots, ACLs forbidden keys. */
   oneQueuePerScript: boolean
+  /** Lowered while Redis is too slow for all queues. */
+  queueLimit: number
+  /** Samples in a row that ran out of time. */
+  timeouts: number
 }
 
 const states = new Map<string, ConnectionState>()
@@ -89,7 +101,7 @@ export async function sampleQueueHistory(probe: QueueHistoryProbe): Promise<void
     if (!connection || probe.unreachable || !mayContinueBackgroundWork()) return
     const now = Date.now()
     const slot = slotOf(connection.id, now)
-    const source = `${connection.url}\n${connection.prefix}`
+    const source = queueHistorySource(connection.url, connection.prefix)
     let state = states.get(connection.id)
     if (state?.source !== source) state = undefined
     if (state?.slot === slot) return
@@ -101,23 +113,22 @@ export async function sampleQueueHistory(probe: QueueHistoryProbe): Promise<void
       readAt: state?.readAt ?? 0,
       readings: state?.readings ?? new Map(),
       oneQueuePerScript: state?.oneQueuePerScript ?? false,
+      queueLimit: state?.queueLimit ?? MAX_SAMPLED_QUEUES,
+      timeouts: state?.timeouts ?? 0,
     })
 
-    const names = await queueHistoryRepository.listQueueNames(connection.id, MAX_SAMPLED_QUEUES + 1)
+    const limit = state?.queueLimit ?? MAX_SAMPLED_QUEUES
+    const names = await queueHistoryRepository.listQueueNames(connection.id, limit + 1)
     if (names.length === 0) return
     const queueCount =
-      names.length > MAX_SAMPLED_QUEUES
+      names.length > limit
         ? await redisDiscoveredQueueRepository.countByConnection(connection.id)
         : names.length
 
-    redis ??= await getRedis(
-      connection.id,
-      connection.url,
-      connection.name,
-      toRedisConnectionOptions(connection.allowSelfSignedCerts),
-      { cache: false }
-    )
-    await sampleQueues(connection, redis, names.slice(0, MAX_SAMPLED_QUEUES), {
+    const deadline = Date.now() + TIME_BUDGET_MS
+    redis ??= await connectInTime(connection, deadline)
+    await sampleQueues(connection, redis, names.slice(0, limit), {
+      deadline,
       queueCount,
       previous: state && now - state.readAt <= MAX_COUNTED_MS ? state : null,
       slot,
@@ -133,36 +144,62 @@ export async function sampleQueueHistory(probe: QueueHistoryProbe): Promise<void
   }
 }
 
+async function connectInTime(connection: RedisConnection, deadline: number): Promise<Redis> {
+  const connecting = getRedis(
+    connection.id,
+    connection.url,
+    connection.name,
+    toRedisConnectionOptions(connection.allowSelfSignedCerts),
+    { cache: false }
+  )
+  try {
+    return await withinTime(connecting, deadline - Date.now())
+  } catch (error) {
+    // A client that arrives after all has no other owner.
+    connecting.then(
+      (late) => late.disconnect(false),
+      () => {}
+    )
+    throw error
+  }
+}
+
 async function sampleQueues(
   connection: RedisConnection,
   redis: Redis,
   names: string[],
-  options: { queueCount: number; previous: ConnectionState | null; slot: number }
+  options: {
+    queueCount: number
+    previous: ConnectionState | null
+    slot: number
+    deadline: number
+  }
 ): Promise<void> {
-  const { previous } = options
+  const { previous, deadline } = options
   const state = states.get(connection.id)
   if (!state) return
-  const deadline = Date.now() + TIME_BUDGET_MS
+  const startedAt = Date.now()
   const keys = names.map(queueHistoryKey)
-  const readings: Array<TimedReading | null> = []
+  /** Null: the queue does not exist. Undefined: its keys could not be read. */
+  const readings: Array<TimedReading | null | undefined> = []
   let answered = false
   let lastError: Error | null = null
 
   while (readings.length < names.length) {
     const batchSize = state.oneQueuePerScript ? 1 : QUEUES_PER_SCRIPT
     const start = readings.length
-    // Losing the race against the clock keeps what was read: the names are sorted, so the sample
-    // then covers the queues up to a certain name, exactly like one that reached the limit.
-    if (start > 0 && Date.now() >= deadline) break
     if (!mayContinueBackgroundWork()) return
     const end = Math.min(names.length, start + QUEUES_PER_SCRIPT * SCRIPTS_PER_ROUND_TRIP)
     const batches: ScriptBatch[] = []
     for (let from = start; from < end; from += batchSize) {
       const to = Math.min(end, from + batchSize)
-      const before = keys.slice(from, to).flatMap((key) => previous?.readings.get(key)?.at ?? [])
+      const before = keys.slice(from, to).map((key) => previous?.readings.get(key)?.at)
+      // Usually one time for all. A queue without a reading is not counted, so any will do.
+      const usual = before.find((at) => at !== undefined) ?? 0
+      const since = before.map((at) => at ?? usual)
       batches.push({
         names: names.slice(from, to),
-        since: before.length > 0 ? Math.min(...before) : Date.now(),
+        since: since.every((at) => at === usual) ? [usual] : since,
       })
     }
     let replies: ScriptReply[]
@@ -172,20 +209,25 @@ async function sampleQueues(
         deadline - Date.now()
       )
     } catch (error) {
-      if (start > 0 && error instanceof SampleTimeoutError) break
+      if (error instanceof SampleTimeoutError) askForLess(state, start)
       throw error
     }
-    if (!state.oneQueuePerScript && replies.some(([error]) => isCrossSlot(error))) {
+    const refused = replies.some(([error]) => isKeyRefusal(error))
+    if (refused && !state.oneQueuePerScript) {
       state.oneQueuePerScript = true
       continue
     }
+    // Loading, busy, out of memory: whatever the rest says, the totals would be wrong.
+    const failure = replies.find(([error]) => error && !isKeyRefusal(error))?.[0]
+    if (failure) throw failure
     replies.forEach(([error, reply], index) => {
       const [time, ...lines] = Array.isArray(reply) ? reply : []
       if (error) lastError = error
       else answered = true
       batches[index]?.names.forEach((_, queue) => {
         const reading = parseQueueReading(lines[queue])
-        readings.push(reading && { ...reading, at: Number(time) })
+        if (reading) readings.push({ ...reading, at: Number(time) })
+        else readings.push(isReadable(lines[queue]) ? null : undefined)
       })
     })
   }
@@ -193,36 +235,41 @@ async function sampleQueues(
   if (!answered) throw lastError ?? new Error('Redis did not answer')
 
   const readAt = Date.now()
-  const sampled = names.slice(0, readings.length)
+  state.timeouts = 0
+  if (state.queueLimit < MAX_SAMPLED_QUEUES && readAt - startedAt < TIME_BUDGET_MS / 4) {
+    state.queueLimit = Math.min(MAX_SAMPLED_QUEUES, state.queueLimit * 2)
+  }
+  const elapsedMs = previous ? readAt - previous.readAt : 0
+  const countedSeconds = previous ? Math.max(1, Math.round(elapsedMs / 1000)) : 0
   const totals = new SampleTotals()
   const queues: Record<string, string> = {}
   const current = new Map<string, TimedReading>()
-  sampled.forEach((_, index) => {
-    const reading = readings[index]
+  readings.forEach((reading, index) => {
     const key = keys[index]
     let entry: QueueHistoryEntry | null = null
     if (reading) {
       current.set(key, reading)
-      entry = toHistoryEntry(reading, previous ? previous.readings.get(key) : null)
+      const before = previous ? previous.readings.get(key) : null
+      entry = toHistoryEntry(reading, before, countedSeconds)
       totals.add(entry)
+    } else if (reading === undefined) {
+      totals.addUnreadable()
     }
     const encoded = encodeQueueHistoryEntry(entry)
     if (encoded !== '') queues[key] = encoded
   })
 
-  const elapsedMs = previous ? readAt - previous.readAt : 0
   Object.assign(state, { readAt, readings: current })
   await queueHistoryRepository.record(
     {
       connectionId: connection.id,
       capturedAt: new Date(options.slot * QUEUE_HISTORY_INTERVAL_MS),
-      countedSamples: previous ? 1 : 0,
-      countedSeconds: previous ? Math.max(1, Math.round(elapsedMs / 1000)) : 0,
+      source: state.source,
+      countedSeconds,
       queueCount: options.queueCount,
-      sampledQueues: sampled.length,
-      sampledThrough:
-        sampled.length < options.queueCount ? (sampled[sampled.length - 1] ?? null) : null,
-      ...totals.toColumns(previous !== null),
+      sampledQueues: names.length,
+      sampledThrough: names.length < options.queueCount ? (names.at(-1) ?? null) : null,
+      ...totals.toColumns(countedSeconds),
       queues,
     },
     backgroundFence()
@@ -232,7 +279,9 @@ async function sampleQueues(
 class SampleTotals {
   private readonly sums = { waiting: 0, delayed: 0, active: 0, failed: 0 }
   private readonly counts = { added: 0, completed: 0, failures: 0 }
+  /** Queues that make a total too small, apart from new ones, which nobody misses. */
   private readonly unknown = { added: 0, completed: 0, failures: 0 }
+  private readonly missing = { added: false, completed: false, failures: false }
   private oldest: number | null = null
 
   add(entry: QueueHistoryEntry): void {
@@ -241,23 +290,40 @@ class SampleTotals {
     }
     for (const key of ['added', 'completed', 'failures'] as const) {
       this.counts[key] += entry[key]
-      this.unknown[key] += entry[`${key}Unknown`]
+      const missing = entry[`${key}Unknown`] > 0
+      if (missing) this.missing[key] = true
+      const understated = key !== 'added' && entry.gap === 'incomplete'
+      if ((missing && entry.gap !== 'baseline') || understated) this.unknown[key] += 1
     }
     if (entry.oldestWaitingSeconds !== null) {
       this.oldest = Math.max(this.oldest ?? 0, entry.oldestWaitingSeconds)
     }
   }
 
-  toColumns(counted: boolean) {
+  addUnreadable(): void {
+    for (const key of ['added', 'completed', 'failures'] as const) {
+      this.missing[key] = true
+      this.unknown[key] += 1
+    }
+  }
+
+  toColumns(countedSeconds: number) {
     // "0 completed" next to a queue that could not be counted would read as "nothing happened".
     const total = (key: 'added' | 'completed' | 'failures') =>
-      !counted || (this.counts[key] === 0 && this.unknown[key] > 0) ? null : this.counts[key]
+      countedSeconds === 0 || (this.counts[key] === 0 && this.missing[key])
+        ? null
+        : this.counts[key]
+    const seconds = (count: number | null) => (count === null ? 0 : countedSeconds)
+    const [added, completed, failures] = [total('added'), total('completed'), total('failures')]
     return {
       ...this.sums,
       oldestWaitingSeconds: this.oldest,
-      added: total('added'),
-      completed: total('completed'),
-      failures: total('failures'),
+      added,
+      completed,
+      failures,
+      addedSeconds: seconds(added),
+      completedSeconds: seconds(completed),
+      failuresSeconds: seconds(failures),
       addedUnknownQueues: this.unknown.added,
       completedUnknownQueues: this.unknown.completed,
       failuresUnknownQueues: this.unknown.failures,
@@ -267,7 +333,8 @@ class SampleTotals {
 
 interface ScriptBatch {
   names: string[]
-  since: number
+  /** One time for all of the names, or one for each. */
+  since: number[]
 }
 
 type ScriptReply = [error: Error | null, result: unknown]
@@ -281,8 +348,8 @@ async function runScripts(
     const pipeline = redis.pipeline()
     for (const { names, since } of selected) {
       const keys = names.map((name) => `${prefix}:${name}:`)
-      if (command === 'evalsha') pipeline.evalsha(SCRIPT_SHA, keys.length, ...keys, since)
-      else pipeline.eval(QUEUE_READING_SCRIPT, keys.length, ...keys, since)
+      if (command === 'evalsha') pipeline.evalsha(SCRIPT_SHA, keys.length, ...keys, ...since)
+      else pipeline.eval(QUEUE_READING_SCRIPT, keys.length, ...keys, ...since)
     }
     return ((await pipeline.exec()) ?? []) as ScriptReply[]
   }
@@ -303,8 +370,17 @@ async function runScripts(
   return replies
 }
 
-function isCrossSlot(error: Error | null): boolean {
-  return error !== null && /CROSSSLOT|same slot/i.test(error.message)
+/** Refused because of its keys, not because scripts are forbidden: single queues may work. */
+function isKeyRefusal(error: Error | null): boolean {
+  if (!error) return false
+  if (/CROSSSLOT|same slot/i.test(error.message)) return true
+  return /^NOPERM/.test(error.message) && !/permissions? to run/i.test(error.message)
+}
+
+function askForLess(state: ConnectionState, reached: number): void {
+  state.timeouts += 1
+  if (state.timeouts < 2) return
+  state.queueLimit = Math.max(MIN_SAMPLED_QUEUES, Math.floor(reached * 0.8))
 }
 
 class SampleTimeoutError extends Error {

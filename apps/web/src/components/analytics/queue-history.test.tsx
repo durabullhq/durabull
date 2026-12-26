@@ -150,7 +150,7 @@ describe('QueueHistoryView', () => {
       })
     )
     const note = screen.getByTestId('queue-history-counts')
-    expect(note.textContent).toContain('The number of completed jobs is not available.')
+    expect(note.textContent).toContain('The number of completed jobs is not known.')
     expect(note.textContent).toContain('removeOnComplete')
     expect(screen.getByText('not available')).toBeTruthy()
     await waitFor(() => expect(container.querySelectorAll('.recharts-line-curve').length).toBe(7))
@@ -172,8 +172,30 @@ describe('QueueHistoryView', () => {
       }),
       { scope: 'connection' }
     )
-    expect(screen.getByTestId('queue-history-counts').textContent).toContain('In 2 queues, jobs')
+    expect(screen.getByTestId('queue-history-counts').textContent).toContain('In 2 queues, more')
     expect(screen.getByText('2,000 of 5,000 queues are recorded.')).toBeTruthy()
+  })
+
+  it('says when counts may be too low, and when Redis was too slow for all queues', () => {
+    const incomplete = { status: 'partial', reason: 'incomplete' } as const
+    view(
+      response({
+        completed: incomplete,
+        failed: incomplete,
+        coverage: {
+          limit: 2_000,
+          queueCount: 1_500,
+          sampledQueues: 800,
+          sampledThrough: 'm',
+          included: true,
+        },
+      }),
+      { scope: 'connection' }
+    )
+    const note = screen.getByTestId('queue-history-counts').textContent
+    expect(note).toContain('Some completed and failed jobs may not be counted.')
+    expect(note).toContain('only some of them keep metrics')
+    expect(screen.getByText(/answered too slowly/)).toBeTruthy()
   })
 
   it('compares with the earlier week and marks the change', async () => {

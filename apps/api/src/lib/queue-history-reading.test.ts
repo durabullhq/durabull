@@ -16,8 +16,11 @@ function reading(overrides: Partial<QueueReading> = {}): QueueReading {
     jobCounter: 100,
     metricsCompleted: null,
     metricsFailed: null,
-    keptCompleted: 0,
-    keptFailed: 0,
+    completed: 0,
+    recentCompleted: 0,
+    recentFailed: 0,
+    aheadCompleted: 0,
+    aheadFailed: 0,
     oldestWaitingSeconds: null,
     ...overrides,
   }
@@ -25,7 +28,7 @@ function reading(overrides: Partial<QueueReading> = {}): QueueReading {
 
 describe('queue history reading', () => {
   it('adds up the lists of jobs that wait and tells missing keys from zeros', () => {
-    expect(parseQueueReading('3 1 2 4 5 6 7 -1 -1 0 8 9 1 60')).toEqual({
+    expect(parseQueueReading('3 1 2 4 5 6 7 -1 -1 0 8 9 1 20 3 4 60')).toEqual({
       waiting: 6,
       delayed: 4,
       active: 5,
@@ -34,16 +37,19 @@ describe('queue history reading', () => {
       jobCounter: null,
       metricsCompleted: null,
       metricsFailed: 0,
-      keptCompleted: 8,
-      keptFailed: 9,
+      completed: 20,
+      recentCompleted: 8,
+      recentFailed: 9,
+      aheadCompleted: 3,
+      aheadFailed: 4,
       oldestWaitingSeconds: 60,
     })
   })
 
   it('treats a queue without keys and an unreadable one as absent, not as empty', () => {
-    expect(parseQueueReading('0 0 0 0 0 0 0 -1 -1 -1 0 0 0 -1')).toBeNull()
-    expect(parseQueueReading('0 0 0 0 0 0 0 -1 -1 -1 0 0 1 -1')).not.toBeNull()
-    for (const broken of ['', undefined, null, '1 2', 'a b c d e f g h i j k l m n']) {
+    expect(parseQueueReading('0 0 0 0 0 0 0 -1 -1 -1 0 0 0 0 0 0 -1')).toBeNull()
+    expect(parseQueueReading('0 0 0 0 0 0 0 -1 -1 -1 0 0 1 0 0 0 -1')).not.toBeNull()
+    for (const broken of ['', undefined, null, '1 2', 'a b c d e f g h i j k l m n o p q']) {
       expect(parseQueueReading(broken)).toBeNull()
     }
   })
@@ -66,7 +72,7 @@ describe('queue history reading', () => {
     expect(
       measureThroughput(
         reading({ waiting: 10 }),
-        reading({ jobCounter: 150, waiting: 20, keptCompleted: 38, keptFailed: 2, failed: 2 })
+        reading({ jobCounter: 150, waiting: 20, completed: 38, recentFailed: 2, failed: 2 })
       )
     ).toEqual({ added: 50, completed: 38, failures: 2, gap: null })
   })
@@ -89,23 +95,93 @@ describe('queue history reading', () => {
     ).toBeNull()
   })
 
-  it('still knows the failures when only completed jobs are removed', () => {
+  it('does not guess how many of the jobs that are gone had failed', () => {
     expect(
       measureThroughput(
         reading({ failed: 4 }),
-        reading({ jobCounter: 150, failed: 6, keptFailed: 2 })
+        reading({ jobCounter: 150, failed: 6, recentFailed: 2 })
       )
-    ).toMatchObject({ completed: null, failures: 2 })
+    ).toMatchObject({ completed: null, failures: null, gap: 'untraceable' })
   })
 
   it('does not trust a failed set that may have been capped', () => {
     expect(
-      measureThroughput(reading(), reading({ jobCounter: 150, failed: 10, keptFailed: 10 }))
+      measureThroughput(reading(), reading({ jobCounter: 150, failed: 10, recentFailed: 10 }))
     ).toMatchObject({ failures: null, gap: 'untraceable' })
   })
 
   it('does not report zero when retried jobs finished and were removed', () => {
     expect(measureThroughput(reading({ failed: 5 }), reading({ failed: 0 })).completed).toBeNull()
+  })
+
+  it('never reports zero failures when failed jobs were removed', () => {
+    // 1,000 jobs, 20 of them failed and are gone.
+    expect(
+      measureThroughput(
+        reading(),
+        reading({ jobCounter: 1_100, completed: 980, recentCompleted: 980 })
+      )
+    ).toEqual({ added: 1_000, completed: 980, failures: null, gap: 'untraceable' })
+    // Both are removed, and an older failed job says nothing about the new ones.
+    expect(
+      measureThroughput(reading({ failed: 1 }), reading({ jobCounter: 200, failed: 1 }))
+    ).toEqual({ added: 100, completed: null, failures: null, gap: 'untraceable' })
+  })
+
+  it('uses the higher count when only some workers keep metrics, and says so if both miss', () => {
+    const before = reading({ metricsCompleted: 0 })
+    const after = { jobCounter: 1_100, metricsCompleted: 500 }
+    expect(measureThroughput(before, reading({ ...after, completed: 1_000 }))).toEqual({
+      added: 1_000,
+      completed: 1_000,
+      failures: 0,
+      gap: null,
+    })
+    expect(measureThroughput(before, reading(after))).toEqual({
+      added: 1_000,
+      completed: 500,
+      failures: null,
+      gap: 'incomplete',
+    })
+  })
+
+  it('counts jobs of workers whose clocks run ahead once', () => {
+    const first = reading({ completed: 100, recentCompleted: 100, aheadCompleted: 40 })
+    // The 40 are still later than the first reading, and 60 new ones were added.
+    const second = reading({ jobCounter: 160, completed: 160, recentCompleted: 100 })
+    expect(measureThroughput(first, second)).toMatchObject({ completed: 60, gap: null })
+  })
+
+  it('does not lose jobs of workers whose clocks are behind', () => {
+    const second = reading({ jobCounter: 160, completed: 160, recentCompleted: 45 })
+    expect(measureThroughput(reading({ completed: 100 }), second)).toMatchObject({
+      completed: 60,
+      gap: null,
+    })
+  })
+
+  it('follows failed jobs that were retried', () => {
+    const before = reading({ failed: 5 })
+    expect(measureThroughput(before, reading({ failed: 1, completed: 4 }))).toMatchObject({
+      completed: 4,
+      gap: null,
+    })
+    // One of the five finished and was removed.
+    expect(measureThroughput(before, reading({ failed: 0, completed: 4 }))).toMatchObject({
+      completed: null,
+      gap: 'untraceable',
+    })
+  })
+
+  it('counts on when a capped set of finished jobs stays as large as it was', () => {
+    const before = reading({ completed: 1_000, failed: 5_000 })
+    const after = { completed: 1_000, recentCompleted: 90, failed: 5_000, recentFailed: 10 }
+    expect(measureThroughput(before, reading({ jobCounter: 200, ...after }))).toEqual({
+      added: 100,
+      completed: 90,
+      failures: 10,
+      gap: null,
+    })
   })
 
   it('reports a true zero for a queue in which nothing happened', () => {
@@ -126,14 +202,14 @@ describe('queue history reading', () => {
   })
 
   it('marks counts as unknown for a queue that is new to an otherwise complete sample', () => {
-    expect(toHistoryEntry(reading({ waiting: 1 }), undefined)).toMatchObject({
+    expect(toHistoryEntry(reading({ waiting: 1 }), undefined, 300)).toMatchObject({
       waiting: 1,
-      addedUnknown: 1,
-      completedUnknown: 1,
-      failuresUnknown: 1,
+      addedUnknown: 300,
+      completedUnknown: 300,
+      failuresUnknown: 300,
       gap: 'baseline',
     })
     // The row itself says that nothing in it could be counted.
-    expect(toHistoryEntry(reading(), null)).toMatchObject({ addedUnknown: 0, gap: null })
+    expect(toHistoryEntry(reading(), null, 0)).toMatchObject({ addedUnknown: 0, gap: null })
   })
 })

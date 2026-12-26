@@ -14,6 +14,7 @@ import {
   getDb,
   organization,
   queueHistoryRepository,
+  queueHistorySource,
   type RedisConnection,
   redisConnectionRepository,
   redisDiscoveredQueue,
@@ -1265,7 +1266,7 @@ describe('alert monitor', () => {
         evalsha: () => {},
         exec: async () => {
           order.push('queues')
-          return [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 60']]]
+          return [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 0 0 0 60']]]
         },
       }),
       disconnect: () => order.push('closed'),
@@ -1277,7 +1278,10 @@ describe('alert monitor', () => {
     await __alertMonitorTestUtils.runPollCycle()
     expect(order).toEqual(['info', 'queues', 'closed'])
     expect(getRedis).toHaveBeenCalledTimes(1)
-    const stored = await queueHistoryRepository.findLatest(testConnectionId)
+    const stored = await queueHistoryRepository.findLatest(
+      testConnectionId,
+      queueHistorySource('redis://localhost:6379/0', 'bull')
+    )
     expect(stored).toMatchObject({ waiting: 3, active: 1, oldestWaitingSeconds: 60 })
 
     // The next poll belongs to the same five minutes.
@@ -1291,6 +1295,50 @@ describe('alert monitor', () => {
     order.length = 0
     await __alertMonitorTestUtils.runPollCycle()
     expect(order).toEqual([])
+  })
+
+  it('samples queues when INFO is refused, but not when Redis does not answer', async () => {
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(
+      testConnectionId,
+      ['email-send'],
+      new Date()
+    )
+    const exec = mock(async () => [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 0 0 0 60']]])
+    let failure = new Error("NOPERM this user has no permissions to run the 'info' command")
+    let connects = true
+    const getRedis = mock(async () => {
+      if (!connects) throw new Error('connect ECONNREFUSED')
+      return {
+        info: async () => {
+          throw failure
+        },
+        pipeline: () => ({ evalsha: () => {}, exec }),
+        disconnect: () => {},
+      }
+    })
+    mock.module('./redis', () => ({ ...realRedisModule, getRedis }))
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const errors = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(1)
+
+      // Another failure of the check, for instance of the database, does not matter either.
+      failure = new Error('cursor write failed')
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(2)
+
+      connects = false
+      getRedis.mockClear()
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(2)
+      expect(getRedis).toHaveBeenCalledTimes(1)
+    } finally {
+      errors.mockRestore()
+    }
   })
 
   it('continues pruning expired history when collection is disabled', async () => {

@@ -19,6 +19,7 @@ import {
   queueHistory,
   queueHistoryKey,
   queueHistoryRepository,
+  queueHistorySource,
   type RedisConnection,
   redisConnection,
   redisDiscoveredQueue,
@@ -57,10 +58,12 @@ interface FakeOptions {
   hang?: () => boolean
 }
 
-/** 14 numbers in the order of the script. */
+const SOURCE = queueHistorySource('redis://localhost:6379/0', 'bull')
+
+/** 17 numbers in the order of the script. `kept` jobs completed since the last reading. */
 function counters(values: Partial<Record<'wait' | 'failed' | 'id' | 'done' | 'kept', number>>) {
   const { wait = 0, failed = 0, id = -1, done = -1, kept = 0 } = values
-  return `${wait} 0 0 0 0 0 ${failed} ${id} ${done} -1 ${kept} 0 1 -1`
+  return `${wait} 0 0 0 0 0 ${failed} ${id} ${done} -1 ${kept} 0 1 ${kept} 0 0 -1`
 }
 
 function fakeRedis(options: FakeOptions) {
@@ -111,6 +114,7 @@ function read(overrides: Partial<Parameters<typeof getQueueHistory>[0]> = {}) {
   const requestedMinutes = overrides.requestedMinutes ?? 60
   return getQueueHistory({
     connectionId: CONNECTION,
+    source: SOURCE,
     from: new Date(now - requestedMinutes * MINUTE),
     to: new Date(now),
     requestedMinutes,
@@ -264,29 +268,87 @@ describe('queue history', () => {
       expect(calls.scripts.slice(4).map((keys) => keys.length)).toEqual([1, 1, 1])
     })
 
-    it('stores what it read when time runs out and says how far it got', async () => {
+    it('leaves out samples that ran out of time, and then asks for fewer queues', async () => {
       const names = Array.from({ length: 600 }, (_, index) => `q${String(index).padStart(4, '0')}`)
       await discover(names)
       const queues = Object.fromEntries(
         names.map((name) => [`bull:${name}:`, counters({ wait: 1, id: 1 })])
       )
+      let slow = true
       let trips = 0
-      const { redis } = fakeRedis({
+      const { redis, calls } = fakeRedis({
         queues,
         hang: () => {
           trips += 1
-          // The clock passes the deadline while the second answer is awaited.
-          if (trips === 1) setSystemTime(new Date(NOW + 4_990))
-          return trips === 2
+          // The clock passes the deadline while the third answer is awaited.
+          if (slow && trips === 1) setSystemTime(new Date(Date.now() + 4_990))
+          return slow && trips === 3
         },
       })
+      const error = spyOn(console, 'error').mockImplementation(() => {})
+      for (const minute of [0, 5]) {
+        trips = 0
+        setSystemTime(new Date(NOW + minute * MINUTE))
+        await sampleQueueHistory({ connection, redis })
+      }
+      // A sample of 500 queues would make the totals dip.
+      expect(await storedRows()).toHaveLength(0)
+      error.mockRestore()
+
+      slow = false
+      calls.scripts.length = 0
+      setSystemTime(new Date(NOW + 10 * MINUTE))
       await sampleQueueHistory({ connection, redis })
-      const [row] = await storedRows()
-      expect(row).toMatchObject({ queueCount: 600, sampledQueues: 250, sampledThrough: 'q0249' })
-      expect((await read({ queueName: 'q0249' })).coverage.included).toBe(true)
-      const skipped = await read({ queueName: 'q0250' })
+      expect(calls.scripts.flat()).toHaveLength(400)
+      expect((await storedRows())[0]).toMatchObject({
+        queueCount: 600,
+        sampledQueues: 400,
+        sampledThrough: 'q0399',
+      })
+      expect((await read({ queueName: 'q0399' })).coverage.included).toBe(true)
+      const skipped = await read({ queueName: 'q0400' })
       expect(skipped.coverage.included).toBe(false)
       expect(skipped.range.sampledBuckets).toBe(0)
+
+      // Redis was quick, so all of them get another chance.
+      setSystemTime(new Date(NOW + 15 * MINUTE))
+      await sampleQueueHistory({ connection, redis })
+      expect((await storedRows()).map((row) => row.sampledQueues).sort()).toEqual([400, 600])
+    })
+
+    it('leaves out the whole sample when one part of it failed', async () => {
+      const names = Array.from({ length: 30 }, (_, index) => `q${String(index).padStart(2, '0')}`)
+      await discover(names)
+      const { redis } = fakeRedis({
+        queues: Object.fromEntries(
+          names.map((name) => [`bull:${name}:`, counters({ wait: 1, id: 1 })])
+        ),
+        fail: (keys) => (keys.length < 25 ? new Error('BUSY Redis is busy') : null),
+      })
+      const error = spyOn(console, 'error').mockImplementation(() => {})
+      await sampleQueueHistory({ connection, redis })
+      expect(await storedRows()).toHaveLength(0)
+      error.mockRestore()
+    })
+
+    it('does not take a queue it may not read for an empty one', async () => {
+      await discover(['mail', 'secret'])
+      const queues: Counters = { 'bull:mail:': counters({ id: 10 }) }
+      const { redis } = fakeRedis({
+        queues,
+        fail: (keys) =>
+          keys.includes('bull:secret:')
+            ? new Error("NOPERM No permissions to access a key used as argument 'bull:secret:'")
+            : null,
+      })
+      await sampleQueueHistory({ connection, redis })
+      setSystemTime(new Date(NOW + 5 * MINUTE))
+      await sampleQueueHistory({ connection, redis })
+      const history = await read()
+      expect(history.uncountedQueues).toBe(1)
+      expect(history.series.at(-1)).toMatchObject({ waiting: 0, completedPerMinute: null })
+      expect((await read({ queueName: 'secret' })).range.sampledBuckets).toBe(0)
+      expect((await read({ queueName: 'mail' })).series.at(-1)?.completedPerMinute).toBe(0)
     })
 
     it('samples at most the limit, in byte order', async () => {
@@ -354,6 +416,27 @@ describe('queue history', () => {
       expect(history.series.at(-1)?.completedPerMinute).toBe(1)
     })
 
+    it('does not dilute hourly rates with time in which a count was not known', async () => {
+      const start = Date.parse('2026-11-20T09:00:00Z')
+      await discover(['mail'])
+      const queues: Counters = {}
+      const { redis } = fakeRedis({ queues })
+      for (let step = 0; step <= 13; step += 1) {
+        setSystemTime(new Date(start + step * 5 * MINUTE))
+        // 20 jobs a minute, kept in every second interval only.
+        queues['bull:mail:'] = counters({ id: step * 100, kept: step % 2 === 0 ? 100 : 0 })
+        await sampleQueueHistory({ connection, redis })
+      }
+      setSystemTime(new Date(NOW))
+      await maintainQueueHistory(14)
+      for (const queueName of ['mail', undefined]) {
+        const { series, completed } = await read({ queueName, requestedMinutes: 2_880 })
+        const hour = series.find((point) => point.capturedAt === new Date(start).toISOString())
+        expect(hour).toMatchObject({ addedPerMinute: 20, completedPerMinute: 20 })
+        expect(completed).toEqual({ status: 'partial', reason: 'untraceable' })
+      }
+    })
+
     it('writes nothing once the process no longer owns the background jobs', async () => {
       await discover(['mail'])
       const { redis, calls } = fakeRedis({ queues: { 'bull:mail:': counters({ id: 1 }) } })
@@ -397,7 +480,7 @@ describe('queue history', () => {
           resolutionMinutes: hourly ? 60 : 5,
           capturedAt: new Date(at),
           sampleCount: hourly ? 12 : 1,
-          countedSamples: hourly ? 12 : 1,
+          source: SOURCE,
           countedSeconds: hourly ? 3600 : 300,
           queueCount: 1,
           sampledQueues: 1,
@@ -408,6 +491,9 @@ describe('queue history', () => {
           added: hourly ? 300 : 25,
           completed: hourly ? 300 : 25,
           failures: 0,
+          addedSeconds: hourly ? 3600 : 300,
+          completedSeconds: hourly ? 3600 : 300,
+          failuresSeconds: hourly ? 3600 : 300,
           queues: { [key]: `${waiting(at)},,,,${hourly ? 300 : 25},${hourly ? 300 : 25}` },
         })
       }
@@ -491,6 +577,47 @@ describe('queue history', () => {
       expect(unknown.range.sampledBuckets).toBe(0)
     })
 
+    it('never reads rows from before the window of the plan', async () => {
+      await discover(['mail'])
+      await seed(NOW - 3 * DAY, NOW, HOUR, (at) => (at < NOW - 2 * DAY ? 99 : 1))
+      const points = spyOn(queueHistoryRepository, 'findQueuePoints')
+      for (const targetPoints of [30, 300]) {
+        const { series } = await read({
+          queueName: 'mail',
+          requestedMinutes: 2_880,
+          targetPoints,
+        })
+        expect(series.every((point) => (point.waiting ?? 0) < 99)).toBe(true)
+        expect(series[0]?.waiting).toBe(1)
+      }
+      for (const [range] of points.mock.calls) {
+        expect(range.from.getTime()).toBeGreaterThanOrEqual(NOW - 2 * DAY)
+      }
+      points.mockRestore()
+    })
+
+    it('tells a lasting gap from the one after a start', async () => {
+      await discover(['mail'])
+      await seed(NOW - HOUR, NOW, 5 * MINUTE, () => 1)
+      const db = await getDb()
+      const change = (minutesAgo: number, value: string) =>
+        db
+          .update(queueHistory)
+          .set({ queues: { [queueHistoryKey('mail')]: value } })
+          .where(eq(queueHistory.capturedAt, new Date(NOW - minutesAgo * MINUTE)))
+      await change(60, '1,,,,,,,,300,300,300,a')
+      expect((await read({ queueName: 'mail' })).completed).toEqual({
+        status: 'available',
+        reason: null,
+      })
+      await change(30, '1,,,,25,,,,,300,,d')
+      const history = await read({ queueName: 'mail' })
+      expect(history.completed).toEqual({ status: 'partial', reason: 'untraceable' })
+      expect(history.failed).toEqual({ status: 'available', reason: null })
+      await change(30, '1,,,,25,20,,,,,,c')
+      expect((await read({ queueName: 'mail' })).completed.reason).toBe('incomplete')
+    })
+
     it('keeps the gap at the end once sampling has stopped', async () => {
       await seed(NOW - 2 * HOUR, NOW - HOUR, 5 * MINUTE, () => 1)
       const history = await read({ requestedMinutes: 180 })
@@ -506,8 +633,8 @@ describe('queue history', () => {
       const samples = rows.filter((row) => row.resolutionMinutes === 5)
       const hourly = rows.filter((row) => row.resolutionMinutes === 60)
       expect(Math.min(...samples.map((row) => row.capturedAt.getTime()))).toBe(NOW - 27 * HOUR)
-      // The current hour is not finished.
-      expect(hourly).toHaveLength(28 + 1)
+      // Also the first, partial hour, but not the current one, which is not finished.
+      expect(hourly).toHaveLength(29 + 1)
       expect(Math.max(...hourly.map((row) => row.capturedAt.getTime()))).toBe(NOW - 90 * MINUTE)
       await maintainQueueHistory(14)
       expect(await storedRows()).toHaveLength(rows.length)

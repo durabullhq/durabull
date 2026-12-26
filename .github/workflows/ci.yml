@@ -157,6 +157,12 @@ jobs:
           POSTGRES: ${{ job.services.postgres.id }}
           DURABULL_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/durabull_jobs_test
 
+      - name: Run queue history tests on Redis
+        run: bun test ./src/lib/queue-history.redis.test.ts
+        working-directory: apps/api
+        env:
+          DURABULL_TEST_REDIS_URL: redis://localhost:6379
+
       - name: Run E2E tests
         run: bun run test:e2e
         working-directory: apps/web

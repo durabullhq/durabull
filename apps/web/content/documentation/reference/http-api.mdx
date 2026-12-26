@@ -341,13 +341,14 @@ status, retention days, and the freshness threshold. This is separate from BullM
 ### Queue History
 
 - `GET /queues/:queueName/history`: one queue
-- `GET /metrics/queue-history`: all queues of the connection together
+- `GET /metrics/queue-history`: all discovered queues of the connection together
 
 Query parameters: `windowMinutes` (`60`–`43200`, default `1440`), `targetPoints` (`30`–`1000`, default
 `300`) and `compare` (`true` or `false`, default `false`). Returns bounded history that Durabull
 recorded itself: waiting, delayed, active and failed jobs, the age of the oldest waiting job, and jobs
 added, completed and failed per minute. `null` means "not known", never zero; `completed` and `failed`
-say why. `coverage` tells how many queues are recorded. With `compare=true`, `previous.series` holds the
+say why (`untraceable`: removed before they could be counted, `incomplete`: may be too low, `reset`,
+`baseline`). `coverage` tells how many queues are recorded. With `compare=true`, `previous.series` holds the
 same weekdays 7 days earlier (14 for ranges over a week), or `previous.reason` says why it cannot. See
 [Queue History](/documentation/workflows/queue-history).
 

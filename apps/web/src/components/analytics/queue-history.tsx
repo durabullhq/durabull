@@ -83,7 +83,7 @@ export function QueueHistoryView({
   const description =
     scope === 'queue'
       ? 'Recorded by Durabull every few minutes, whether or not your workers keep metrics.'
-      : 'All queues of this connection together, recorded by Durabull every few minutes.'
+      : 'All discovered queues of this connection together, recorded by Durabull every few minutes.'
 
   if (!data) {
     return (
@@ -238,8 +238,10 @@ function HistoryNotes({
         <Note
           title={`${formatNumber(coverage.sampledQueues)} of ${formatNumber(coverage.queueCount)} queues are recorded.`}
         >
-          Durabull records up to {formatNumber(coverage.limit)} queues per connection, in name
-          order. The totals below leave the others out.
+          {coverage.sampledQueues < coverage.limit
+            ? 'This Redis answered too slowly for all of them, so the first ones in name order are recorded.'
+            : `Durabull records up to ${formatNumber(coverage.limit)} queues per connection, in name order.`}{' '}
+          The totals below leave the others out.
         </Note>
       ) : null}
     </>
@@ -254,38 +256,40 @@ function CountsNote({
   data: QueueHistoryResponse
   scope: 'connection' | 'queue'
 }) {
-  const affected = [data.completed, data.failed].filter((count) => count.reason === 'untraceable')
+  const affected = [
+    { name: 'completed', ...data.completed },
+    { name: 'failed', ...data.failed },
+  ].filter(({ reason }) => reason === 'untraceable' || reason === 'incomplete')
   if (affected.length === 0) return null
-  const names = [
-    data.completed.reason === 'untraceable' ? 'completed' : null,
-    data.failed.reason === 'untraceable' ? 'failed' : null,
-  ]
-    .filter(Boolean)
-    .join(' and ')
-  const none = affected.every((count) => count.status === 'unavailable')
+  const names = affected.map(({ name }) => name).join(' and ')
+  const none = affected.every(({ status }) => status === 'unavailable')
+  const partlyCounted = affected.every(({ reason }) => reason === 'incomplete')
+  const { uncountedQueues } = data
   return (
     <Note
       testId="queue-history-counts"
       title={
         none
-          ? `The number of ${names} jobs is not available.`
-          : `Some ${names} jobs are not counted.`
+          ? `The number of ${names} jobs is not known.`
+          : `Some ${names} jobs may not be counted.`
       }
     >
-      {scope === 'connection' && data.uncountedQueues > 0
-        ? `In ${formatNumber(data.uncountedQueues)} ${data.uncountedQueues === 1 ? 'queue' : 'queues'}, jobs`
-        : 'Jobs'}{' '}
-      were removed from Redis as soon as they finished (removeOnComplete or removeOnFail), before
-      they could be counted.{' '}
+      {scope === 'connection' && uncountedQueues > 0
+        ? `In ${formatNumber(uncountedQueues)} ${uncountedQueues === 1 ? 'queue' : 'queues'}, more`
+        : 'More'}{' '}
+      jobs left the queue than{' '}
+      {partlyCounted
+        ? 'the workers counted, for example because only some of them keep metrics.'
+        : 'Redis still has. That is normal when finished jobs are removed (removeOnComplete or removeOnFail).'}{' '}
       <a
         href="https://docs.bullmq.io/guide/metrics"
         target="_blank"
         rel="noreferrer"
         className="font-medium text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground"
       >
-        Turn on BullMQ worker metrics
+        Turn on BullMQ metrics in every worker
       </a>{' '}
-      to record them.
+      to count them. Failed jobs that Redis keeps are in the chart “Failed jobs in Redis”.
     </Note>
   )
 }

@@ -1,4 +1,5 @@
 import { clampHistoryRange } from '@durabull/billing'
+import { queueHistorySource } from '@durabull/dal'
 import { z } from 'zod'
 import { getVisibleHistoryDays } from '../billing/entitlements'
 import { getQueueHistory } from './queue-history'
@@ -15,6 +16,8 @@ export const queueHistoryQuerySchema = z.object({
 export async function readQueueHistory(options: {
   organizationId: string
   connectionId: string
+  connectionUrl: string
+  connectionPrefix: string
   queueName?: string
   query: z.infer<typeof queueHistoryQuerySchema>
 }) {
@@ -29,6 +32,7 @@ export async function readQueueHistory(options: {
   )
   const history = await getQueueHistory({
     connectionId: options.connectionId,
+    source: queueHistorySource(options.connectionUrl, options.connectionPrefix),
     queueName: options.queueName,
     from: range.from,
     to: now,

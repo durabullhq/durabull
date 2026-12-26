@@ -18,7 +18,11 @@ import {
 } from '@/components/ui/chart'
 import { ChartPanel } from './chart-panel'
 import { CHART_HEIGHT_CLASS } from './chart-series'
-import { formatRedisHealthChartTick } from './redis-health-chart-format'
+import {
+  formatRedisHealthChartTick,
+  type TimeAxisSpec,
+  timeAxisFor,
+} from './redis-health-chart-format'
 import { type RedisHealthThreshold, thresholdsForChart } from './redis-health-metrics'
 import type { RedisHealthHistoryPoint } from './redis-health-types'
 
@@ -48,7 +52,8 @@ const memoryPressureChartConfig = {
 } satisfies ChartConfig
 
 const CHART_MARGIN = { left: 0, right: 8, top: 8, bottom: 0 }
-const DAY_MS = 24 * 60 * 60 * 1000
+/** Stable, so that charts without limits do not get a new list with every render. */
+const NO_THRESHOLDS: RedisHealthThreshold[] = []
 
 type ValueFormatter = (value: number, dataKey: string) => string
 
@@ -186,26 +191,6 @@ export function RedisHealthCharts({
   )
 }
 
-interface TimeAxisSpec {
-  rangeDurationMs: number
-  ticks?: number[]
-}
-
-export function timeAxisFor(data: { timestamp: number }[], bucketMinutes: number): TimeAxisSpec {
-  const rangeDurationMs = Math.max(
-    0,
-    (data.at(-1)?.timestamp ?? 0) -
-      (data[0]?.timestamp ?? 0) +
-      (data.length > 1 ? bucketMinutes * 60_000 : 0)
-  )
-  // Multi-day ranges label the axis by date, so tick once per day instead of
-  // repeating the same date on every tick.
-  return {
-    rangeDurationMs,
-    ticks: rangeDurationMs >= DAY_MS ? firstTimestampPerDay(data) : undefined,
-  }
-}
-
 function UtilizationChart({
   data,
   axis,
@@ -251,7 +236,7 @@ export function LineMetricChart({
   config,
   data,
   axis,
-  thresholds = [],
+  thresholds = NO_THRESHOLDS,
   lines,
   leftUnit,
   rightUnit,
@@ -391,19 +376,6 @@ function HealthChartTooltip({ formatValue }: { formatValue?: ValueFormatter }) {
       }
     />
   )
-}
-
-function firstTimestampPerDay(data: { timestamp: number }[]) {
-  const ticks: number[] = []
-  let previousDay: string | null = null
-  for (const point of data) {
-    const day = new Date(point.timestamp).toDateString()
-    if (day !== previousDay) {
-      ticks.push(point.timestamp)
-      previousDay = day
-    }
-  }
-  return ticks
 }
 
 function bytesToMiB(value: number | null) {

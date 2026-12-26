@@ -276,6 +276,7 @@ export {
   type QueueHistoryTotalsRow,
   queueHistoryKey,
   queueHistoryRepository,
+  queueHistorySource,
 } from './repositories/queue-history'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'

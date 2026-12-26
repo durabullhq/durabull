@@ -3,7 +3,8 @@ import { ChartEmptyState, ChartPanel } from './chart-panel'
 import { SERIES_COLOR } from './chart-series'
 import { formatQueueAge, formatQueueCount, type QueueHistoryMetric } from './queue-history-summary'
 import type { QueueHistoryPoint, QueueHistoryResponse } from './queue-history-types'
-import { LineMetricChart, timeAxisFor } from './redis-health-charts'
+import { type TimeAxisSpec, timeAxisFor } from './redis-health-chart-format'
+import { LineMetricChart } from './redis-health-charts'
 
 interface HistoryChartSpec {
   title: string
@@ -105,6 +106,10 @@ export function QueueHistoryCharts({ data }: { data: QueueHistoryResponse }) {
   )
 }
 
+function isKnown(points: QueueHistoryPoint[], metric: QueueHistoryMetric): boolean {
+  return points.some((point) => point[metric] !== null)
+}
+
 function HistoryChart({
   chart,
   series,
@@ -116,10 +121,8 @@ function HistoryChart({
   series: QueueHistoryPoint[]
   earlier: QueueHistoryPoint[] | null
   offsetDays: number
-  axis: ReturnType<typeof timeAxisFor>
+  axis: TimeAxisSpec
 }) {
-  const isKnown = (points: QueueHistoryPoint[], metric: QueueHistoryMetric) =>
-    points.some((point) => point[metric] !== null)
   // A line that cannot be known at all would only leave a name in the legend.
   const lines = chart.lines.filter((line) => isKnown(series, line.metric))
   // Without completed jobs (removeOnComplete), the added ones still show the rhythm of the week.

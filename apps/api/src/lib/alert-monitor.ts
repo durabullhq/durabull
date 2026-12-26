@@ -294,6 +294,8 @@ function describeMonitorError(error: unknown): unknown {
   return error instanceof RedisUnavailableError ? error.message : error
 }
 
+class TimeoutError extends Error {}
+
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -302,7 +304,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
       promise,
       new Promise<T>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
+          () => reject(new TimeoutError(`${label} timed out after ${timeoutMs}ms`)),
           timeoutMs
         )
       }),
@@ -923,7 +925,10 @@ async function processRedisHealthRules(
       connection.name,
       toRedisConnectionOptions(connection.allowSelfSignedCerts),
       { cache: options.shareClient === true }
-    )
+    ).catch((error) => {
+      if (options.queueHistory) options.queueHistory.unreachable = true
+      throw error
+    })
     const observationToken = randomUUID()
     if (options.queueHistory) {
       options.queueHistory.redis = redis
@@ -936,6 +941,12 @@ async function processRedisHealthRules(
         REDIS_INFO_TIMEOUT_MS,
         `Redis INFO for ${connection.id}`
       )
+    } catch (error) {
+      // Any other answer, such as a forbidden INFO, still leaves queues to be sampled.
+      if (options.queueHistory && error instanceof TimeoutError) {
+        options.queueHistory.unreachable = true
+      }
+      throw error
     } finally {
       // History collection is enabled by default for every connection. A
       // caller-owned probe prevents that from retaining one socket forever
@@ -1011,7 +1022,6 @@ async function processRedisHealthRules(
       evaluationApplied: true,
     })
   } catch (error) {
-    if (options.queueHistory) options.queueHistory.unreachable = true
     console.error(
       `[alert-monitor] Redis INFO health check failed for ${connection.id}:`,
       describeMonitorError(error)

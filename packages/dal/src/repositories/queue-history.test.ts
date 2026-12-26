@@ -17,11 +17,13 @@ import {
   type QueueHistoryEntry,
   queueHistoryKey,
   queueHistoryRepository,
+  queueHistorySource,
 } from './queue-history'
 import { redisDiscoveredQueueRepository } from './redis-discovered-queue'
 
 const ORG = 'queue-history-org'
 const CONNECTION = '88888888-8888-4888-8888-888888888888'
+const SOURCE = queueHistorySource('redis://localhost:6379/0', 'bull')
 const HOUR = Date.parse('2026-11-20T10:00:00Z')
 const MINUTE = 60_000
 const mutableEnv = env as { DATABASE_URL?: string }
@@ -48,7 +50,7 @@ function sample(minute: number, queues: Record<string, string>, overrides = {}) 
   return {
     connectionId: CONNECTION,
     capturedAt: new Date(HOUR + minute * MINUTE),
-    countedSamples: 1,
+    source: SOURCE,
     countedSeconds: 300,
     queueCount: 3,
     sampledQueues: 3,
@@ -59,6 +61,8 @@ function sample(minute: number, queues: Record<string, string>, overrides = {}) 
     added: 10,
     completed: 5,
     failures: null,
+    addedSeconds: 300,
+    completedSeconds: 300,
     queues,
     ...overrides,
   }
@@ -72,10 +76,10 @@ describe('queue history entries', () => {
       failed: 3,
       added: 100,
       oldestWaitingSeconds: 0,
-      completedUnknown: 1,
+      completedUnknown: 300,
       gap: 'untraceable',
     }
-    expect(encodeQueueHistoryEntry(entry)).toBe('12,,,3,100,,,0,,1,,c')
+    expect(encodeQueueHistoryEntry(entry)).toBe('12,,,3,100,,,0,,300,,d')
     expect(decodeQueueHistoryEntry(encodeQueueHistoryEntry(entry))).toEqual(entry)
     expect(encodeQueueHistoryEntry(idle)).toBe('')
     expect(decodeQueueHistoryEntry('')).toEqual(idle)
@@ -132,6 +136,7 @@ describe.each(TEST_DATABASES)('queue history on $database', ({ url }) => {
   const readHour = async (queueName: string) => {
     const [row] = await queueHistoryRepository.findQueuePoints({
       connectionId: CONNECTION,
+      source: SOURCE,
       resolutionMinutes: 60,
       from: new Date(HOUR),
       toExclusive: new Date(HOUR + 60 * MINUTE),
@@ -144,7 +149,7 @@ describe.each(TEST_DATABASES)('queue history on $database', ({ url }) => {
   it('keeps the first of two samples for the same time', async () => {
     expect(await queueHistoryRepository.record(sample(5, { a: '1' }))).toBe(true)
     expect(await queueHistoryRepository.record(sample(5, { a: '2' }))).toBe(false)
-    const latest = await queueHistoryRepository.findLatest(CONNECTION)
+    const latest = await queueHistoryRepository.findLatest(CONNECTION, SOURCE)
     expect(latest).toMatchObject({ waiting: 5, added: 10, failures: null })
   })
 
@@ -160,7 +165,7 @@ describe.each(TEST_DATABASES)('queue history on $database', ({ url }) => {
   it('builds one hourly row with peaks, sums and what was not known', async () => {
     const [busy, gone, quiet] = ['busy', 'gone', 'quiet'].map(queueHistoryKey)
     await queueHistoryRepository.record(
-      sample(0, { [busy]: '4,,1,,10,,,30,,1,1,c', [gone]: 'x' }, { sampledThrough: 'zeta' })
+      sample(0, { [busy]: '4,,1,,10,,,30,,300,300,d', [gone]: 'x' }, { sampledThrough: 'zeta' })
     )
     await queueHistoryRepository.record(
       sample(5, { [busy]: '9,2,,1,20,5,,7,,,,', [gone]: 'x', [quiet]: '' })
@@ -174,7 +179,7 @@ describe.each(TEST_DATABASES)('queue history on $database', ({ url }) => {
     expect(await queueHistoryRepository.rollUp(CONNECTION, ...hour)).toBe(0)
 
     const row = await readHour('busy')
-    expect(row).toMatchObject({ sampleCount: 2, countedSamples: 2, countedSeconds: 600 })
+    expect(row).toMatchObject({ sampleCount: 2, countedSeconds: 600 })
     expect(decodeQueueHistoryEntry(row?.value ?? '')).toEqual({
       waiting: 9,
       delayed: 2,
@@ -185,8 +190,8 @@ describe.each(TEST_DATABASES)('queue history on $database', ({ url }) => {
       failures: 0,
       oldestWaitingSeconds: 30,
       addedUnknown: 0,
-      completedUnknown: 1,
-      failuresUnknown: 1,
+      completedUnknown: 300,
+      failuresUnknown: 300,
       gap: 'untraceable',
     })
     expect((await readHour('gone'))?.value).toBe('x')
@@ -196,11 +201,81 @@ describe.each(TEST_DATABASES)('queue history on $database', ({ url }) => {
 
     const [totals] = await queueHistoryRepository.findTotals({
       connectionId: CONNECTION,
+      source: SOURCE,
       resolutionMinutes: 60,
       from: hour[0],
       toExclusive: hour[1],
     })
     expect(totals).toMatchObject({ waiting: 5, added: 20, completed: 10, failures: null })
+  })
+
+  it('knows since when a queue discovered during the hour was counted', async () => {
+    const late = queueHistoryKey('late')
+    const gone = queueHistoryKey('gone')
+    for (let minute = 0; minute < 60; minute += 5) {
+      const queues: Record<string, string> = {}
+      if (minute === 45) queues[late] = '1,,,,,,,,300,300,300,a'
+      if (minute > 45) queues[late] = ',,,,100,100'
+      queues[gone] = minute < 30 ? ',,,,100,100' : 'x'
+      await queueHistoryRepository.record(sample(minute, queues))
+    }
+    await queueHistoryRepository.rollUp(CONNECTION, ...hour)
+    // Two samples of five minutes each were counted: 20 jobs a minute, not 200 in a whole hour.
+    expect(decodeQueueHistoryEntry((await readHour('late'))?.value ?? '')).toMatchObject({
+      added: 200,
+      addedUnknown: 3_000,
+      completedUnknown: 3_000,
+      failuresUnknown: 3_000,
+    })
+    expect(decodeQueueHistoryEntry((await readHour('gone'))?.value ?? '')).toMatchObject({
+      added: 600,
+      addedUnknown: 1_800,
+    })
+  })
+
+  it('adds up the time in which each total was known', async () => {
+    await queueHistoryRepository.record(sample(0, {}, { completed: null, completedSeconds: 0 }))
+    await queueHistoryRepository.record(sample(5, {}))
+    await queueHistoryRepository.rollUp(CONNECTION, ...hour)
+    const [totals] = await queueHistoryRepository.findTotals({
+      connectionId: CONNECTION,
+      source: SOURCE,
+      resolutionMinutes: 60,
+      from: hour[0],
+      toExclusive: hour[1],
+    })
+    expect(totals).toMatchObject({
+      countedSeconds: 600,
+      added: 20,
+      addedSeconds: 600,
+      completed: 5,
+      completedSeconds: 300,
+      failures: null,
+      failuresSeconds: 0,
+    })
+  })
+
+  it('keeps the history of another Redis apart, but not that of a new password', async () => {
+    const other = queueHistorySource('redis://other:6379/0', 'bull')
+    await queueHistoryRepository.record(sample(0, {}))
+    await queueHistoryRepository.record(sample(5, {}, { source: other }))
+    await queueHistoryRepository.rollUp(CONNECTION, ...hour)
+    expect(await readHour('any')).toBeUndefined()
+    const [totals] = await queueHistoryRepository.findTotals({
+      connectionId: CONNECTION,
+      source: other,
+      resolutionMinutes: 60,
+      from: hour[0],
+      toExclusive: hour[1],
+    })
+    expect(totals).toMatchObject({ sampleCount: 1, waiting: 5 })
+    expect(await queueHistoryRepository.findLatest(CONNECTION, SOURCE)).toMatchObject({
+      waiting: 0,
+    })
+
+    expect(queueHistorySource('rediss://me:secret@LOCALHOST', 'bull')).toBe(SOURCE)
+    expect(queueHistorySource('redis://localhost:6379/1', 'bull')).not.toBe(SOURCE)
+    expect(queueHistorySource('redis://localhost:6379/0', 'jobs')).not.toBe(SOURCE)
   })
 
   it('rolls up an hour in which every queue was idle', async () => {
