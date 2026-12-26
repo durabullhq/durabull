@@ -75,8 +75,9 @@ export function useStartTrial() {
             json: { plan: 'business', interval: 'month', trial: true },
           })
         )
-        if (tab && !tab.closed) tab.location.replace(url)
-        else window.location.assign(url)
+        if (!tab) window.location.assign(url)
+        // Closing the empty tab means "not now", so this page stays as it is.
+        else if (!tab.closed) tab.location.replace(url)
       } catch (error) {
         tab?.close()
         throw error

@@ -327,7 +327,10 @@ const app = new Hono()
         : null
 
     const canManageBilling = isOwnerRole(membership?.role)
-    const trialEligible = user ? await canStartTrial(organizationId, user) : false
+    const trialEligible =
+      user && !subscription && !account?.trialConsumedAt
+        ? await canStartTrial(organizationId, user)
+        : false
 
     return c.json({
       enabled: true as const,

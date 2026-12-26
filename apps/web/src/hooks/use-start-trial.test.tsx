@@ -37,6 +37,31 @@ describe('useStartTrial', () => {
     expect(tab.location.replace).toHaveBeenCalledWith(CHECKOUT)
   })
 
+  describe('on this page', () => {
+    const assign = vi.fn()
+    beforeEach(() => {
+      assign.mockReset()
+      vi.stubGlobal('location', { ...window.location, assign })
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('opens Checkout when the browser blocked the new tab', async () => {
+      vi.spyOn(window, 'open').mockReturnValue(null)
+      const { result } = renderHook(() => useStartTrial(), { wrapper })
+      await act(() => result.current.mutateAsync())
+      expect(assign).toHaveBeenCalledWith(CHECKOUT)
+    })
+
+    it('stays put when the person closed the new tab meanwhile', async () => {
+      const tab = { ...fakeTab(), closed: true }
+      vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+      const { result } = renderHook(() => useStartTrial(), { wrapper })
+      await act(() => result.current.mutateAsync())
+      expect(assign).not.toHaveBeenCalled()
+      expect(tab.location.replace).not.toHaveBeenCalled()
+    })
+  })
+
   it('closes the empty tab again when the server refuses', async () => {
     const tab = fakeTab()
     vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)

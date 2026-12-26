@@ -49,12 +49,11 @@ function billingPageUrl(slug: string, query: string): string {
 }
 
 async function isTrialUnused(organizationId: string, userId: string): Promise<boolean> {
-  const [account, history, userTrials] = await Promise.all([
-    billingRepository.findAccount(organizationId),
-    billingRepository.listSubscriptions(organizationId),
-    billingRepository.countTrialsStartedByUser(userId),
-  ])
-  return !account?.trialConsumedAt && history.length === 0 && userTrials < MAX_TRIALS_PER_USER
+  // One after the other: the first usually settles it, and the last looks beyond this organization.
+  const account = await billingRepository.findAccount(organizationId)
+  if (account?.trialConsumedAt) return false
+  if ((await billingRepository.listSubscriptions(organizationId)).length > 0) return false
+  return (await billingRepository.countTrialsStartedByUser(userId)) < MAX_TRIALS_PER_USER
 }
 
 /** Whether Checkout would accept a trial now, so that nobody is offered one it then refuses. */
