@@ -1,8 +1,8 @@
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { FaqContact, FaqList } from '@/marketing/components/v2/faq'
 import { PageHeading } from '@/marketing/components/v2/page-heading'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
 import { faqs } from '@/marketing/lib/faqs'
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import {
   createAbsoluteMetadata,
   createBreadcrumbSchema,

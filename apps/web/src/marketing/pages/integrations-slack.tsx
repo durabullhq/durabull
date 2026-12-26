@@ -1,3 +1,4 @@
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import {
   SlackFaq,
   SlackFeatures,
@@ -8,7 +9,6 @@ import {
 } from '@/marketing/components/integrations/slack-landing'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
 import { SITE_URL } from '@/marketing/lib/config'
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import {
   createAbsoluteMetadata,
   createBreadcrumbSchema,

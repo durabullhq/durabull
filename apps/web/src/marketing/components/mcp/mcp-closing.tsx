@@ -1,8 +1,8 @@
 'use client'
 
 import { ArrowRight, Check, Sparkles } from 'lucide-react'
-import { useState } from 'react'
 import { MarketingLink as Link } from '@/marketing/components/link'
+import { useState } from 'react'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 import { MCP_FACTS } from '@/marketing/lib/mcp-facts'
 import { mcpFaqs } from '@/marketing/lib/mcp-faqs'

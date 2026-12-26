@@ -1,8 +1,8 @@
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { MarketingLink as Link } from '@/marketing/components/link'
 import { PageHeading } from '@/marketing/components/v2/page-heading'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { createMetadata } from '@/marketing/lib/seo'
 
 const baseMetadata = createMetadata(

@@ -1,9 +1,9 @@
-import type { Meta, StoryObj } from '@storybook/react-vite'
 import {
   AddToSlackButton,
   SlackHero,
   SlackSecurity,
 } from '@/marketing/components/integrations/slack-landing'
+import type { Meta, StoryObj } from '@storybook/react-vite'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/Slack/AddToSlackButton',

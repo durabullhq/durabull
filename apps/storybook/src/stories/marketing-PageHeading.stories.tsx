@@ -1,5 +1,5 @@
-import type { Meta, StoryObj } from '@storybook/react-vite'
 import { PageHeading } from '@/marketing/components/v2/page-heading'
+import type { Meta, StoryObj } from '@storybook/react-vite'
 import '@/marketing/styles/v2.css'
 
 const meta = {

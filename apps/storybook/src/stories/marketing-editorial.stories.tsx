@@ -1,4 +1,3 @@
-import type { Meta, StoryObj } from '@storybook/react-vite'
 import { AlternativesPage } from '@/marketing/components/compare/alternatives-page'
 import { ArticlePage } from '@/marketing/components/compare/article-page'
 import { ArticleVisual } from '@/marketing/components/compare/article-visual'
@@ -27,6 +26,7 @@ import {
 import { VsPage } from '@/marketing/components/compare/vs-page'
 import { articles } from '@/marketing/lib/compare/articles'
 import { categoryOrder, competitors, getCompetitor } from '@/marketing/lib/compare/catalog'
+import type { Meta, StoryObj } from '@storybook/react-vite'
 import '@/marketing/styles/v2.css'
 import '@/marketing/styles/editorial.css'
 

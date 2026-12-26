@@ -1,8 +1,8 @@
 'use client'
 
 import { Cloud, Laptop, Lock, type LucideIcon, Server } from 'lucide-react'
-import type { ReactNode } from 'react'
 import { MarketingLink as Link } from '@/marketing/components/link'
+import type { ReactNode } from 'react'
 import { GITHUB_RELEASE_URL, MAC_CHECKSUM_URL, WEB_APP_URL } from '@/marketing/lib/config'
 import { Eyebrow, Reveal } from './reveal'
 import { DrawnCheck, TiltCard } from './tilt-card'

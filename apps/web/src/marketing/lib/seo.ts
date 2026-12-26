@@ -3,8 +3,8 @@
  * Provides helpers for meta tags, Open Graph, Twitter Cards, and JSON-LD structured data
  */
 
-import { GITHUB_RELEASE_URL, MAC_DOWNLOAD_URL, SITE_URL } from '@/marketing/lib/config'
 import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
+import { GITHUB_RELEASE_URL, MAC_DOWNLOAD_URL, SITE_URL } from '@/marketing/lib/config'
 import { CLOUD_PLANS } from './pricing'
 
 const SITE_NAME = 'Durabull'

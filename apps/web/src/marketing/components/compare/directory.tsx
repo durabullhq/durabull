@@ -1,8 +1,8 @@
 'use client'
 
 import { ArrowUpRight, Search } from 'lucide-react'
-import { useState } from 'react'
 import { MarketingLink as Link } from '@/marketing/components/link'
+import { useState } from 'react'
 import type { Competitor, CompetitorCategory } from '@/marketing/lib/compare/types'
 
 type DirectoryItem = Pick<

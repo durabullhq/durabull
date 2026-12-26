@@ -1,3 +1,4 @@
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { V2FinalCta } from '@/marketing/components/v2/closing'
 import { V2Deploy } from '@/marketing/components/v2/deploy'
 import { PageHeading } from '@/marketing/components/v2/page-heading'
@@ -7,7 +8,6 @@ import {
   V2PricingPlans,
 } from '@/marketing/components/v2/pricing-page'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { PRICING_FAQS } from '@/marketing/lib/pricing'
 import {
   createAbsoluteMetadata,

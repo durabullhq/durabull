@@ -1,5 +1,5 @@
-import type { Meta, StoryObj } from '@storybook/react-vite'
 import { McpSafety } from '@/marketing/components/mcp/mcp-safety'
+import type { Meta, StoryObj } from '@storybook/react-vite'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Safety/McpSafety',

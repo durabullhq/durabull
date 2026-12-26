@@ -2,8 +2,8 @@
 
 import { motion, useInView } from 'framer-motion'
 import { Check, Copy, Terminal } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
 import { MarketingLink as Link } from '@/marketing/components/link'
+import { useEffect, useRef, useState } from 'react'
 import { HOMEBREW_INSTALL_COMMAND } from '@/marketing/lib/config'
 import { useReducedMotion } from '@/marketing/lib/use-reduced-motion'
 import { CornerMarks, Eyebrow, Reveal } from './reveal'

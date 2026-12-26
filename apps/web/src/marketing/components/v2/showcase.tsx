@@ -11,8 +11,8 @@ import {
   ScrollText,
   TrendingUp,
 } from 'lucide-react'
-import { useState } from 'react'
 import { MarketingImage as Image } from '@/marketing/components/image'
+import { useState } from 'react'
 import { useReducedMotion } from '@/marketing/lib/use-reduced-motion'
 import { EmberField } from './ember-field'
 import { Reveal } from './reveal'

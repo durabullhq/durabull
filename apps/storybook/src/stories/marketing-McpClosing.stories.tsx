@@ -1,5 +1,5 @@
-import type { Meta, StoryObj } from '@storybook/react-vite'
 import { McpFaq, McpFinalCta, McpWorksWith } from '@/marketing/components/mcp/mcp-closing'
+import type { Meta, StoryObj } from '@storybook/react-vite'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Closing/McpWorksWith',

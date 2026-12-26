@@ -1,3 +1,4 @@
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { V2Agents } from '@/marketing/components/v2/agents'
 import { V2FinalCta } from '@/marketing/components/v2/closing'
 import { V2Deploy, V2Pricing } from '@/marketing/components/v2/deploy'
@@ -7,7 +8,6 @@ import { V2Hero } from '@/marketing/components/v2/hero'
 import { V2LogoMarquee } from '@/marketing/components/v2/logo-marquee'
 import { V2Showcase } from '@/marketing/components/v2/showcase'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import {
   createMetadata,
   createOrganizationSchema,
