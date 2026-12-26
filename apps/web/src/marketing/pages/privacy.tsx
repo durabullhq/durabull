@@ -342,13 +342,13 @@ function PrivacySharingSection() {
           hosting, database, storage, backup, network, and support providers process service data
           needed to run Durabull. PostHog receives configured analytics and diagnostics; Google
           receives configured website analytics. Resend processes recipient addresses and email
-          content for invitations, configured alerts, and the weekly summary. Google or GitHub participates in
-          authentication when you choose that sign-in provider. Stripe processes payment details,
-          billing contacts, addresses, tax IDs, invoices, and subscription status for Durabull Cloud
-          subscriptions. Durabull stores the Stripe customer, subscription, price, and
-          latest-invoice references; subscription and invoice status; trial and billing-period
-          dates; checkout attempts; and which member is the billing contact. It never stores card
-          numbers.
+          content for invitations, configured alerts, and the weekly summary. Google or GitHub
+          participates in authentication when you choose that sign-in provider. Stripe processes
+          payment details, billing contacts, addresses, tax IDs, invoices, and subscription status
+          for Durabull Cloud subscriptions. Durabull stores the Stripe customer, subscription,
+          price, and latest-invoice references; subscription and invoice status; trial and
+          billing-period dates; checkout attempts; and which member is the billing contact. It never
+          stores card numbers.
         </li>
         <li>
           <strong className="text-[var(--v2-fg)]">Destinations you configure:</strong> notification

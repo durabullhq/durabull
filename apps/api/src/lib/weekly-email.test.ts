@@ -123,7 +123,7 @@ async function addIncident(organizationId: string, connectionId: string, firedAt
       name: 'r',
       type: 'job_failed',
       config: {},
-      channels: [],
+      notificationChannels: [],
     })
     .returning()
   await db.insert(alertEvent).values({
@@ -269,6 +269,14 @@ describe('sending', () => {
     expect(await tick()).toBe(0)
     expect(await tick()).toBe(1)
   }, 60_000)
+
+  it('does not let one organization with unreadable history hold up the others', async () => {
+    await addOrganization(1, { hourly: ',,,,broken,,' })
+    await addOrganization(2)
+    await expect(tick()).rejects.toThrow()
+    expect(await tick()).toBe(1)
+    expect(outbox.map(({ to }) => to)).toEqual(['owner-2@example.com'])
+  })
 
   it('gives an email back that the provider did not take, and pauses', async () => {
     await addOrganization(1)

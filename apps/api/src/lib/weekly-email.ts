@@ -36,6 +36,8 @@ interface WeekProgress {
   afterId: string
   finished: boolean
   pausedUntil: number
+  /** The organization whose report could not be made last time. */
+  failedId: string | null
 }
 
 let progress: WeekProgress | null = null
@@ -100,7 +102,13 @@ export async function runWeeklyEmailTick(options: WeeklyEmailTickOptions = {}): 
 
   if (progress?.weekStart !== weekStart.getTime()) {
     await weeklyEmailRepository.deleteOlderThan(new Date(now - DELIVERY_RETENTION_MS))
-    progress = { weekStart: weekStart.getTime(), afterId: '', finished: false, pausedUntil: 0 }
+    progress = {
+      weekStart: weekStart.getTime(),
+      afterId: '',
+      finished: false,
+      pausedUntil: 0,
+      failedId: null,
+    }
   }
   const week = progress
   if (week.finished || now < week.pausedUntil) return 0
@@ -115,7 +123,18 @@ export async function runWeeklyEmailTick(options: WeeklyEmailTickOptions = {}): 
   let sent = 0
   for (const organization of organizations) {
     if (attempts >= EMAILS_PER_TICK || !mayContinueBackgroundWork()) return sent
-    const report = await buildWeeklyReport(organization, weekStart, new Date(now))
+    let report: Awaited<ReturnType<typeof buildWeeklyReport>>
+    try {
+      report = await buildWeeklyReport(organization, weekStart, new Date(now))
+    } catch (error) {
+      // Once can be the database. Twice is this organization, and the others must not wait for it.
+      if (week.failedId !== organization.id) {
+        week.failedId = organization.id
+        throw error
+      }
+      console.error('[weekly-email] Left out an organization whose report keeps failing')
+      report = null
+    }
     if (report) {
       const recipients = await weeklyEmailRepository.listRecipientIds(
         organization.id,

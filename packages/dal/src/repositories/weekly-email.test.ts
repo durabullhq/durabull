@@ -196,7 +196,7 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
         name: 'r',
         type: 'job_failed',
         config: {},
-        channels: [],
+        notificationChannels: [],
       })
       .returning()
     const event = (status: 'firing' | 'resolved' | 'suppressed', fired: Date, done?: Date) => ({
