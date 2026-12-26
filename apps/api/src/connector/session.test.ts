@@ -13,6 +13,7 @@ import {
 } from '@durabull/redis-connector/protocol'
 import { CONNECTOR_LIMITS, type ConnectorLimits } from './limits'
 import { ConnectorSession } from './session'
+import { until } from './testing'
 import { TunnelBudget, type TunnelStream } from './tunnel-stream'
 
 function setup(
@@ -290,7 +291,7 @@ describe('a hostile or broken Redis', () => {
     expect(budget.held).toBe(0)
   })
 
-  test('a busy stream whose replies all arrive has no time limit', () => {
+  test('a busy stream whose replies all arrive has no time limit', async () => {
     const { open, data } = setup()
     const { stream } = open()
     stream.resume()
@@ -305,6 +306,7 @@ describe('a hostile or broken Redis', () => {
         stream.write(PING)
         data(stream, '+PONG\r\n')
         stream.checkStalled(now)
+        await tick()
       }
     } finally {
       Date.now = clock
@@ -327,33 +329,6 @@ describe('a hostile or broken Redis', () => {
     expect(honest.destroyed).toBe(false)
     expect(hoard.filter(({ destroyed }) => destroyed).length).toBeGreaterThan(0)
     expect(budget.held).toBeLessThanOrEqual(64_000)
-  })
-
-  test('over the shared limit a reply that has been arriving for long goes first', () => {
-    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, heldTotal: 64_000 })
-    const clock = Date.now
-    const start = clock()
-    const reply = (organization: string, bytes: number) => {
-      const { open, data } = setup({}, budget, organization)
-      const { stream } = open()
-      stream.resume()
-      stream.write(PING)
-      data(stream, `$30000\r\n${'x'.repeat(bytes)}`)
-      return stream
-    }
-    try {
-      const hoard = Array.from({ length: 20 }, (_, index) => {
-        Date.now = () => start + index
-        return reply(`hoarder ${index}`, 3_000)
-      })
-      Date.now = () => start + 31_000
-      const honest = reply('honest', 12_000)
-      expect(honest.destroyed).toBe(false)
-      // The oldest ones, and no more than needed.
-      expect(hoard.map(({ destroyed }) => destroyed).lastIndexOf(true)).toBe(2)
-    } finally {
-      Date.now = clock
-    }
   })
 
   test('an organization that went over a limit waits before its next stream', async () => {
@@ -409,7 +384,6 @@ describe('a hostile or broken Redis', () => {
   test('finished replies are passed on no faster than agreed, and all arrive', async () => {
     const { session, open, data, budget } = setup({
       replyRate: { capacity: 1_000_000, refillPerSecond: 20_000_000 },
-      replyShare: { capacity: 1, refillPerSecond: 1 },
     })
     const { stream, errors } = open()
     let received = 0
@@ -432,28 +406,31 @@ describe('a hostile or broken Redis', () => {
     expect(budget.held).toBe(0)
   })
 
-  test('small replies of one organization do not wait behind large ones of another', async () => {
+  test('waiting organizations are served in turn, whatever they have waiting', async () => {
     const budget = new TunnelBudget({
       ...CONNECTOR_LIMITS,
-      replyRate: { capacity: 1_000_000, refillPerSecond: 1_000 },
+      replyRate: { capacity: 1, refillPerSecond: 100_000_000 },
+      // Only the rate matters here, not the turns.
+      alwaysHeld: Number.POSITIVE_INFINITY,
     })
     const [greedy, modest] = [setup({}, budget, 'greedy'), setup({}, budget, 'modest')]
-    const [a, b] = [greedy.open().stream, modest.open().stream]
-    let answered = 0
-    a.resume()
-    b.on('data', () => {
-      answered += 1
-    })
-    await tick()
-    a.write(PING.repeat(8_192))
-    greedy.data(a, '-E\r\n'.repeat(8_192))
-    expect(a.heldCost).toBeGreaterThan(0)
-    for (let i = 0; i < 100; i += 1) {
-      b.write(PING)
-      modest.data(b, '+PONG\r\n')
+    const a = Array.from({ length: 6 }, () => greedy.open().stream)
+    const b = modest.open().stream
+    let untouched = -1
+    for (const stream of a) {
+      stream.resume()
+      stream.write(PING.repeat(8_192))
+      greedy.data(stream, '-E\r\n'.repeat(8_192))
     }
-    expect(answered).toBe(100)
-    for (const stream of [a, b]) stream.destroy()
+    b.on('data', () => {
+      if (untouched < 0) untouched = a.filter(({ repliesCost }) => repliesCost === 0).length
+    })
+    b.write(PING)
+    modest.data(b, '+PONG\r\n')
+    await until(() => untouched >= 0, 'the small reply')
+    // It did not wait for the six of the other organization.
+    expect(untouched).toBeGreaterThan(3)
+    for (const stream of [...a, b]) stream.destroy()
   })
 
   test('ioredis never gets a string in pieces, whatever the pieces are', () => {
@@ -526,6 +503,183 @@ describe('a hostile or broken Redis', () => {
     await tick()
     expect(waiting.errors[0]?.message).toContain('did not answer')
     expect(idle.stream.destroyed).toBe(false)
+  })
+})
+
+describe('large replies of several organizations', () => {
+  const limits = {
+    ...CONNECTOR_LIMITS,
+    alwaysHeld: 10_000,
+    heldWithoutTurn: 20_000,
+    heldWithoutTurnTotal: 30_000,
+    heldPerStream: 200_000,
+    heldTotal: 300_000,
+    minBytesPerMs: 10,
+  }
+  const reply = `$100000\r\n${'x'.repeat(100_000)}\r\n`
+
+  /** Asks once and gets the first `bytes` of a reply of 100,000. */
+  function load(budget: TunnelBudget, organization: string, bytes: number) {
+    const { open, data } = setup({}, budget, organization)
+    const { stream, errors } = open()
+    const load = {
+      stream,
+      errors,
+      received: 0,
+      more: (from: number, to = reply.length) => {
+        for (let at = from; at < to; at += 30_000) {
+          data(stream, reply.slice(at, Math.min(to, at + 30_000)))
+        }
+      },
+    }
+    stream.on('data', (chunk: Buffer) => {
+      load.received += chunk.length
+    })
+    stream.write(PING)
+    load.more(0, bytes)
+    return load
+  }
+
+  /** Runs with a clock that only moves when told to. */
+  async function withClock(run: (forward: (ms: number) => void) => Promise<void>) {
+    const clock = Date.now
+    let now = clock()
+    Date.now = () => now
+    try {
+      await run((ms) => {
+        now += ms
+      })
+    } finally {
+      Date.now = clock
+    }
+  }
+  const pastChecks = () => new Promise((resolve) => setTimeout(resolve, 250))
+
+  test('take turns, so that all arrive and none is cut', async () => {
+    const budget = new TunnelBudget({ ...limits, heldPerStream: 110_000, heldTotal: 600_000 })
+    const loads = Array.from({ length: 5 }, (_, i) => load(budget, `organization ${i}`, 100_000))
+    // Everything was sent, but only so much was passed on. The rest waits in the windows.
+    const kept = () => loads.reduce((sum, { stream }) => sum + stream.repliesCost, 0)
+    let most = kept()
+    expect(most).toBeLessThan(80_000)
+    for (const { more, stream } of loads) {
+      stream.on('data', () => {
+        most = Math.max(most, kept())
+      })
+      more(100_000)
+    }
+    await until(() => loads.every(({ received }) => received === reply.length), 'all replies')
+    expect(most).toBeLessThan(180_000)
+    expect(budget.held).toBe(0)
+  })
+
+  test('a small reply does not wait for large ones', async () => {
+    const budget = new TunnelBudget(limits)
+    const large = Array.from({ length: 3 }, (_, i) => load(budget, `organization ${i}`, 60_000))
+    await until(() => large.some(({ stream }) => budget.hasTurn(stream)), 'a turn')
+    const { open, data } = setup({}, budget, 'small')
+    const { stream } = open()
+    stream.resume()
+    stream.write(PING)
+    data(stream, `$8000\r\n${'x'.repeat(8_000)}\r\n`)
+    await tick()
+    expect(stream.heldCost).toBe(0)
+    for (const { stream } of large) {
+      expect(stream.destroyed).toBe(false)
+      stream.destroy()
+    }
+  })
+
+  test('the next turn goes to the organization that waited longest for one', async () => {
+    const budget = new TunnelBudget(limits)
+    const first = load(budget, 'a', 60_000)
+    await until(() => budget.hasTurn(first.stream), 'the first turn')
+    const second = load(budget, 'a', 60_000)
+    const other = load(budget, 'b', 60_000)
+    await pastChecks()
+    expect(budget.hasTurn(first.stream)).toBe(true)
+    first.more(60_000)
+    await until(() => budget.hasTurn(other.stream), 'the turn of the other organization')
+    other.more(60_000)
+    await until(() => budget.hasTurn(second.stream), 'the second turn of the first')
+    for (const { stream } of [first, second, other]) stream.destroy()
+    expect(budget.held).toBe(0)
+  })
+
+  test('one that stops arriving is cut, but only while others wait', () =>
+    withClock(async (forward) => {
+      const budget = new TunnelBudget(limits)
+      const stalled = load(budget, 'stalled', 60_000)
+      await until(() => budget.hasTurn(stalled.stream), 'the first turn', 5_000)
+      forward(20_000)
+      await pastChecks()
+      expect(stalled.stream.destroyed).toBe(false)
+      const honest = load(budget, 'honest', 60_000)
+      await pastChecks()
+      expect(stalled.stream.destroyed).toBe(false)
+      forward(limits.patienceMs)
+      await until(() => budget.hasTurn(honest.stream), 'the turn')
+      expect(stalled.errors[0]?.message).toContain('too slowly')
+      honest.stream.destroy()
+    }))
+
+  test('one that keeps the lowest rate is not cut, however long it takes', () =>
+    withClock(async (forward) => {
+      const budget = new TunnelBudget(limits)
+      const slow = load(budget, 'slow', 30_000)
+      await until(() => budget.hasTurn(slow.stream), 'the first turn')
+      const other = load(budget, 'other', 60_000)
+      for (let at = 30_000; at < 100_000; at += 10_000) {
+        forward(1_000)
+        slow.more(at, at + 10_000)
+        await pastChecks()
+        expect(slow.stream.destroyed).toBe(false)
+      }
+      expect(other.stream.destroyed).toBe(false)
+      slow.more(100_000)
+      await until(() => slow.received === reply.length, 'the slow reply')
+      other.stream.destroy()
+    }))
+
+  test('waiting has an end, with a message and without a pause', () =>
+    withClock(async (forward) => {
+      const budget = new TunnelBudget({ ...limits, minBytesPerMs: 0.001, patienceMs: 1_000_000 })
+      const first = load(budget, 'first', 60_000)
+      await until(() => budget.hasTurn(first.stream), 'the first turn')
+      const other = load(budget, 'other', 60_000)
+      forward(limits.turnWaitMs - 1)
+      other.stream.checkStalled(Date.now())
+      await pastChecks()
+      expect(other.stream.destroyed).toBe(false)
+      forward(1)
+      await until(() => other.stream.destroyed, 'the end')
+      expect(other.errors[0]?.message).toContain('Try again in a moment')
+      expect(budget.isPaused('other')).toBe(false)
+      first.stream.destroy()
+    }))
+
+  test.each([
+    ['of one page add up', true],
+    ['of two people on one connection do not', false],
+  ])('replies %s', async (_, together) => {
+    const { open, data } = setup({ ...limits, heldPerStream: 150_000 })
+    const { stream, errors } = open()
+    let received = 0
+    stream.on('data', (chunk: Buffer) => {
+      received += chunk.length
+    })
+    stream.write(PING)
+    if (!together) await tick()
+    stream.write(PING)
+    for (const total of [reply.length, 2 * reply.length]) {
+      for (let at = 0; at < reply.length; at += 30_000) data(stream, reply.slice(at, at + 30_000))
+      await until(() => stream.destroyed || received === total, 'the reply')
+    }
+    await tick()
+    expect(errors.map(({ message }) => message.includes('too much data'))).toEqual(
+      together ? [true] : []
+    )
+    stream.destroy()
   })
 })
 

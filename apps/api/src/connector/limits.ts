@@ -21,10 +21,20 @@ export const CONNECTOR_LIMITS = {
    * half a CPU cannot collect it as fast as a fast connector can send.
    */
   replyRate: { capacity: 16 * MiB, refillPerSecond: 32 * MiB },
-  /** What an organization gets even while others use up all of that. */
-  replyShare: { capacity: 1 * MiB, refillPerSecond: MiB / 4 },
-  /** Over a limit, streams whose replies have been arriving for longer than this go first. */
-  slowReplyMs: 30_000,
+  /**
+   * Replies above these sizes take turns, one at a time in the process, so that they cannot add up to
+   * more than there is. An organization always gets the first, and the second while there is room.
+   */
+  alwaysHeld: MiB / 4,
+  heldWithoutTurn: 1 * MiB,
+  /** Room for all replies without a turn. With one of heldPerStream it leaves 4 MiB for the windows. */
+  heldWithoutTurnTotal: 4 * MiB,
+  /** While others wait, a reply that takes up their room must arrive at 2 Mbit/s. */
+  minBytesPerMs: 250,
+  /** How far it may fall behind that, and how long others wait before it matters. */
+  patienceMs: 3_000,
+  /** Cloudflare gives up on a request after 100 s. */
+  turnWaitMs: 80_000,
   /** An organization that went over a limit gets no new stream for this long. */
   pauseMs: 5_000,
   /** For all sockets of an organization. Useful frames count an eighth, see TunnelBudget. */
