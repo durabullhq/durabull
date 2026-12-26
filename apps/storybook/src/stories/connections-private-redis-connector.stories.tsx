@@ -11,6 +11,7 @@ import {
   type RedisNetwork,
   RedisNetworkChoice,
 } from '@/components/connections/redis-network-choice'
+import { OrganizationOnboarding } from '@/components/organization-onboarding'
 import { ConnectionsSettingsPage } from '@/components/settings/connections-settings-page'
 import { connectorTokenFixture } from '../fixtures/network'
 
@@ -40,6 +41,7 @@ const dialog: Story['render'] = () => (
     onClose={() => {}}
   />
 )
+export const Failing: Story = { parameters: { connectorFixture: 'failing' }, render: dialog }
 export const Offline: Story = { parameters: { connectorFixture: 'offline' }, render: dialog }
 export const Revoked: Story = { parameters: { connectorFixture: 'revoked' }, render: dialog }
 
@@ -68,6 +70,16 @@ export const NetworkChoice: Story = {
 export const SettingsPage: Story = {
   parameters: { connectorFixture: 'online' },
   render: () => <ConnectionsSettingsPage />,
+}
+export const SettingsPageWaiting: Story = {
+  ...SettingsPage,
+  parameters: { connectorFixture: 'waiting' },
+}
+export const Onboarding: Story = {
+  parameters: { connectorFixture: 'waiting' },
+  render: () => (
+    <OrganizationOnboarding orgSlug="acme" organizationName="Acme Operations" onSkip={fn()} />
+  ),
 }
 
 export const Unavailable: Story = {

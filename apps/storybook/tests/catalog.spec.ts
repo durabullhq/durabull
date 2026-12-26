@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 
 const index = JSON.parse(readFileSync(new URL('../dist/index.json', import.meta.url), 'utf8')) as {
   entries: Record<string, { id: string; type: string; title: string; name: string }>
@@ -108,3 +108,88 @@ test('MCP job list filters by state through the select', async ({ page }) => {
   await app.getByRole('option', { name: 'Failed' }).click()
   await expect(app.getByRole('heading', { name: 'Failed jobs' })).toBeVisible()
 })
+
+for (const width of [1280, 390]) {
+  const connector = 'web-components-connections-private-redis-connector'
+  /** Boxes whose content is wider than they are. A command and a table scroll in their own box. */
+  const tooWide = (page: Page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('*')]
+        .filter(
+          (box) =>
+            box.tagName !== 'PRE' &&
+            box.firstElementChild?.tagName !== 'TABLE' &&
+            box.clientWidth > 1 &&
+            box.scrollWidth > box.clientWidth &&
+            (box === document.documentElement || getComputedStyle(box).overflowX !== 'visible')
+        )
+        .map((box) => `${box.tagName}.${box.className}: ${box.scrollWidth} in ${box.clientWidth}`)
+    )
+  const open = async (page: Page, story: string) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(`/iframe.html?id=${connector}--${story}&viewMode=story`)
+  }
+  const createPrivate = async (page: Page, next = page.getByTestId('connector-command')) => {
+    await page.getByLabel(/Redis is in a private network/).check()
+    expect(await tooWide(page)).toEqual([])
+    await page.getByLabel(/name/i).first().fill('Staging')
+    await page.getByRole('button', { name: /^(Create connection|Connect)/ }).click()
+    await expect(next).toBeVisible()
+  }
+
+  for (const [state, text] of [
+    ['failing', 'cannot reach Redis'],
+    ['offline', 'Connector offline'],
+    ['revoked', 'No valid token'],
+  ] as const) {
+    test(`connector dialog fits its box at ${width} px: ${state}`, async ({ page }) => {
+      await open(page, state)
+      await expect(page.getByRole('dialog').getByText(text)).toBeVisible()
+      expect(await tooWide(page)).toEqual([])
+    })
+  }
+
+  test(`connector dialog fits its box at ${width} px: new token`, async ({ page }) => {
+    await open(page, 'offline')
+    await page.getByRole('button', { name: 'Replace token' }).click()
+    expect(await tooWide(page)).toEqual([])
+    await page.getByRole('button', { name: 'Replace', exact: true }).click()
+    await expect(page.getByTestId('connector-command')).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+    await page.getByRole('button', { name: 'Bun', exact: true }).click()
+    expect(await tooWide(page)).toEqual([])
+  })
+
+  test(`add connection fits its box at ${width} px: waiting`, async ({ page }) => {
+    await open(page, 'settings-page-waiting')
+    await page.getByRole('button', { name: 'Add connection' }).first().click()
+    await createPrivate(page)
+    await expect(page.getByText('Waiting for the connector')).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+    await expect(page.getByRole('button', { name: 'Finish later' })).toBeInViewport({ ratio: 1 })
+  })
+
+  test(`add connection fits its box at ${width} px: connected`, async ({ page }) => {
+    await open(page, 'settings-page')
+    await expect(page.getByText('Private network').first()).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+    await page.getByRole('button', { name: 'Connector', exact: true }).first().click()
+    await expect(page.getByText('Redis answered in 14 ms.')).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+  })
+
+  test(`add connection fits its box at ${width} px: finished`, async ({ page }) => {
+    await open(page, 'settings-page')
+    await page.getByRole('button', { name: 'Add connection' }).first().click()
+    await createPrivate(page, page.getByText('Initial discovery complete'))
+    await expect(page.getByRole('heading', { name: 'Connection added' })).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+  })
+
+  test(`onboarding with a connector fits the page at ${width} px`, async ({ page }) => {
+    await open(page, 'onboarding')
+    await createPrivate(page)
+    expect(await tooWide(page)).toEqual([])
+    await expect(page.getByRole('button', { name: 'Finish later' })).toBeInViewport({ ratio: 1 })
+  })
+}

@@ -669,11 +669,13 @@ function ConnectionFormDialog({
       <DialogContent className={connector ? 'sm:max-w-[560px]' : 'sm:max-w-[520px]'}>
         <DialogHeader>
           <DialogTitle>
-            {connector
-              ? 'Start the connector'
-              : mode === 'create'
-                ? 'Add connection'
-                : 'Edit connection'}
+            {mode === 'edit'
+              ? 'Edit connection'
+              : discoveryConnectionId
+                ? 'Connection added'
+                : connector
+                  ? 'Start the connector'
+                  : 'Add connection'}
           </DialogTitle>
           <DialogDescription>
             {mode === 'create'

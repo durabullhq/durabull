@@ -117,7 +117,7 @@ function scenarioOverview() {
       return billingOverview
   }
 }
-export type ConnectorFixture = 'off' | 'waiting' | 'online' | 'offline' | 'revoked'
+export type ConnectorFixture = 'off' | 'waiting' | 'online' | 'failing' | 'offline' | 'revoked'
 let connectorFixture: ConnectorFixture = 'off'
 export function setConnectorFixture(value: ConnectorFixture) {
   connectorFixture = value
@@ -128,7 +128,12 @@ function connectorStatus() {
   const seen = connectorFixture !== 'waiting'
   return {
     connectionId: 'demo-staging',
-    state: connectorFixture === 'off' ? 'waiting' : connectorFixture,
+    state:
+      connectorFixture === 'off'
+        ? 'waiting'
+        : connectorFixture === 'failing'
+          ? 'online'
+          : connectorFixture,
     enabled: true,
     suspended: false,
     lastSeenAt: seen ? new Date(Date.now() - 12 * 60_000).toISOString() : null,
@@ -444,7 +449,13 @@ export const worker = setupWorker(
       if (path.endsWith('/revoke')) setConnectorFixture('revoked')
       return HttpResponse.json(
         path.endsWith('/check')
-          ? { ok: true, latencyMs: 14 }
+          ? connectorFixture === 'failing'
+            ? {
+                ok: false,
+                message:
+                  'The connector is online, but cannot reach Redis. Check its REDIS_URL and log.',
+              }
+            : { ok: true, latencyMs: 14 }
           : { success: true, connection: connections[1], token: connectorTokenFixture }
       )
     }
