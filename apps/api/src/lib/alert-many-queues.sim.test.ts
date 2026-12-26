@@ -225,6 +225,27 @@ describe('one rule for many queues', () => {
     expect(messages[3]?.summary).toContain('also fired for 2 other queues')
   }, 60_000)
 
+  it('leaves incidents alone whose rule type only a newer release knows', async () => {
+    const { rule, poll, events } = await setUp(1)
+    const [queue] = queues.values()
+    if (!queue) throw new Error('No queue')
+    queue.waiting = 1
+    queue.emit('waiting', START - 60 * MINUTE)
+    for (let index = 0; index < 6; index += 1) await poll()
+    expect(open(await events())).toHaveLength(1)
+    const { rule: newer } = await alertRuleRepository.updateIfCurrent(
+      rule.id,
+      ORG,
+      { type: 'from_a_newer_release' as AlertRule['type'] },
+      rule,
+      { resolveActive: false }
+    )
+    if (!newer) throw new Error('The rule was not updated')
+    queue.waiting = 0
+    for (let index = 0; index < 2; index += 1) expect(await poll([newer])).toEqual([])
+    expect(open(await events())).toHaveLength(1)
+  }, 60_000)
+
   it('gets to every stalled queue although one poll may not read all their events', async () => {
     const { poll, events } = await setUp(450)
     for (const queue of queues.values()) queue.waiting = 1

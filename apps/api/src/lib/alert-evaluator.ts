@@ -569,6 +569,13 @@ export function evaluateRule(
         context: { unsupportedQueueSnapshot: true },
       }
     default:
-      return { triggered: false, summary: `Unknown rule type: ${rule.type}`, context: {} }
+      // After a rollback, rules of a newer release are still there. Not knowing a condition does not
+      // mean that it cleared, so their incidents stay open.
+      return {
+        triggered: false,
+        available: false,
+        summary: `Unknown rule type: ${rule.type}`,
+        context: {},
+      }
   }
 }
