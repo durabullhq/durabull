@@ -1066,6 +1066,27 @@ export const alertEventRepository = {
     return ids.flatMap((id) => byId.get(id) ?? [])
   },
 
+  /** Incidents still firing that share the message of `carrier`, see `announceTogether`. */
+  async findFiringAnnouncedWith(
+    carrier: { id: string; alertRuleId: string; organizationId: string },
+    limit = 1_000
+  ): Promise<AlertEvent[]> {
+    const db = await getDb()
+    return db
+      .select()
+      .from(alertEvent)
+      .where(
+        and(
+          eq(alertEvent.alertRuleId, carrier.alertRuleId),
+          eq(alertEvent.organizationId, carrier.organizationId),
+          eq(alertEvent.status, 'firing'),
+          sql`${alertEvent.context}->>'announcedWith' = ${carrier.id}`
+        )
+      )
+      .orderBy(asc(alertEvent.firedAt), asc(alertEvent.id))
+      .limit(limit)
+  },
+
   async markNotificationSent(id: string): Promise<void> {
     const db = await getDb()
     await db

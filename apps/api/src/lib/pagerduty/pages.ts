@@ -100,26 +100,17 @@ export class PagerDutyJobPages {
       )
       const isFiring = new Set(firing.map((event) => event.id))
       const events = held.flatMap(({ event }) => (isFiring.has(event.id) ? event : []))
-      const [first, ...rest] = events
+      const [first] = events
       for (const page of held) queued.set(page.event.id, page)
       if (!first) continue
 
-      const summary: PagerDutySummary = {
-        count: events.length,
-        atLeast: held.some((page) => page.mayHaveMore),
-        queues: [...new Set(events.map((event) => event.queueName))],
-        eventIds: rest.map((event) => event.id),
-      }
-      const count = `${summary.atLeast ? 'at least ' : ''}${summary.count}`
-      await alertDeliveryRepository.writePagerDutyDeliveries([
-        pageRow(first, destination, rest.length > 0 ? { pagerDutySummary: summary } : {}),
-        ...rest.map((event) =>
-          pageRow(event, destination, {
-            pagerDutySummaryEventId: first.id,
-            leftOutReason: `Not paged on its own: many jobs failed at once, so this one belongs to one summary page for ${count} failed jobs. That page is listed under the alert "${first.summary.slice(0, 100)}".`,
-          })
-        ),
-      ])
+      await alertDeliveryRepository.writePagerDutyDeliveries(
+        summaryRows(
+          destination,
+          events,
+          held.some((page) => page.mayHaveMore)
+        )
+      )
       ready.push(first)
     }
     this.groups.clear()
@@ -132,6 +123,36 @@ export class PagerDutyJobPages {
     this.routes.set(rule.id, known)
     return known
   }
+}
+
+/** One page for several alerts of a rule, listed under the first. The others say where it is. */
+export function summaryRows(
+  destination: AlertDestination,
+  events: AlertEvent[],
+  atLeast: boolean
+): ReturnType<typeof pageRow>[] {
+  const [first, ...rest] = events
+  if (!first) return []
+  const summary: PagerDutySummary = {
+    count: events.length,
+    atLeast,
+    queues: [...new Set(events.map((event) => event.queueName))],
+    eventIds: rest.map((event) => event.id),
+  }
+  const count = `${atLeast ? 'at least ' : ''}${summary.count}`
+  const [cause, contents] =
+    first.type === 'job_failed'
+      ? ['many jobs failed at once', `${count} failed jobs`]
+      : ['this rule fired for many queues at once', `${count} queues`]
+  return [
+    pageRow(first, destination, rest.length > 0 ? { pagerDutySummary: summary } : {}),
+    ...rest.map((event) =>
+      pageRow(event, destination, {
+        pagerDutySummaryEventId: first.id,
+        leftOutReason: `Not paged on its own: ${cause}, so this one belongs to one summary page for ${contents}. That page is listed under the alert "${first.summary.slice(0, 100)}".`,
+      })
+    ),
+  ]
 }
 
 async function loadRoutes(rule: AlertRule): Promise<PagerDutyRoute[]> {

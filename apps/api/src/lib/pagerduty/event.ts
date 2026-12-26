@@ -30,7 +30,7 @@ export function pagerDutyDedupKey(alertEventId: string): string {
   return `durabull-${alertEventId}`
 }
 
-/** One page for the failed jobs that are not paged one by one. */
+/** One page for several alerts of a rule. */
 export interface PagerDutySummary {
   count: number
   /** The scan stopped at its limit, so there may be more. */
@@ -40,7 +40,24 @@ export interface PagerDutySummary {
   eventIds: string[]
 }
 
-function summaryText({ count, atLeast, queues }: PagerDutySummary): string {
+const CLOSES_WITH_ALL = 'This page stays open until all of them recover.'
+
+/**
+ * An alert that announces others too (alert-announcements.ts) ends by saying that it is only about
+ * its own queue. In PagerDuty it is not: closing it would be a false all-clear for the rest.
+ */
+function ownSummary(event: AlertEvent): string {
+  return event.summary.replace(
+    / Their incidents are in Durabull; this one is only about .*\.$/s,
+    ` ${CLOSES_WITH_ALL}`
+  )
+}
+
+function summaryText(event: AlertEvent, { count, atLeast, queues }: PagerDutySummary): string {
+  if (event.type !== 'job_failed') {
+    const others = count - 1
+    return `${event.summary}. The rule is also firing for ${others} other ${others === 1 ? 'queue' : 'queues'}. ${CLOSES_WITH_ALL}`
+  }
   const where = queues.length === 1 ? queues[0] : `${queues.length} queues`
   return `${atLeast ? 'At least ' : ''}${count} more ${count === 1 ? 'job' : 'jobs'} failed in ${where}`
 }
@@ -74,10 +91,10 @@ export function buildPagerDutyTrigger(input: {
   // A job's failure reason is written by the customer's worker and can quote job data, so it stays
   // in Durabull, one click away. The summary of a failed job would contain it.
   const what = summary
-    ? summaryText(summary)
+    ? summaryText(event, summary)
     : event.type === 'job_failed'
       ? `Job ${jobId ?? 'unknown'} failed in ${event.queueName}`
-      : event.summary
+      : ownSummary(event)
   const links = [{ href: urls.rule, text: 'Open the alert in Durabull' }]
   if (urls.job) links.push({ href: urls.job, text: 'Open the failed job in Durabull' })
   else if (!connectionWide && queue)
@@ -106,8 +123,9 @@ export function buildPagerDutyTrigger(input: {
         ...(connectionWide || !queue ? {} : { queue: safeText(queue) }),
         ...(summary
           ? {
-              failed_jobs: summary.count,
-              failed_jobs_is_minimum: summary.atLeast,
+              ...(event.type === 'job_failed'
+                ? { failed_jobs: summary.count, failed_jobs_is_minimum: summary.atLeast }
+                : { alerts: summary.count }),
               queues: safeText(summary.queues.join(', '), PAGERDUTY_SUMMARY_MAX_LENGTH),
             }
           : measurements(event.context)),

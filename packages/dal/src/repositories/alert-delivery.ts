@@ -66,7 +66,11 @@ export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): 
     .for('update')
   if (!(carrier?.context as Record<string, unknown> | null | undefined)?.alsoFiredFor) return
   const deliveries = await tx
-    .select({ status: alertDelivery.status, nextRetryAt: alertDelivery.nextRetryAt })
+    .select({
+      status: alertDelivery.status,
+      nextRetryAt: alertDelivery.nextRetryAt,
+      pagerDutyState: sql<string | null>`${alertDelivery.providerMetadata}->>'pagerDutyState'`,
+    })
     .from(alertDelivery)
     .where(eq(alertDelivery.alertEventId, carrierId))
   const lost = deliveries.every(({ status, nextRetryAt }) =>
@@ -75,7 +79,7 @@ export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): 
       : status === 'failed' || status === 'pending'
   )
   if (!carrier || !lost) return
-  await tx
+  const released = await tx
     .update(alertEvent)
     .set({
       notificationSentAt: null,
@@ -89,6 +93,15 @@ export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): 
         sql`${alertEvent.context}->>'announcedWith' = ${carrierId}`
       )
     )
+    .returning({ id: alertEvent.id })
+  // A resolved carrier's PagerDuty incident was kept open for them. They get their own now.
+  if (
+    released.length > 0 &&
+    carrier.status === 'resolved' &&
+    deliveries.some((delivery) => delivery.pagerDutyState === 'open')
+  ) {
+    await tx.update(alertEvent).set(rearmedResolution()).where(eq(alertEvent.id, carrierId))
+  }
 }
 
 export interface AlertDeliveryInput {

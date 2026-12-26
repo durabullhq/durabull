@@ -23,6 +23,7 @@ import {
   redisConnectionRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { AnnouncementLimit } from '../alert-announcements'
 import { __alertMonitorTestUtils } from '../alert-monitor'
 import { processAlertDeliveries } from '../alert-notifier'
 import {
@@ -1040,6 +1041,202 @@ describe('PagerDuty alerts', () => {
       await deliver(second.event)
       await resolve(first.event)
       expect(openIncidents).toEqual(new Set([`us:${KEY}:${pagerDutyDedupKey(second.event.id)}`]))
+    })
+  })
+
+  describe('one message for many queues', () => {
+    /** Six queues fire at once: three get their own page, the fourth also stands for the rest. */
+    async function fireSix(otherChannels: Array<Record<string, unknown>> = []) {
+      const destination = await createDestination()
+      const rule = await alertRuleRepository.create({
+        organizationId: ORG_ID,
+        connectionId: connection.id,
+        queueName: null,
+        name: 'Stalled',
+        type: 'queue_stalled',
+        config: { stalledMinutes: 5 },
+        notificationChannels: [
+          { type: 'destination', destinationId: destination.id },
+          ...otherChannels,
+        ],
+        cooldownMinutes: 30,
+      })
+      const limit = new AnnouncementLimit()
+      const events: AlertEvent[] = []
+      for (let index = 0; index < 6; index += 1) {
+        const event = await alertEventRepository.create({
+          alertRuleId: rule.id,
+          organizationId: ORG_ID,
+          connectionId: connection.id,
+          queueName: `queue-${index}`,
+          type: 'queue_stalled',
+          status: 'firing',
+          summary: `queue-${index} is stalled`,
+          context: { waiting: 7 },
+          firedAt: new Date(Date.now() - 60_000 + index),
+        })
+        events.push(event)
+        limit.admit(rule, event)
+      }
+      await limit.sendSummaries(connection, async () => {})
+      const [carrier, ...covered] = events.slice(3) as [AlertEvent, AlertEvent, AlertEvent]
+      return { rule, carrier, covered }
+    }
+    const isOpen = (event: AlertEvent) =>
+      openIncidents.has(`us:${KEY}:${pagerDutyDedupKey(event.id)}`)
+    /** What the background sweep does with resolved alerts, without waiting for retry times. */
+    const cleanUp = async () => {
+      await (await getDb()).update(alertEvent).set({ linearResolutionRetryAt: new Date(0) })
+      await syncLinearIssuesForResolvedEvents(
+        await alertEventRepository.findPendingLinearResolutionSync(50)
+      )
+    }
+
+    it('says how it closes, and stays open until the last queue has recovered', async () => {
+      const { carrier, covered } = await fireSix()
+      expect(received).toHaveLength(1)
+      const text = received[0]?.payload?.summary
+      expect(text).toContain('also fired for 2 other queues: queue-4, queue-5.')
+      expect(text).toContain('stays open until all of them recover')
+      expect(text).not.toContain('only about')
+
+      await resolve(carrier)
+      expect(isOpen(carrier)).toBe(true)
+      await resolve(covered[0] as AlertEvent)
+      expect(isOpen(carrier)).toBe(true)
+      expect(actions()).toEqual(['trigger'])
+      await resolve(covered[1] as AlertEvent)
+      expect(isOpen(carrier)).toBe(false)
+      expect(actions()).toEqual(['trigger', 'resolve'])
+    })
+
+    it('closes with its own queue if that one recovers last', async () => {
+      const { carrier, covered } = await fireSix()
+      for (const event of covered) await resolve(event)
+      expect(isOpen(carrier)).toBe(true)
+      await resolve(carrier)
+      expect(actions()).toEqual(['trigger', 'resolve'])
+    })
+
+    it('closes at once when the others are announced again', async () => {
+      script = [acceptThenHang]
+      shortTimeouts()
+      const { carrier, covered } = await fireSix()
+      expect(isOpen(carrier)).toBe(true)
+      await resolve(carrier)
+      expect(isOpen(carrier)).toBe(false)
+      for (const event of covered) {
+        const current = await readEvent(event)
+        expect(current.notificationSentAt).toBeNull()
+        expect(current.context).not.toHaveProperty('announcedWith')
+      }
+    })
+
+    it('closes when the others are announced again later', async () => {
+      script = [acceptThenHang]
+      shortTimeouts()
+      const { carrier } = await fireSix([{ type: 'email', target: 'a@example.test' }])
+      // The mail is still being sent when the queue recovers.
+      const claimedAt = new Date()
+      const db = await getDb()
+      const mail = (await alertDeliveryRepository.listByEvent(carrier.id)).find(
+        (row) => row.channelType === 'email'
+      )
+      if (!mail) throw new Error('No mail')
+      await db
+        .update(alertDelivery)
+        .set({ status: 'claimed', claimedAt })
+        .where(eq(alertDelivery.id, mail.id))
+      await resolve(carrier)
+      expect(isOpen(carrier)).toBe(true)
+      await alertDeliveryRepository.markFailed(mail.id, {
+        error: 'No such address',
+        retryable: false,
+        expectedClaimedAt: claimedAt,
+      })
+      await cleanUp()
+      expect(isOpen(carrier)).toBe(false)
+    })
+
+    it('closes when the rule is disabled or deleted', async () => {
+      const { rule, carrier } = await fireSix()
+      await resolve(carrier)
+      expect(isOpen(carrier)).toBe(true)
+      const now = new Date()
+      await alertRuleRepository.updateIfCurrent(
+        rule.id,
+        ORG_ID,
+        { enabled: false, deletionRequestedAt: now, deletionRetryAt: now },
+        rule,
+        { resolveActive: true }
+      )
+      const remove = async () => {
+        const token = crypto.randomUUID()
+        const db = await getDb()
+        await db.update(alertRule).set({ deletionRetryAt: new Date(0) })
+        await db.update(alertEvent).set({ linearResolutionRetryAt: new Date(0) })
+        await alertRuleRepository.claimDeletionRequested(1, token)
+        return finalizePendingAlertRuleDeletion(rule, token)
+      }
+      // Both of the others try to close it, and fail.
+      script = [reply(503), reply(503)]
+      expect(await remove()).toBe(false)
+      expect(isOpen(carrier)).toBe(true)
+      expect(await remove()).toBe(true)
+      expect(isOpen(carrier)).toBe(false)
+    })
+
+    it('closes after a crash between the last recovery and the request', async () => {
+      const { carrier, covered } = await fireSix()
+      await resolve(carrier)
+      for (const event of covered) await alertEventRepository.resolve(event.id, ORG_ID)
+      expect(isOpen(carrier)).toBe(true)
+      await cleanUp()
+      expect(isOpen(carrier)).toBe(false)
+    })
+
+    it('is repaired when a release without PagerDuty cleaned up after the last queue', async () => {
+      const { carrier, covered } = await fireSix()
+      const oldRelease = async (event: AlertEvent) => {
+        await alertEventRepository.resolve(event.id, ORG_ID)
+        await (await getDb())
+          .update(alertEvent)
+          .set({ linearResolutionSyncPending: false })
+          .where(eq(alertEvent.id, event.id))
+      }
+      await oldRelease(carrier)
+      await oldRelease(covered[0] as AlertEvent)
+      __alertMonitorTestUtils.allowPagerDutyRecovery()
+      await __alertMonitorTestUtils.runCleanup()
+      await cleanUp()
+      expect(isOpen(carrier)).toBe(true)
+      await oldRelease(covered[1] as AlertEvent)
+      await __alertMonitorTestUtils.runCleanup()
+      await cleanUp()
+      expect(isOpen(carrier)).toBe(false)
+    })
+
+    it('still pages for the others if only PagerDuty missed the message', async () => {
+      script = [reply(429)]
+      const { carrier, covered } = await fireSix([{ type: 'email', target: 'a@example.test' }])
+      await (await getDb())
+        .update(alertDelivery)
+        .set({ status: 'delivered', nextRetryAt: null })
+        .where(eq(alertDelivery.channelType, 'email'))
+      expect(openIncidents.size).toBe(0)
+      await resolve(carrier)
+      await __alertMonitorTestUtils.processDueAlertDeliveries()
+      const [next, last] = covered as [AlertEvent, AlertEvent]
+      expect(openIncidents.size).toBe(1)
+      expect(isOpen(next)).toBe(true)
+      expect(received.at(-1)?.payload?.summary).toBe(
+        '[Production Redis] queue-4 is stalled. The rule is also firing for 1 other queue. This page stays open until all of them recover.'
+      )
+      expect((await deliveryOf(last)).lastError).toContain('one summary page for 2 queues')
+      await resolve(next)
+      expect(isOpen(next)).toBe(true)
+      await resolve(last)
+      expect(openIncidents.size).toBe(0)
     })
   })
 

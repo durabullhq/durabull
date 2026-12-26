@@ -56,6 +56,12 @@ A failed-job rule opens one alert per failed job. To keep PagerDuty usable, only
 Every failed job is still listed under **Alerts**, and other destinations still get all of them. The
 alert event details show **Not paged** with the reason, and **Page now** sends the page anyway.
 
+### Rules for many queues
+
+When a rule fires for many queues at once, the first three get their own page and one more page names
+the others. That page stays open until every queue it stands for has recovered. If the queue that
+carries it recovers before PagerDuty accepted the page, Durabull pages for the remaining ones.
+
 ### Closing incidents
 
 Durabull closes the PagerDuty incident whenever its own incident is resolved: by hand, automatically,
