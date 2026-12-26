@@ -89,6 +89,9 @@ export type AlertRuleType =
   | 'failure_rate'
   | 'queue_stalled'
   | 'job_failed'
+  | 'workers_missing'
+  | 'backlog'
+  | 'schedule_missed'
   | 'redis_health'
 export type QueueFilterMode = 'include' | 'exclude'
 export type AlertEventStatus = 'firing' | 'resolved' | 'suppressed'
@@ -359,6 +362,9 @@ function isAlertRuleType(value: unknown): value is AlertRuleType {
     value === 'failure_rate' ||
     value === 'queue_stalled' ||
     value === 'job_failed' ||
+    value === 'workers_missing' ||
+    value === 'backlog' ||
+    value === 'schedule_missed' ||
     value === 'redis_health'
   )
 }

@@ -11,6 +11,16 @@ import {
   type QueueHistory,
 } from './alert-history'
 import {
+  backlogConfigSchema,
+  evaluateBacklog,
+  evaluateScheduleMissed,
+  evaluateWorkersMissing,
+  planSignals,
+  type QueueSignals,
+  scheduleMissedConfigSchema,
+  workersMissingConfigSchema,
+} from './alert-signals'
+import {
   type RedisHealthConfig,
   type RedisHealthMetric,
   type RedisHealthSnapshot,
@@ -33,6 +43,8 @@ export interface QueueSnapshot {
   completedMetrics: MetricSeries
   /** What earlier polls add to this one. Without it, only the cursor's totals are known. */
   history?: QueueHistory
+  /** Only read for the rules in `alert-signals.ts`; null if Redis did not answer. */
+  signals?: QueueSignals | null
 }
 
 /** BullMQ's metrics of one kind; all zero and empty unless the workers collect them. */
@@ -196,7 +208,8 @@ const NO_PLAN: HistoryPlan = { failureMinutes: 0, countCompletions: false, track
 
 /** What has to be remembered about a queue for these rules. */
 export function planHistory(rules: AlertRule[]): HistoryPlan {
-  const plan = { ...NO_PLAN }
+  const signals = planSignals(rules)
+  const plan: HistoryPlan = signals ? { ...NO_PLAN, signals } : { ...NO_PLAN }
   for (const rule of rules) {
     if (rule.type === 'queue_stalled') plan.trackWork = true
     if (rule.type !== 'failure_threshold' && rule.type !== 'failure_rate') continue
@@ -456,6 +469,15 @@ export function windowToConfirm(
   return null
 }
 
+function invalidConfig(rule: AlertRule, error: z.ZodError): AlertEvaluation {
+  return {
+    triggered: false,
+    available: false,
+    summary: `Invalid config for rule ${rule.id}: ${error.message}`,
+    context: {},
+  }
+}
+
 export function evaluateRule(
   rule: AlertRule,
   snapshot: QueueSnapshot,
@@ -498,6 +520,21 @@ export function evaluateRule(
       }
       return evaluateQueueStalled(parsed.data, snapshot, cursor, capturedAt)
     }
+    case 'workers_missing': {
+      const parsed = workersMissingConfigSchema.safeParse(config)
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
+      return evaluateWorkersMissing(parsed.data, snapshot, capturedAt.getTime())
+    }
+    case 'backlog': {
+      const parsed = backlogConfigSchema.safeParse(config)
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
+      return evaluateBacklog(parsed.data, snapshot, capturedAt.getTime())
+    }
+    case 'schedule_missed': {
+      const parsed = scheduleMissedConfigSchema.safeParse(config)
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
+      return evaluateScheduleMissed(parsed.data, snapshot, capturedAt.getTime())
+    }
     case 'job_failed':
       return {
         triggered: false,
@@ -512,6 +549,12 @@ export function evaluateRule(
         context: { unsupportedQueueSnapshot: true },
       }
     default:
-      return { triggered: false, summary: `Unknown rule type: ${rule.type}`, context: {} }
+      // A newer release may know this type. Its open incidents are not ours to resolve.
+      return {
+        triggered: false,
+        available: false,
+        summary: `Unknown rule type: ${rule.type}`,
+        context: {},
+      }
   }
 }

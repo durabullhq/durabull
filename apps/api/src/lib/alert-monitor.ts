@@ -38,6 +38,8 @@ import {
   finalizePendingAlertRuleDeletion,
   syncLinearIssuesForResolvedEvents,
 } from './alert-resolution'
+import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
+import { restoreQueueSignals } from './alert-signals'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
@@ -179,6 +181,7 @@ function restoreQueueSnapshot(value: unknown): QueueSnapshot | null {
     failedMetrics: failedMetrics as unknown as QueueSnapshot['failedMetrics'],
     completedMetrics: completedMetrics as unknown as QueueSnapshot['completedMetrics'],
     history: restoreHistory(source.history) ?? undefined,
+    signals: restoreQueueSignals(source.signals),
   }
 }
 
@@ -645,6 +648,7 @@ async function processConnection(
 
     const quietObservations: QuietObservation[] = []
     const scanBudget = createScanBudget()
+    const workerNames = createWorkerNames()
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
       const queue = await getQueue(
@@ -715,17 +719,22 @@ async function processConnection(
       }
 
       const observationToken = randomUUID()
-      const sampled = await readQueueSnapshot(queue, queueName, connection.name)
+      const applicableRules = queueRules.filter((rule) => isRuleApplicableToQueue(rule, queueName))
+      const replayableRules = applicableRules.filter((rule) => rule.type !== 'job_failed')
+      const plan = planHistory(replayableRules)
+
+      let sampled = await readQueueSnapshot(queue, queueName, connection.name)
+      if (plan.signals) {
+        const { waiting } = sampled.jobCounts
+        const signals = await readQueueSignals(queue, plan.signals, waiting, workerNames)
+        sampled = { ...sampled, signals }
+      }
       // Counter deltas must use the time the values were actually observed,
       // not the start of a potentially slow Redis round trip.
       const capturedAt = new Date()
 
-      const applicableRules = queueRules.filter((rule) => isRuleApplicableToQueue(rule, queueName))
-      const replayableRules = applicableRules.filter((rule) => rule.type !== 'job_failed')
-
       let snapshot = sampled
       if (replayableRules.length > 0) {
-        const plan = planHistory(replayableRules)
         const history = advanceHistory({
           previous: restoreHistory(objectValue(cursorRow?.lastMetricsSnapshot)?.history),
           cursor,
@@ -779,6 +788,7 @@ async function processConnection(
           failedMetrics: snapshot.failedMetrics,
           completedMetrics: snapshot.completedMetrics,
           history: storedHistory,
+          signals: snapshot.signals,
           evaluationApplied: false,
           evaluationBaseline,
           applicableRuleRevisions: capturedRuleRevisions(replayableRules),

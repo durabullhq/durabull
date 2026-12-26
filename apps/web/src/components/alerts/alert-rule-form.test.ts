@@ -13,6 +13,7 @@ import {
   validateAlertRuleDraft,
   validateAlertRuleDraftFields,
 } from '@/components/alerts/alert-rule-form'
+import type { AlertRuleRecord } from '@/hooks/use-alerts'
 
 describe('alert rule form helpers', () => {
   it('serializes connection-scoped Redis health rules without queue filters', () => {
@@ -263,6 +264,52 @@ describe('alert rule form helpers', () => {
 
     expect(invalidPercent).toBe('Failure rate must be between 1 and 100 percent.')
     expect(invalidMinSample).toBe('Minimum sample must be a whole number between 1 and 100000.')
+  })
+
+  it.each([
+    {
+      type: 'workers_missing' as const,
+      input: {
+        workersMissingMinWorkers: '3',
+        workersMissingMinutes: '7',
+        workersMissingOnlyWhenWaiting: false,
+      },
+      config: { minWorkers: 3, missingMinutes: 7, onlyWhenWaiting: false },
+      fragment: 'fewer than 3 workers for 7 min',
+      invalid: { workersMissingMinWorkers: '0', workersMissingMinutes: '1441' },
+    },
+    {
+      type: 'backlog' as const,
+      input: { backlogMinWaiting: '500', backlogMinutes: '15' },
+      config: { minWaiting: 500, backlogMinutes: 15 },
+      fragment: '≥ 500 waiting jobs for 15 min',
+      invalid: { backlogMinWaiting: '1.5', backlogMinutes: '' },
+    },
+    {
+      type: 'schedule_missed' as const,
+      input: { scheduleMissedGraceMinutes: '20' },
+      config: { graceMinutes: 20 },
+      fragment: 'a scheduled job that has not started 20 min after it was due',
+      invalid: { scheduleMissedGraceMinutes: '0' },
+    },
+  ])('saves, reads and checks $type rules', ({ type, input, config, fragment, invalid }) => {
+    const draft = {
+      ...createAlertRuleDraft(),
+      name: 'Rule',
+      queueFilterMode: 'exclude' as const,
+      type,
+      ...input,
+    }
+
+    expect(validateAlertRuleDraft(draft)).toBeNull()
+    expect(serializeAlertRuleDraft(draft)).toMatchObject({ type, config })
+    expect(buildSentenceTokens(draft)[1]).toMatchObject({ label: fragment, invalid: false })
+    const saved = { type, name: 'Rule', config } as unknown as AlertRuleRecord
+    expect(createAlertRuleDraft(saved)).toMatchObject({ type, ...input })
+
+    const broken = { ...draft, ...invalid }
+    expect(Object.keys(validateAlertRuleDraftFields(broken))).toEqual(Object.keys(invalid))
+    expect(buildSentenceTokens(broken)[1]).toMatchObject({ invalid: true })
   })
 
   it('rejects invalid stalled queue windows', () => {
@@ -780,6 +827,9 @@ describe('ALERT_RULE_TEMPLATES', () => {
       'failure-spike',
       'error-rate',
       'stalled',
+      'workers-gone',
+      'growing-backlog',
+      'missed-schedule',
       'redis-memory',
       'linear-triage',
     ])

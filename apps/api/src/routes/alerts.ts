@@ -35,6 +35,12 @@ import {
 import { advanceHistory, restoreHistory } from '../lib/alert-history'
 import { processAlertDeliveries } from '../lib/alert-notifier'
 import { confirmWithEvents, createScanBudget, readQueueSnapshot } from '../lib/alert-queue-sample'
+import { createWorkerNames, readQueueSignals } from '../lib/alert-signal-sample'
+import {
+  backlogConfigSchema,
+  scheduleMissedConfigSchema,
+  workersMissingConfigSchema,
+} from '../lib/alert-signals'
 import {
   mergeWebhookSecretsOnUpdate,
   resolveWebhookTestSecret,
@@ -68,6 +74,9 @@ const alertTypeSchema = z.enum([
   'queue_stalled',
   'job_failed',
   'redis_health',
+  'workers_missing',
+  'backlog',
+  'schedule_missed',
 ])
 const queueFilterModeSchema = z.enum(['include', 'exclude'])
 const alertEventStatusSchema = z.enum(['firing', 'resolved', 'suppressed'])
@@ -468,13 +477,17 @@ const app = new Hono()
         }
         evaluation = evaluateRedisHealthRule(rule, snapshot)
       } else {
-        let resolvedQueueName = rule.queueName
+        // The form stores the chosen queues as a filter, so test one the rule really watches.
+        const filtered = rule.filterQueueNames ?? []
+        let resolvedQueueName =
+          (rule.queueFilterMode === 'include' ? filtered[0] : null) ?? rule.queueName
         if (!resolvedQueueName) {
+          const excluded = new Set(rule.queueFilterMode === 'exclude' ? filtered : [])
           const discovered = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
             offset: 0,
-            limit: 1,
+            limit: excluded.size + 1,
           })
-          resolvedQueueName = discovered[0]?.name ?? null
+          resolvedQueueName = discovered.find((row) => !excluded.has(row.name))?.name ?? null
         }
         if (!resolvedQueueName) {
           return c.json({ error: 'No queue available to test this rule yet' }, 400)
@@ -488,7 +501,14 @@ const app = new Hono()
           connectionPrefix,
           redisOptions
         )
-        const sampled = await readQueueSnapshot(queue, queueName, connectionName)
+        const plan = planHistory([rule])
+        let sampled = await readQueueSnapshot(queue, queueName, connectionName)
+        if (plan.signals) {
+          const { waiting } = sampled.jobCounts
+          const names = createWorkerNames()
+          const signals = await readQueueSignals(queue, plan.signals, waiting, names, true)
+          sampled = { ...sampled, signals }
+        }
         const capturedAt = new Date()
         snapshot = sampled
 
@@ -504,7 +524,6 @@ const app = new Hono()
             }
           : null
 
-        const plan = planHistory([rule])
         const history = advanceHistory({
           previous: restoreHistory(
             (cursorRow?.lastMetricsSnapshot as { history?: unknown } | null | undefined)?.history
@@ -871,6 +890,18 @@ function validateAlertConfig(type: string, config: Record<string, unknown>): str
     }
     case 'redis_health': {
       const result = redisHealthConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'workers_missing': {
+      const result = workersMissingConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'backlog': {
+      const result = backlogConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'schedule_missed': {
+      const result = scheduleMissedConfigSchema.safeParse(config)
       return result.success ? null : `Invalid config: ${result.error.message}`
     }
     default:

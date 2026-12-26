@@ -180,6 +180,85 @@ describe('alerts routes', () => {
     })
   })
 
+  it.each([
+    [
+      'workers_missing',
+      { minWorkers: 2, missingMinutes: 5, onlyWhenWaiting: false },
+      [{ missingMinutes: 0 }, { missingMinutes: 5, minWorkers: 0 }, { minWorkers: 1 }],
+    ],
+    [
+      'backlog',
+      { minWaiting: 100, backlogMinutes: 5 },
+      [{ minWaiting: 100 }, { minWaiting: 1.5, backlogMinutes: 5 }],
+    ],
+    ['schedule_missed', { graceMinutes: 10 }, [{}, { graceMinutes: 1441 }]],
+  ])('checks the config of %s rules', async (type, config, invalid) => {
+    const app = await createAlertsRouteApp()
+    const create = (body: Record<string, unknown>) =>
+      app.request(
+        '/rules',
+        jsonRequest({ name: type, type, queueFilterMode: 'exclude', config: body })
+      )
+
+    const created = await create(config)
+    expect(created.status).toBe(201)
+    expect(await created.json()).toMatchObject({ rule: { type, config } })
+    for (const body of invalid) expect((await create(body)).status).toBe(400)
+  })
+
+  it('says in a live test why workers cannot be counted, for a queue the rule watches', async () => {
+    const asked: string[] = []
+    const denied = Object.assign(new Error('NOPERM no permissions'), { name: 'ReplyError' })
+    mock.module('../lib/redis', () => ({
+      ...realRedisModule,
+      getQueue: async (_id: string, _url: string, name: string) => {
+        asked.push(name)
+        return {
+          name,
+          opts: { prefix: 'bull' },
+          keys: {},
+          getJobCounts: async () => ({ failed: 0, waiting: 3, active: 0, completed: 0 }),
+          getMetrics: async () => ({ meta: { count: 0 }, data: [] }),
+          client: Promise.resolve({
+            info: async () => {
+              throw denied
+            },
+            durabullQueueSignals: async () => [Date.now(), 0, 0, 0, 9, 0, 0, []],
+          }),
+        }
+      },
+    }))
+    for (const name of ['a-first', 'b-second']) await seedDiscoveredQueue(name)
+    const rule = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      name: 'Workers',
+      type: 'workers_missing' as const,
+      config: { missingMinutes: 5 },
+      cooldownMinutes: 30,
+      filterQueueNames: ['b-second'],
+    }
+    const included = await alertRuleRepository.create({ ...rule, queueFilterMode: 'include' })
+    const excluded = await alertRuleRepository.create({
+      ...rule,
+      queueFilterMode: 'exclude',
+      filterQueueNames: ['a-first'],
+    })
+
+    const app = await createAlertsRouteApp()
+    for (const { id } of [included, excluded]) {
+      const response = await app.request(`/rules/${id}/test`, { method: 'POST' })
+      expect(await response.json()).toMatchObject({
+        evaluation: {
+          triggered: false,
+          available: false,
+          summary: expect.stringContaining('may not run CLIENT LIST'),
+        },
+      })
+    }
+    expect(asked).toEqual(['b-second', 'b-second'])
+  })
+
   it('rejects invalid rule configs on create', async () => {
     const app = await createAlertsRouteApp()
 

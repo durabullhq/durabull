@@ -109,6 +109,42 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('all queues')
   })
 
+  it('builds a workers rule that also fires without waiting jobs', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    renderBuilder({ initialTemplateKey: 'workers-gone', onSave })
+
+    const condition = screen.getByTestId('sentence-token-condition')
+    expect(condition).toHaveTextContent('no workers for 5 min while jobs wait')
+    await user.click(screen.getByRole('button', { name: 'Always' }))
+    expect(screen.getByRole('button', { name: 'Always' })).toHaveAttribute('aria-pressed', 'true')
+    const minimum = screen.getByLabelText('Expected workers')
+    await user.clear(minimum)
+    await user.type(minimum, '2')
+    expect(condition).toHaveTextContent('fewer than 2 workers for 5 min')
+
+    await user.type(screen.getByTestId('alert-rule-name-input'), 'Workers')
+    await user.click(screen.getByRole('button', { name: 'Create rule' }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith([
+        expect.objectContaining({
+          type: 'workers_missing',
+          config: { minWorkers: 2, missingMinutes: 5, onlyWhenWaiting: false },
+        }),
+      ])
+    )
+  })
+
+  it.each([
+    ['backlog', ['Waiting jobs', 'For at least']],
+    ['schedule_missed', ['Grace period']],
+  ])('shows the fields of the %s rule', async (type, labels) => {
+    const user = userEvent.setup()
+    renderBuilder()
+    await user.click(screen.getByTestId(`alert-rule-type-${type}`))
+    for (const label of labels) expect(screen.getByLabelText(label)).toBeInTheDocument()
+  })
+
   it('preselects a template via the search param and skips the picker', () => {
     renderBuilder({ initialTemplateKey: 'error-rate' })
 

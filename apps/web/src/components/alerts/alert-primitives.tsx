@@ -1,4 +1,14 @@
-import { BellRing, GaugeCircle, Moon, ServerCog, Siren, TriangleAlert } from 'lucide-react'
+import {
+  BellRing,
+  CalendarX2,
+  GaugeCircle,
+  Layers,
+  Moon,
+  ServerCog,
+  Siren,
+  TriangleAlert,
+  Unplug,
+} from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import type {
   AlertEventRecord,
@@ -40,6 +50,24 @@ const ALERT_TYPE_META: Record<
     shortLabel: 'Job',
     icon: BellRing,
     description: 'Creates a deduplicated incident for each failed job id.',
+  },
+  workers_missing: {
+    label: 'Workers Missing',
+    shortLabel: 'Workers',
+    icon: Unplug,
+    description: 'Fires when a queue has no connected workers, or too few, for a while.',
+  },
+  backlog: {
+    label: 'Backlog',
+    shortLabel: 'Backlog',
+    icon: Layers,
+    description: 'Fires when too many jobs have been waiting for a while.',
+  },
+  schedule_missed: {
+    label: 'Schedule Missed',
+    shortLabel: 'Schedule',
+    icon: CalendarX2,
+    description: 'Fires when a scheduled job does not start within a grace period.',
   },
   redis_health: {
     label: 'Redis Health',

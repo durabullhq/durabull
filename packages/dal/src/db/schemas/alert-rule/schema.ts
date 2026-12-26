@@ -10,6 +10,9 @@ export const alertRuleTypes = [
   'queue_stalled',
   'job_failed',
   'redis_health',
+  'workers_missing',
+  'backlog',
+  'schedule_missed',
 ] as const
 export type AlertRuleType = (typeof alertRuleTypes)[number]
 

@@ -1,0 +1,241 @@
+/** Reads from Redis what the rules in `alert-signals.ts` need. Only for queues with such a rule. */
+import type { Queue } from 'bullmq'
+import type { OverdueSchedule, QueueSignals, SignalPlan, WorkerListProblem } from './alert-signals'
+
+/**
+ * `CLIENT LIST` returns every client of the server, about 450 bytes each. This keeps the reply
+ * below 2.5 MB.
+ */
+export const MAX_LISTED_CLIENTS = 5_000
+/** Schedules that have ended stay in the past for good, so there can be many of them. */
+const MAX_SCHEDULES_CHECKED = 500
+const MAX_SCHEDULES_RETURNED = 20
+const MAX_SCHEDULE_ID_LENGTH = 100
+
+/**
+ * One call per queue and poll. Everything is O(1) or O(log n), apart from the schedules that are
+ * due in the past, of which it looks at 500 at most: none on a healthy queue.
+ *
+ * A schedule's score in the `repeat` set is when it is due next. BullMQ moves it on when a worker
+ * starts the run. So a score in the past means that the run still waits, that the schedule has
+ * ended (limit, end date), or that BullMQ failed to plan the next run.
+ */
+const QUEUE_SIGNALS_SCRIPT = `
+local rcall = redis.call
+local time = rcall('TIME')
+local at = math.min(tonumber(ARGV[1]), tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
+local jobPrefix = ARGV[2]
+local paused = rcall('HEXISTS', KEYS[1], 'paused')
+local waiting = 0
+if paused == 0 then
+  -- Without a worker, nobody moves delayed jobs to the waiting ones when they are due.
+  waiting = rcall('ZCARD', KEYS[2])
+    + rcall('ZCOUNT', KEYS[3], '-inf', string.format('%.0f', (at + 1) * 4096 - 1))
+end
+
+local working = 0
+if ARGV[3] == '1' then
+  -- The newest ones: those of a worker that died stay at the other end.
+  for _, id in ipairs(rcall('LRANGE', KEYS[4], 0, 4)) do
+    if rcall('EXISTS', jobPrefix .. id .. ':lock') == 1 then working = 1 break end
+  end
+end
+
+local overdue, checked, unclear = {}, 0, 0
+if ARGV[4] ~= '' then
+  local limit = tonumber(ARGV[5])
+  local grace = tonumber(ARGV[4])
+  local entries = rcall('ZRANGEBYSCORE', KEYS[5], '(0', string.format('%.0f', at - grace),
+    'WITHSCORES', 'LIMIT', 0, limit)
+  checked = #entries / 2
+  for i = 1, #entries, 2 do
+    if #overdue >= tonumber(ARGV[6]) * 4 then break end
+    local id = entries[i]
+    local due = tonumber(entries[i + 1])
+    local dueText = string.format('%.0f', due)
+    local job = rcall('HMGET', KEYS[5] .. ':' .. id .. ':' .. dueText, 'timestamp', 'processedOn')
+    local started = tonumber(job[2] or '')
+    local waits = job[1] and not started
+    if not job[1] then
+      -- Repeatable jobs of old versions have other ids, but can be told by the time they are due.
+      local ids = rcall('ZRANGEBYSCORE', KEYS[3], string.format('%.0f', due * 4096),
+        string.format('%.0f', due * 4096 + 4095), 'LIMIT', 0, 10)
+      for _, jobId in ipairs(ids) do
+        if string.match(jobId, '^repeat:%x+:' .. dueText .. '$') then waits = true end
+      end
+    end
+    if waits then
+      overdue[#overdue + 1] = id
+      overdue[#overdue + 1] = due
+      overdue[#overdue + 1] = 0
+      overdue[#overdue + 1] = due
+    else
+      local s = rcall('HMGET', KEYS[5] .. ':' .. id, 'ic', 'limit', 'endDate', 'every', 'pattern')
+      local endsAt = tonumber(s[3] or '')
+      local pattern = s[5] or ''
+      -- A strategy of the customer's own can end whenever it likes; cron patterns do not.
+      local recurs = s[4] or string.sub(pattern, 1, 1) == '@'
+        or string.match(pattern, '^%s*%S+%s+%S+%s+%S+%s+%S+%s+%S+%s*%S*%s*$')
+          and not string.find(pattern, '[=;]')
+      if not s[1] then
+        if not (endsAt and endsAt < at) then unclear = unclear + 1 end
+      elseif not s[2] and not endsAt and recurs then
+        local lateSince = math.max(due, started or 0)
+        if at - lateSince >= grace then
+          overdue[#overdue + 1] = id
+          overdue[#overdue + 1] = due
+          overdue[#overdue + 1] = 1
+          overdue[#overdue + 1] = lateSince
+        end
+      end
+    end
+  end
+end
+return {at, paused, waiting, working, tonumber(rcall('GET', KEYS[6]) or '0'), checked, unclear, overdue}
+`
+
+type SignalsReply = [
+  at: number,
+  paused: number,
+  waiting: number,
+  working: number,
+  added: number,
+  checked: number,
+  unclear: number,
+  overdue: Array<string | number>,
+]
+
+interface SignalsClient {
+  defineCommand(name: string, definition: { numberOfKeys: number; lua: string }): void
+  durabullQueueSignals?: (...args: Array<string | number>) => Promise<SignalsReply>
+  info(section: string): Promise<string>
+  client(subcommand: 'LIST'): Promise<unknown>
+}
+
+export type SignalQueue = Pick<Queue, 'name' | 'opts' | 'client' | 'keys'>
+
+/** How many clients carry each worker name, or why that cannot be known. */
+export type WorkerNames = Map<string, number> | WorkerListProblem
+
+/** One list per connection and poll, shared by all its queues and fetched only if one asks. */
+export function createWorkerNames(): (queue: Pick<Queue, 'client'>) => Promise<WorkerNames> {
+  let names: Promise<WorkerNames> | undefined
+  return (queue) => {
+    names ??= readWorkerNames(queue)
+    return names
+  }
+}
+
+async function readWorkerNames(queue: Pick<Queue, 'client'>): Promise<WorkerNames> {
+  try {
+    const client = (await queue.client) as unknown as SignalsClient
+    const clients = /^connected_clients:(\d+)/m.exec(await client.info('clients'))?.[1]
+    if (!clients) return 'unsupported'
+    if (Number(clients) > MAX_LISTED_CLIENTS) return 'too_many'
+    // In a Redis Cluster this lists one node. It is the right one: workers block on a key of
+    // their queue, so they are connected to the node that also answers for the queue here.
+    const list = await client.client('LIST')
+    return typeof list === 'string' ? countWorkerNames(list) : 'unsupported'
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'ReplyError') return 'failed'
+    return /NOPERM|permission|not allowed/i.test(error.message) ? 'forbidden' : 'unsupported'
+  }
+}
+
+/**
+ * BullMQ names the blocking connection of a worker `<prefix>:<queue in base64>`, followed by
+ * `:w:<name>` if the worker has a name. Counts both under the part that stands for the queue.
+ */
+export function countWorkerNames(list: string): Map<string, number> {
+  const counts = new Map<string, number>()
+  const add = (name: string) => counts.set(name, (counts.get(name) ?? 0) + 1)
+  for (const match of list.matchAll(/ name=(\S+)/g)) {
+    const name = match[1] ?? ''
+    if (!name.includes(':')) continue
+    add(name)
+    for (let at = name.indexOf(':w:'); at !== -1; at = name.indexOf(':w:', at + 1)) {
+      add(name.slice(0, at))
+    }
+  }
+  return counts
+}
+
+/** Null if Redis did not answer: then these rules stay undecided, and the others go on. */
+export async function readQueueSignals(
+  queue: SignalQueue,
+  plan: SignalPlan,
+  /** From the counts that were read anyway. Zero while the queue is paused. */
+  waitingJobs: number,
+  workerNames: (queue: SignalQueue) => Promise<WorkerNames>,
+  /** Lists the clients even if no rule needs them now, to find out whether that works. */
+  alwaysList = false
+): Promise<QueueSignals | null> {
+  try {
+    const client = (await queue.client) as unknown as SignalsClient
+    if (!client.durabullQueueSignals) {
+      client.defineCommand('durabullQueueSignals', { numberOfKeys: 6, lua: QUEUE_SIGNALS_SCRIPT })
+    }
+    const wantsWorkers = plan.workers.length > 0
+    const { meta, prioritized, delayed, active, repeat, id } = queue.keys
+    const reply = await client.durabullQueueSignals?.(
+      meta ?? '',
+      prioritized ?? '',
+      delayed ?? '',
+      active ?? '',
+      repeat ?? '',
+      id ?? '',
+      Date.now(),
+      queue.keys[''] ?? '',
+      wantsWorkers ? '1' : '0',
+      plan.graceMinutes === null ? '' : plan.graceMinutes * 60_000,
+      MAX_SCHEDULES_CHECKED,
+      MAX_SCHEDULES_RETURNED
+    )
+    if (!reply) return null
+    const [at, paused, moreWaiting, working, added, checked, unclear, flat]: SignalsReply = reply
+    const waiting = paused === 1 ? 0 : waitingJobs + moreWaiting
+    // The list is the largest reply by far, so it is left out while its content does not matter.
+    const needsNames =
+      wantsWorkers &&
+      (alwaysList || waiting > 0 || plan.workers.some((config) => !config.onlyWhenWaiting))
+    const names = needsNames ? await workerNames(queue) : null
+    const name = `${queue.opts.prefix}:${Buffer.from(queue.name).toString('base64')}`
+    return {
+      at,
+      paused: paused === 1,
+      waiting,
+      working: working === 1,
+      added,
+      workers:
+        names === null
+          ? null
+          : typeof names === 'string'
+            ? { problem: names }
+            : { count: names.get(name) ?? 0 },
+      schedules:
+        plan.graceMinutes === null
+          ? null
+          : { overdue: readSchedules(flat), truncated: checked >= MAX_SCHEDULES_CHECKED, unclear },
+    }
+  } catch (error) {
+    console.warn(
+      `[alert-monitor] Could not read the state of ${queue.name}:`,
+      error instanceof Error ? error.message : 'unknown error'
+    )
+    return null
+  }
+}
+
+function readSchedules(flat: Array<string | number>): OverdueSchedule[] {
+  const schedules: OverdueSchedule[] = []
+  for (let index = 0; index < flat.length; index += 4) {
+    const id = String(flat[index]).replace(/\s+/g, ' ')
+    schedules.push({
+      id: id.length > MAX_SCHEDULE_ID_LENGTH ? `${id.slice(0, MAX_SCHEDULE_ID_LENGTH - 1)}…` : id,
+      dueAt: Number(flat[index + 1]),
+      state: flat[index + 2] === 1 ? 'stopped' : 'waiting',
+      lateSince: Number(flat[index + 3]),
+    })
+  }
+  return schedules
+}

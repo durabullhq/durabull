@@ -222,6 +222,8 @@ export const alertEventRepository = {
    * Atomically establishes the single firing incident for a rule and scope.
    * The partial unique index is the cross-process arbiter; the read-after-
    * conflict returns the winner to callers running on another API replica.
+   * The index does not cover rule types added after it. For those, looking
+   * first is enough, because `expectedRule` keeps the rule's row locked.
    */
   async createOrGetActive(
     data: Omit<NewAlertEvent, 'id' | 'createdAt' | 'updatedAt' | 'status'>,
@@ -288,6 +290,25 @@ export const alertEventRepository = {
         }
       }
 
+      const findActive = async () => {
+        const [existing] = await tx
+          .select()
+          .from(alertEvent)
+          .where(
+            and(
+              eq(alertEvent.alertRuleId, data.alertRuleId),
+              eq(alertEvent.queueName, data.queueName),
+              eq(alertEvent.status, 'firing')
+            )
+          )
+          .orderBy(desc(alertEvent.firedAt))
+          .limit(1)
+        return existing
+      }
+
+      const active = await findActive()
+      if (active) return { event: active, created: false, staleRule: false }
+
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const [inserted] = await tx
           .insert(alertEvent)
@@ -301,18 +322,7 @@ export const alertEventRepository = {
 
         if (inserted) return { event: inserted, created: true, staleRule: false }
 
-        const [existing] = await tx
-          .select()
-          .from(alertEvent)
-          .where(
-            and(
-              eq(alertEvent.alertRuleId, data.alertRuleId),
-              eq(alertEvent.queueName, data.queueName),
-              eq(alertEvent.status, 'firing')
-            )
-          )
-          .orderBy(desc(alertEvent.firedAt))
-          .limit(1)
+        const existing = await findActive()
         if (existing) return { event: existing, created: false, staleRule: false }
         // The conflicting incident may have resolved between INSERT and SELECT.
         // Retry once so a fresh incident can be established for this evaluation.

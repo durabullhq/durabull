@@ -1,0 +1,725 @@
+/**
+ * Drives the real monitor poll by poll for the rules about missing workers, backlogs and missed
+ * schedules. Only Redis and the clock are fake; what is read from Redis is tested against a real
+ * one in alert-signal-sample.redis.test.ts.
+ */
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  mock,
+  setDefaultTimeout,
+  setSystemTime,
+} from 'bun:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  type AlertRule,
+  alertCheckCursorRepository,
+  alertEventRepository,
+  alertRuleRepository,
+  closeDb,
+  getDb,
+  organization,
+  redisConnectionRepository,
+} from '@durabull/dal'
+import { env } from '@durabull/env'
+import type { AlertEvaluation } from './alert-evaluator'
+import * as redisModule from './redis'
+
+const realRedisModule = { ...redisModule }
+const ORG = 'alert-signals-org'
+const MINUTE = 60_000
+const START = Date.parse('2026-03-02T08:00:20.000Z')
+const NAME = (queue: string, worker = '') =>
+  `bull:${Buffer.from(queue).toString('base64')}${worker && `:w:${worker}`}`
+
+/** What a Redis server with several queues would answer. */
+class SimulatedServer {
+  names: string[] = []
+  clients = 10
+  listError: Error | null = null
+  commands = { info: 0, list: 0, signals: 0 }
+  redisAhead = 0
+  queues = new Map<string, SimulatedQueue>()
+
+  info = async () => {
+    this.commands.info += 1
+    return `# Clients\r\nconnected_clients:${this.clients}\r\nmaxclients:10000\r\n`
+  }
+  client = async () => {
+    this.commands.list += 1
+    if (this.listError) throw this.listError
+    return this.names.map((name, id) => `id=${id} addr=10.0.0.1:1 name=${name} age=1`).join('\n')
+  }
+}
+
+class SimulatedQueue {
+  waiting = 0
+  prioritized = 0
+  dueDelayed = 0
+  finished = 0
+  paused = false
+  working = false
+  added = 100
+  unreadable = false
+  unclear = 0
+  schedules: Array<{ id: string; dueAt: number; stopped?: boolean }> = []
+  readonly opts = { prefix: 'bull' }
+  readonly keys = { '': 'p:', meta: 'm', events: 'e', limiter: 'l' }
+
+  constructor(
+    readonly server: SimulatedServer,
+    readonly name: string
+  ) {}
+
+  getJobCounts = async () => ({
+    failed: 0,
+    completed: this.finished,
+    active: this.working ? 1 : 0,
+    waiting: this.paused ? 0 : this.waiting,
+  })
+  getMetrics = async () => ({ meta: { count: 0, prevTS: 0, prevCount: 0 }, data: [], count: 0 })
+
+  client = Promise.resolve({
+    defineCommand: () => {},
+    info: () => this.server.info(),
+    client: () => this.server.client(),
+    durabullQueueSignals: async (...args: Array<string | number>) => {
+      this.server.commands.signals += 1
+      if (this.unreadable) throw new Error('Connection is closed.')
+      const at = Math.min(Number(args[6]), Date.now() + this.server.redisAhead)
+      const grace = args[9] === '' ? null : Number(args[9])
+      const overdue = this.schedules.filter((item) => grace !== null && at - item.dueAt >= grace)
+      return [
+        at,
+        this.paused ? 1 : 0,
+        this.paused ? 0 : this.prioritized + this.dueDelayed,
+        this.working ? 1 : 0,
+        this.added,
+        overdue.length,
+        this.unclear,
+        overdue.flatMap(({ id, dueAt, stopped }) => [id, dueAt, stopped ? 1 : 0, dueAt]),
+      ]
+    },
+  })
+}
+
+const mutableEnv = env as { DATABASE_URL?: string }
+const original = {
+  url: mutableEnv.DATABASE_URL,
+  processUrl: process.env.DATABASE_URL,
+  dir: process.env.DURABULL_PGLITE_DIR,
+}
+let directory = ''
+let connectionId = ''
+let server = new SimulatedServer()
+let queue = new SimulatedQueue(server, 'orders')
+
+async function setUp() {
+  server = new SimulatedServer()
+  queue = new SimulatedQueue(server, 'orders')
+  server.queues.set('orders', queue)
+  mock.module('./redis', () => ({
+    ...realRedisModule,
+    getQueue: async (_id: string, _url: string, name: string) => server.queues.get(name),
+  }))
+  const { __alertMonitorTestUtils } = await import('./alert-monitor')
+  const { evaluateRule } = await import('./alert-evaluator')
+  const { restoreHistory } = await import('./alert-history')
+  const rules: AlertRule[] = []
+  const log: Array<{ minute: number; rule: string; status: string }> = []
+  let minute = 0
+
+  const addRule = async (
+    name: string,
+    type: AlertRule['type'],
+    config: Record<string, unknown>,
+    queueName = 'orders'
+  ) => {
+    setSystemTime(START + minute * MINUTE)
+    const rule = await alertRuleRepository.create({
+      organizationId: ORG,
+      connectionId,
+      queueName,
+      name,
+      type,
+      config,
+      cooldownMinutes: 1,
+    })
+    rules.push(rule)
+    return rule
+  }
+  const events = (rule: AlertRule) =>
+    alertEventRepository.findByRule(rule.id, { offset: 0, limit: 50 })
+  const poll = async () => {
+    await __alertMonitorTestUtils.processConnection(connectionId, rules)
+    for (const rule of rules) {
+      const status = (await events(rule)).some((event) => event.status === 'firing')
+        ? 'firing'
+        : 'clear'
+      const last = log.filter((entry) => entry.rule === rule.name).at(-1)
+      if (status !== (last?.status ?? 'clear')) log.push({ minute, rule: rule.name, status })
+    }
+  }
+  const run = async (minutes: number, before: () => void = () => {}, polling = true) => {
+    for (let index = 0; index < minutes; index += 1) {
+      minute += 1
+      setSystemTime(START + minute * MINUTE)
+      before()
+      if (polling) await poll()
+    }
+  }
+  const cursor = () => alertCheckCursorRepository.findByConnectionQueue(connectionId, 'orders')
+  return { addRule, run, poll, log, rules, events, cursor, evaluateRule, restoreHistory }
+}
+
+setDefaultTimeout(60_000)
+
+describe('rules about work that does not get done', () => {
+  beforeAll(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'durabull-alert-signals-'))
+    process.env.DURABULL_PGLITE_DIR = directory
+    delete process.env.DATABASE_URL
+    mutableEnv.DATABASE_URL = undefined
+    await closeDb()
+    const now = new Date()
+    const db = await getDb()
+    await db
+      .insert(organization)
+      .values({ id: ORG, name: ORG, slug: ORG, createdAt: now, updatedAt: now })
+    connectionId = (
+      await redisConnectionRepository.create({
+        name: 'Primary Redis',
+        url: 'redis://localhost:6379/0',
+        environment: 'development',
+        isDefault: true,
+        organizationId: ORG,
+      })
+    ).id
+  })
+
+  afterEach(async () => {
+    setSystemTime()
+    await alertCheckCursorRepository.deleteByConnection(connectionId)
+    mock.module('./redis', () => realRedisModule)
+  })
+
+  afterAll(async () => {
+    await closeDb()
+    mutableEnv.DATABASE_URL = original.url
+    if (original.processUrl !== undefined) process.env.DATABASE_URL = original.processUrl
+    if (original.dir === undefined) delete process.env.DURABULL_PGLITE_DIR
+    else process.env.DURABULL_PGLITE_DIR = original.dir
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  describe('workers_missing', () => {
+    const config = { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true }
+
+    it('reports once that the workers are gone, and when one is back', async () => {
+      const { addRule, run, log, rules, events } = await setUp()
+      const rule = await addRule('workers', 'workers_missing', config)
+      server.names = [NAME('orders'), NAME('orders', 'a')]
+      queue.waiting = 3
+      await run(30)
+      expect(log).toEqual([])
+      server.names = []
+      await run(30)
+      expect(log).toEqual([{ minute: 36, rule: 'workers', status: 'firing' }])
+      expect((await events(rules[0] ?? rule))[0]).toMatchObject({
+        summary: 'orders has had no worker for 5 min (3 jobs waiting, threshold: 5 min)',
+        context: { workers: 0, waiting: 3, minutes: 5 },
+      })
+      server.names = [NAME('orders')]
+      await run(5)
+      expect(log.slice(1)).toEqual([{ minute: 61, rule: 'workers', status: 'clear' }])
+    })
+
+    it('stays silent while workers restart, again and again', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('workers', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      queue.waiting = 10
+      for (let deploy = 0; deploy < 10; deploy += 1) {
+        server.names = [NAME('orders')]
+        await run(3)
+        server.names = []
+        await run(4)
+      }
+      expect(log).toEqual([])
+    })
+
+    it('ignores an empty or paused queue unless told otherwise', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('waiting', 'workers_missing', config)
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      server.names = [NAME('orders')]
+      await run(3)
+      server.names = []
+      queue.paused = true
+      queue.waiting = 5
+      queue.prioritized = 5
+      await run(20)
+      expect(log).toEqual([{ minute: 9, rule: 'always', status: 'firing' }])
+      queue.paused = false
+      await run(20)
+      expect(log.slice(1)).toEqual([{ minute: 29, rule: 'waiting', status: 'firing' }])
+    })
+
+    it('notices jobs that only wait because nobody promotes them', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('workers', 'workers_missing', config)
+      server.names = [NAME('orders')]
+      await run(3)
+      server.names = []
+      queue.dueDelayed = 1
+      await run(10)
+      expect(log).toEqual([{ minute: 9, rule: 'workers', status: 'firing' }])
+    })
+
+    it('counts workers against a minimum, without those of other queues', async () => {
+      const { addRule, run, log, events } = await setUp()
+      const rule = await addRule('three', 'workers_missing', { ...config, minWorkers: 3 })
+      const others = [NAME('orders-eu'), `other${NAME('orders')}`, `${NAME('orders')}:qe`, 'app']
+      queue.waiting = 1
+      server.names = [...others, NAME('orders'), NAME('orders', 'a'), NAME('orders', 'b:w:c')]
+      await run(10)
+      expect(log).toEqual([])
+      server.names.pop()
+      await run(10)
+      expect(log).toEqual([{ minute: 16, rule: 'three', status: 'firing' }])
+      expect((await events(rule))[0]?.summary).toBe(
+        'orders has had fewer than 3 workers for 5 min (2 connected, 1 job waiting, threshold: 5 min)'
+      )
+    })
+
+    it('never takes workers without a name for missing ones', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('waiting', 'workers_missing', config)
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      // Busy, then idle for an hour, then busy with a backlog.
+      await run(20, () => {
+        queue.finished += 5
+      })
+      await run(60)
+      queue.waiting = 50
+      await run(20, () => {
+        queue.finished += 1
+      })
+      await run(20, () => {
+        queue.working = true
+      })
+      expect(log).toEqual([])
+      // Now they are gone, and work waits.
+      queue.working = false
+      await run(10)
+      expect(log.map(({ minute, status }) => [minute, status])).toEqual([
+        [126, 'firing'],
+        [126, 'firing'],
+      ])
+    })
+
+    it('stops trusting names when a queue moves to workers without them', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      server.names = [NAME('orders')]
+      await run(5)
+      server.names = []
+      await run(5, () => {
+        queue.finished += 1
+      })
+      await run(60)
+      expect(log).toEqual([])
+    })
+
+    it('reports workers that died in the middle of their work', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      server.names = [NAME('orders')]
+      await run(5, () => {
+        queue.finished += 1
+      })
+      server.names = []
+      // Jobs finished and locks held since the last poll, although the worker is gone by now.
+      queue.finished += 1
+      queue.working = true
+      await run(1)
+      queue.working = false
+      await run(10)
+      expect(log).toEqual([{ minute: 12, rule: 'always', status: 'firing' }])
+    })
+
+    it('fires for a queue whose workers were gone before the rule, if work waits', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('waiting', 'workers_missing', config)
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      await run(30)
+      expect(log).toEqual([])
+      queue.waiting = 1
+      queue.added += 1
+      await run(10)
+      expect(log.find((entry) => entry.rule === 'waiting')).toMatchObject({ status: 'firing' })
+    })
+
+    it('does not report queues that were given up with jobs in them', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('waiting', 'workers_missing', config)
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      queue.waiting = 500
+      await run(60)
+      expect(log).toEqual([])
+      // Someone adds a job after all, and nobody is there to process it.
+      queue.added += 1
+      await run(1)
+      await run(10)
+      expect(log).toHaveLength(2)
+    })
+
+    it.each([
+      ['NOPERM User app has no permissions to run the client|list command', 'may not run'],
+      ["ERR unknown command 'client'", 'does not list'],
+    ])('neither fires nor resolves without CLIENT LIST: %s', async (message, reason) => {
+      const { addRule, run, log, rules, cursor, evaluateRule, restoreHistory } = await setUp()
+      await addRule('workers', 'workers_missing', config)
+      queue.waiting = 1
+      server.names = [NAME('orders')]
+      await run(3)
+      server.names = []
+      await run(8)
+      expect(log).toHaveLength(1)
+      server.listError = Object.assign(new Error(message), { name: 'ReplyError' })
+      server.names = [NAME('orders')]
+      await run(20)
+      expect(log).toHaveLength(1)
+      const problem = message.startsWith('NOPERM') ? 'forbidden' : 'unsupported'
+      const stored = (await cursor())?.lastMetricsSnapshot as { history?: unknown }
+      const evaluation: AlertEvaluation = evaluateRule(
+        rules[0] as AlertRule,
+        {
+          queueName: 'orders',
+          connectionName: 'Redis',
+          jobCounts: { failed: 0, waiting: 1, active: 0, completed: 0 },
+          failedMetrics: { count: 0, dataPoints: [] },
+          completedMetrics: { count: 0, dataPoints: [] },
+          history: restoreHistory(stored.history) ?? undefined,
+          signals: {
+            at: Date.now(),
+            paused: false,
+            waiting: 1,
+            working: false,
+            added: 0,
+            workers: { problem },
+            schedules: null,
+          },
+        },
+        null
+      )
+      expect(evaluation).toMatchObject({ triggered: false, available: false })
+      expect(evaluation.summary).toContain(reason)
+      server.listError = null
+      await run(1)
+      expect(log).toHaveLength(2)
+    })
+
+    it('does not list the clients of a very large server', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('workers', 'workers_missing', config)
+      queue.waiting = 1
+      server.clients = 5_001
+      await run(10)
+      expect(server.commands).toMatchObject({ info: 10, list: 0 })
+      expect(log).toEqual([])
+    })
+
+    it('asks for the clients once per poll, however many queues need them', async () => {
+      const { addRule, run } = await setUp()
+      for (let index = 0; index < 12; index += 1) {
+        const name = `queue-${index}`
+        server.queues.set(name, new SimulatedQueue(server, name))
+        await addRule(name, 'workers_missing', config, name)
+      }
+      await run(3)
+      expect(server.commands).toEqual({ info: 0, list: 0, signals: 36 })
+      // Only while jobs wait, or if a rule also cares about idle queues.
+      for (const each of server.queues.values()) each.waiting = 1
+      await run(3)
+      expect(server.commands).toEqual({ info: 3, list: 3, signals: 72 })
+      for (const each of server.queues.values()) each.waiting = 0
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false }, 'queue-3')
+      await run(1)
+      expect(server.commands).toEqual({ info: 4, list: 4, signals: 84 })
+    })
+  })
+
+  describe('backlog', () => {
+    const config = { minWaiting: 100, backlogMinutes: 10 }
+
+    it('counts every kind of waiting job, and needs the whole time', async () => {
+      const { addRule, run, log, events } = await setUp()
+      const rule = await addRule('backlog', 'backlog', config)
+      queue.waiting = 40
+      queue.prioritized = 40
+      await run(30)
+      expect(log).toEqual([])
+      queue.dueDelayed = 20
+      await run(9)
+      // One dip starts the time again.
+      queue.waiting = 39
+      await run(1)
+      queue.waiting = 40
+      await run(10)
+      expect(log).toEqual([])
+      await run(10)
+      expect(log).toEqual([{ minute: 51, rule: 'backlog', status: 'firing' }])
+      expect((await events(rule))[0]?.summary).toBe(
+        'orders has had at least 100 jobs waiting for 10 min (100 now, threshold: 10 min)'
+      )
+      queue.prioritized = 0
+      await run(2)
+      expect(log.slice(1)).toEqual([{ minute: 61, rule: 'backlog', status: 'clear' }])
+    })
+
+    it('ignores a paused queue and gives it the full time afterwards', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('backlog', 'backlog', config)
+      queue.waiting = 500
+      queue.prioritized = 500
+      queue.paused = true
+      await run(60)
+      queue.paused = false
+      await run(10)
+      expect(log).toEqual([])
+      await run(1)
+      expect(log).toEqual([{ minute: 71, rule: 'backlog', status: 'firing' }])
+    })
+
+    it('keeps time across a deploy, but not across a longer gap', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('backlog', 'backlog', config)
+      queue.waiting = 5
+      await run(5)
+      queue.waiting = 200
+      await run(5)
+      await run(3, () => {}, false)
+      await run(3)
+      expect(log).toEqual([{ minute: 16, rule: 'backlog', status: 'firing' }])
+      // Still true after an outage: not resolved, although the time starts again.
+      await run(60, () => {}, false)
+      await run(20)
+      expect(log).toHaveLength(1)
+      queue.waiting = 0
+      await run(1)
+      expect(log).toHaveLength(2)
+      queue.waiting = 200
+      await run(5)
+      await run(60, () => {}, false)
+      await run(5)
+      expect(log).toHaveLength(2)
+    })
+
+    it('neither fires nor resolves while Redis does not answer', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('backlog', 'backlog', config)
+      queue.waiting = 200
+      await run(11)
+      expect(log).toHaveLength(1)
+      queue.unreadable = true
+      queue.waiting = 0
+      await run(30)
+      expect(log).toHaveLength(1)
+      queue.unreadable = false
+      await run(1)
+      expect(log).toHaveLength(2)
+    })
+
+    it('keeps rules with different limits on one queue apart', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('100 for 10', 'backlog', config)
+      await addRule('100 for 3', 'backlog', { minWaiting: 100, backlogMinutes: 3 })
+      await addRule('300 for 3', 'backlog', { minWaiting: 300, backlogMinutes: 3 })
+      queue.waiting = 200
+      await run(20)
+      expect(log).toEqual([
+        { minute: 4, rule: '100 for 3', status: 'firing' },
+        { minute: 11, rule: '100 for 10', status: 'firing' },
+      ])
+    })
+  })
+
+  describe('schedule_missed', () => {
+    const config = { graceMinutes: 10 }
+
+    it('reports a run that nobody starts, and the start of it', async () => {
+      const { addRule, run, log, events } = await setUp()
+      const rule = await addRule('schedules', 'schedule_missed', config)
+      const dueAt = START + 30 * MINUTE
+      queue.schedules = [{ id: 'nightly-report', dueAt }]
+      await run(60)
+      expect(log).toEqual([{ minute: 40, rule: 'schedules', status: 'firing' }])
+      expect((await events(rule))[0]).toMatchObject({
+        summary:
+          'Scheduled job "nightly-report" in orders has not started: due 2026-03-02 08:30 UTC, 10 min ago (grace: 10 min)',
+        context: { schedulerId: 'nightly-report', missedSchedules: 1 },
+      })
+      // A worker starts it, and BullMQ plans the run after it.
+      queue.schedules = [{ id: 'nightly-report', dueAt: dueAt + 1440 * MINUTE }]
+      await run(3)
+      expect(log).toHaveLength(2)
+    })
+
+    it.each(['deleted', 'moved'])('resolves when the schedule is %s', async (change) => {
+      const { addRule, run, log } = await setUp()
+      await addRule('schedules', 'schedule_missed', config)
+      queue.schedules = [{ id: 'a', dueAt: START }]
+      await run(20)
+      expect(log).toHaveLength(1)
+      queue.schedules = change === 'deleted' ? [] : [{ id: 'a', dueAt: START + 90 * MINUTE }]
+      await run(20)
+      expect(log).toHaveLength(2)
+    })
+
+    it('expects nothing of a paused queue, and gives it time after it resumes', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('schedules', 'schedule_missed', config)
+      queue.schedules = [{ id: 'a', dueAt: START + MINUTE }]
+      queue.paused = true
+      await run(120)
+      queue.paused = false
+      await run(10)
+      expect(log).toEqual([])
+      await run(5)
+      expect(log).toEqual([{ minute: 131, rule: 'schedules', status: 'firing' }])
+    })
+
+    it('waits a little after an outage of its own, in case the queue was just resumed', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('schedules', 'schedule_missed', { graceMinutes: 600 })
+      queue.schedules = [{ id: 'a', dueAt: START - 700 * MINUTE }]
+      await run(5)
+      expect(log).toEqual([])
+      await run(5)
+      expect(log).toEqual([{ minute: 6, rule: 'schedules', status: 'firing' }])
+      await run(60, () => {}, false)
+      await run(3)
+      expect(log).toHaveLength(1)
+    })
+
+    it('trusts the earlier clock, so a wrong one cannot make a run late', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('schedules', 'schedule_missed', config)
+      server.redisAhead = -30 * MINUTE
+      queue.schedules = [{ id: 'a', dueAt: START }]
+      await run(39)
+      expect(log).toEqual([])
+      await run(1)
+      expect(log).toHaveLength(1)
+    })
+
+    it('leaves the old schedules of an unused queue alone', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('schedule', 'schedule_missed', { graceMinutes: 5 })
+      queue.schedules = [{ id: 'forgotten', dueAt: START - 30 * 24 * 60 * MINUTE }]
+      await run(20)
+      expect(log).toEqual([])
+      queue.schedules.push({ id: 'recent', dueAt: START - 60 * MINUTE })
+      await run(1)
+      expect(log).toHaveLength(1)
+    })
+
+    it('applies the grace period of each rule', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('long', 'schedule_missed', { graceMinutes: 30 })
+      await addRule('short', 'schedule_missed', { graceMinutes: 1 })
+      await run(10)
+      queue.schedules = [{ id: 'a', dueAt: START + 10 * MINUTE }]
+      await run(40)
+      expect(log).toEqual([
+        { minute: 11, rule: 'short', status: 'firing' },
+        { minute: 40, rule: 'long', status: 'firing' },
+      ])
+    })
+  })
+
+  it('opens one incident only, although no unique index covers the new types', async () => {
+    const { addRule } = await setUp()
+    const rule = await addRule('backlog', 'backlog', { minWaiting: 1, backlogMinutes: 1 })
+    const input = {
+      alertRuleId: rule.id,
+      organizationId: ORG,
+      connectionId,
+      queueName: 'orders',
+      type: rule.type,
+      summary: 'Backlog',
+      context: {},
+      firedAt: new Date(),
+    }
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        alertEventRepository.createOrGetActive(input, { expectedRule: rule })
+      )
+    )
+    expect(results.filter((result) => result.created)).toHaveLength(1)
+    expect(new Set(results.map((result) => result.event?.id)).size).toBe(1)
+  })
+
+  it('repeats an interrupted evaluation from the stored sample', async () => {
+    const { addRule, run, poll, log, cursor, events } = await setUp()
+    const rule = await addRule('backlog', 'backlog', { minWaiting: 10, backlogMinutes: 5 })
+    queue.waiting = 10
+    await run(5)
+    const createOrGetActive = alertEventRepository.createOrGetActive
+    alertEventRepository.createOrGetActive = async () => {
+      throw new Error('the process stopped here')
+    }
+    try {
+      await run(1)
+    } finally {
+      alertEventRepository.createOrGetActive = createOrGetActive
+    }
+    expect((await cursor())?.lastMetricsSnapshot).toMatchObject({ evaluationApplied: false })
+    queue.waiting = 0
+    setSystemTime(Date.now() + 1_000)
+    await poll()
+    // The stored sample fired; the fresh one then resolved it.
+    expect(await events(rule)).toMatchObject([{ status: 'resolved', context: { waiting: 10 } }])
+    expect(log).toEqual([])
+  })
+
+  it('leaves incidents of rule types it does not know alone', async () => {
+    const { addRule, run, log, events } = await setUp()
+    const rule = await addRule('future', 'from_a_newer_release' as AlertRule['type'], {})
+    await alertEventRepository.create({
+      alertRuleId: rule.id,
+      organizationId: ORG,
+      connectionId,
+      queueName: 'orders',
+      type: rule.type,
+      status: 'firing',
+      summary: 'Opened by a newer release',
+      context: {},
+      firedAt: new Date(START),
+    })
+    await addRule('backlog', 'backlog', { minWaiting: 1, backlogMinutes: 2 })
+    queue.waiting = 5
+    await run(5)
+    expect(log).toContainEqual({ minute: 3, rule: 'backlog', status: 'firing' })
+    expect((await events(rule))[0]?.status).toBe('firing')
+  })
+
+  it('costs no extra command without such a rule, and one per queue with several', async () => {
+    const { addRule, run, cursor } = await setUp()
+    await addRule('failures', 'failure_threshold', { count: 5, windowMinutes: 5 })
+    await run(5)
+    expect(server.commands).toEqual({ info: 0, list: 0, signals: 0 })
+    await addRule('backlog', 'backlog', { minWaiting: 1000, backlogMinutes: 5 })
+    await addRule('schedules', 'schedule_missed', { graceMinutes: 5 })
+    await run(5)
+    expect(server.commands).toEqual({ info: 0, list: 0, signals: 5 })
+    const stored = (await cursor())?.lastMetricsSnapshot as { history: { q: unknown } }
+    expect(JSON.stringify(stored.history.q).length).toBeLessThan(100)
+  })
+})

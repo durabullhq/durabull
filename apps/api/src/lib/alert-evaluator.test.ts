@@ -490,6 +490,7 @@ describe('alert evaluator', () => {
 
     expect(unknownEvaluation).toEqual({
       triggered: false,
+      available: false,
       summary: 'Unknown rule type: totally_unknown',
       context: {},
     })

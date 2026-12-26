@@ -124,6 +124,12 @@ function suggestRuleName(draft: AlertRuleDraft): string {
       return `${queuePart}: ≥${draft.failureRatePercent || '?'}% failures / ${draft.failureRateWindowMinutes || '?'}m`
     case 'queue_stalled':
       return `${queuePart}: stalled ${draft.stalledMinutes || '?'}m`
+    case 'workers_missing':
+      return `${queuePart}: ${draft.workersMissingMinWorkers === '1' ? 'no workers' : `<${draft.workersMissingMinWorkers || '?'} workers`} for ${draft.workersMissingMinutes || '?'}m`
+    case 'backlog':
+      return `${queuePart}: ≥${draft.backlogMinWaiting || '?'} waiting for ${draft.backlogMinutes || '?'}m`
+    case 'schedule_missed':
+      return `${queuePart}: scheduled job ${draft.scheduleMissedGraceMinutes || '?'}m late`
     case 'job_failed':
       return `${queuePart}: Linear issue per failed job`
     case 'redis_health': {
@@ -442,6 +448,9 @@ export function AlertRuleBuilder({
                 'failure_threshold',
                 'failure_rate',
                 'queue_stalled',
+                'workers_missing',
+                'backlog',
+                'schedule_missed',
                 'job_failed',
                 'redis_health',
               ] as const
@@ -547,6 +556,95 @@ export function AlertRuleBuilder({
                   onChange={(value) => updateDraft({ stalledMinutes: value })}
                   onBlur={() => markTouched('stalledMinutes')}
                   helper="No job finishes for this long while jobs wait or run. Choose more than your longest job takes."
+                />
+              </div>
+            ) : null}
+
+            {draft.type === 'workers_missing' ? (
+              <div className="grid gap-4 sm:grid-cols-3">
+                <NumberField
+                  id="alert-workers-minimum"
+                  label="Expected workers"
+                  unit="workers"
+                  value={draft.workersMissingMinWorkers}
+                  error={fieldError('workersMissingMinWorkers')}
+                  onChange={(value) => updateDraft({ workersMissingMinWorkers: value })}
+                  onBlur={() => markTouched('workersMissingMinWorkers')}
+                  helper="Alert when fewer are connected. 1 means: no worker at all."
+                />
+                <NumberField
+                  id="alert-workers-minutes"
+                  label="Missing for"
+                  unit="min"
+                  value={draft.workersMissingMinutes}
+                  error={fieldError('workersMissingMinutes')}
+                  onChange={(value) => updateDraft({ workersMissingMinutes: value })}
+                  onBlur={() => markTouched('workersMissingMinutes')}
+                  helper="Choose more than a deploy of your workers takes."
+                />
+                <div className="space-y-2">
+                  <Label>Alert</Label>
+                  <div className={cn(SEGMENTED_GROUP_CLASS, 'flex')}>
+                    <button
+                      type="button"
+                      aria-pressed={draft.workersMissingOnlyWhenWaiting}
+                      className={segmentedItemClass(draft.workersMissingOnlyWhenWaiting)}
+                      onClick={() => updateDraft({ workersMissingOnlyWhenWaiting: true })}
+                    >
+                      If jobs wait
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!draft.workersMissingOnlyWhenWaiting}
+                      className={segmentedItemClass(!draft.workersMissingOnlyWhenWaiting)}
+                      onClick={() => updateDraft({ workersMissingOnlyWhenWaiting: false })}
+                    >
+                      Always
+                    </button>
+                  </div>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    Keep &quot;If jobs wait&quot; when your workers scale down to zero.
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            {draft.type === 'backlog' ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NumberField
+                  id="alert-backlog-waiting"
+                  label="Waiting jobs"
+                  unit="jobs"
+                  value={draft.backlogMinWaiting}
+                  error={fieldError('backlogMinWaiting')}
+                  onChange={(value) => updateDraft({ backlogMinWaiting: value })}
+                  onBlur={() => markTouched('backlogMinWaiting')}
+                  helper="Includes prioritized jobs and delayed jobs that are overdue."
+                />
+                <NumberField
+                  id="alert-backlog-minutes"
+                  label="For at least"
+                  unit="min"
+                  value={draft.backlogMinutes}
+                  error={fieldError('backlogMinutes')}
+                  onChange={(value) => updateDraft({ backlogMinutes: value })}
+                  onBlur={() => markTouched('backlogMinutes')}
+                  helper="The backlog must stay that high for the whole time."
+                />
+              </div>
+            ) : null}
+
+            {draft.type === 'schedule_missed' ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NumberField
+                  id="alert-schedule-grace"
+                  label="Grace period"
+                  unit="min"
+                  value={draft.scheduleMissedGraceMinutes}
+                  error={fieldError('scheduleMissedGraceMinutes')}
+                  onChange={(value) => updateDraft({ scheduleMissedGraceMinutes: value })}
+                  onBlur={() => markTouched('scheduleMissedGraceMinutes')}
+                  helper="How late a run of a job scheduler may start before you hear about it."
                 />
               </div>
             ) : null}

@@ -8,6 +8,13 @@
  * most a tenth of their age).
  */
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
+import {
+  advanceSignals,
+  restoreSignals,
+  type SignalHistory,
+  type SignalPlan,
+  serializeSignals,
+} from './alert-signals'
 
 export const MINUTE_MS = 60_000
 /** The longest window the rule form allows. */
@@ -43,6 +50,8 @@ export interface QueueHistory {
   work: 'idle' | { since: number; known: boolean } | null
   /** The stretch for which the queue's event stream was read completely. */
   scan: { from: number; to: number; trimmed: boolean } | null
+  /** Only kept for the rules in `alert-signals.ts`. */
+  signals?: SignalHistory
 }
 
 export interface HistoryPlan {
@@ -50,6 +59,7 @@ export interface HistoryPlan {
   failureMinutes: number
   countCompletions: boolean
   trackWork: boolean
+  signals?: SignalPlan
 }
 
 export interface EventScan {
@@ -164,6 +174,7 @@ export function advanceHistory(options: {
     buckets = compact(buckets, now, plan.failureMinutes)
   }
 
+  const maxGapMs = Math.max(MIN_WORK_GAP_MS, 2.5 * (options.pollIntervalMs ?? 0))
   return {
     failuresFrom: Math.max(previous?.failuresFrom ?? watchedFrom, windowStart),
     completionsFrom: plan.countCompletions
@@ -177,10 +188,23 @@ export function advanceHistory(options: {
           snapshot,
           now,
           failed + completed > 0,
-          (elapsed ?? 0) <= Math.max(MIN_WORK_GAP_MS, 2.5 * (options.pollIntervalMs ?? 0))
+          (elapsed ?? 0) <= maxGapMs
         )
       : null,
     scan: previous?.scan && now - previous.scan.to <= MAX_SCAN_AGE_MS ? previous.scan : null,
+    ...(plan.signals
+      ? {
+          signals: advanceSignals({
+            previous: previous?.signals ?? null,
+            previousAt: before?.lastCheckedAt.getTime() ?? null,
+            plan: plan.signals,
+            signals: snapshot.signals,
+            finished: failed + completed > 0,
+            now,
+            maxGapMs,
+          }),
+        }
+      : {}),
   }
 }
 
@@ -284,6 +308,7 @@ export function serializeHistory(history: QueueHistory): Record<string, unknown>
       : {}),
     ...(work === null ? {} : { w: work === 'idle' ? 0 : [work.since, work.known ? 1 : 0] }),
     ...(scan ? { s: [scan.from, scan.to, scan.trimmed ? 1 : 0] } : {}),
+    ...(history.signals ? { q: serializeSignals(history.signals) } : {}),
   }
 }
 
@@ -309,6 +334,7 @@ export function restoreHistory(value: unknown): QueueHistory | null {
   const metrics = numbers(source.m, 2)
   const work = numbers(source.w, 2)
   const scan = numbers(source.s, 3)
+  const signals = restoreSignals(source.q)
   return {
     failuresFrom: source.f,
     completionsFrom: typeof source.c === 'number' ? source.c : null,
@@ -316,5 +342,6 @@ export function restoreHistory(value: unknown): QueueHistory | null {
     metricCounts: { failed: metrics?.[0] ?? 0, completed: metrics?.[1] ?? 0 },
     work: source.w === 0 ? 'idle' : work ? { since: work[0] ?? 0, known: work[1] === 1 } : null,
     scan: scan ? { from: scan[0] ?? 0, to: scan[1] ?? 0, trimmed: scan[2] === 1 } : null,
+    ...(signals ? { signals } : {}),
   }
 }
