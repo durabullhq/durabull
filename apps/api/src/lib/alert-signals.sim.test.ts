@@ -344,6 +344,22 @@ describe('rules about work that does not get done', () => {
       ])
     })
 
+    it('does not count time in which idle workers without a name may have been back', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      await run(1)
+      queue.added += 5
+      queue.waiting = 5
+      await run(4)
+      queue.paused = true
+      await run(3)
+      queue.paused = false
+      await run(5)
+      expect(log).toEqual([])
+      await run(5)
+      expect(log).toEqual([{ minute: 14, rule: 'always', status: 'firing' }])
+    })
+
     it('stops trusting names when a queue moves to workers without them', async () => {
       const { addRule, run, log } = await setUp()
       await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })

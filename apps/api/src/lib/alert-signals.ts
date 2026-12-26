@@ -172,7 +172,9 @@ function hasTooFewWorkers(
     // A worker that waits for the limit to end starts nothing. If it hides its name (BullMQ cannot
     // set one with a space, for example), nobody can tell it from a missing one.
     if (signals.limitedUntil > 0 && (named === 0 || hidden)) return 'restart'
-    if (!inUse || (named === 0 && waiting === 0)) return null
+    if (!inUse) return null
+    // Workers without a name may be there again, with nothing to do.
+    if (named === 0 && waiting === 0) return 'restart'
   }
   return true
 }
