@@ -1,3 +1,4 @@
+import { eq, getDb, invitation } from '@durabull/dal'
 import { createMiddleware } from 'hono/factory'
 import { shouldCheckStoredBillingProtections } from '../billing/config'
 import { isMemberSuspended } from '../billing/entitlements'
@@ -27,6 +28,18 @@ export function isDeniedWhileSuspended(method: string, action: string): boolean 
   return !ALLOWED_WHILE_SUSPENDED.has(action)
 }
 
+/** Better Auth cancels an invitation in the organization that sent it, whatever else is named. */
+async function organizationOfInvitation(invitationId: unknown): Promise<string | undefined> {
+  if (typeof invitationId !== 'string') return undefined
+  const db = await getDb()
+  const [row] = await db
+    .select({ organizationId: invitation.organizationId })
+    .from(invitation)
+    .where(eq(invitation.id, invitationId))
+    .limit(1)
+  return row?.organizationId
+}
+
 /**
  * Suspended members keep their session but must not act on the organization
  * through Better Auth's own endpoints (invite, change roles, remove members),
@@ -41,14 +54,21 @@ export const suspendedMemberAuthGuard = createMiddleware(async (c, next) => {
   const auth = await getAuth()
   const session = await auth.api.getSession({ headers: c.req.raw.headers })
   if (!session) return next()
-  let organizationId: string | null =
-    (session.session as { activeOrganizationId?: string | null }).activeOrganizationId ?? null
+  type Body = { organizationId?: unknown; invitationId?: unknown } | null
+  let body: Body = null
   try {
-    const body = (await c.req.raw.clone().json()) as { organizationId?: unknown }
-    if (typeof body.organizationId === 'string') organizationId = body.organizationId
+    body = (await c.req.raw.clone().json()) as Body
   } catch {
     // No JSON body: Better Auth falls back to the active organization too.
   }
+  const { activeOrganizationId } = session.session as { activeOrganizationId?: string | null }
+  const organizationId =
+    action === 'cancel-invitation'
+      ? await organizationOfInvitation(body?.invitationId)
+      : // Like Better Auth, take an empty id as none given.
+        typeof body?.organizationId === 'string' && body.organizationId
+        ? body.organizationId
+        : activeOrganizationId
   if (organizationId && (await isMemberSuspended(organizationId, session.user.id))) {
     return c.json(MEMBER_SUSPENDED_BODY, 403)
   }
