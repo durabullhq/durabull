@@ -138,6 +138,8 @@ export function ConnectionsSettingsPage({
   const currentMembership = members?.find((m) => m.userId === user?.id)
   const canViewSecrets = isAuthless || isOwnerOrAdminRole(currentMembership?.role)
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  // A new dialog for every connection, so the token of the last one is never shown again.
+  const [createDialogKey, setCreateDialogKey] = useState(0)
   const [editingConnection, setEditingConnection] = useState<RedisConnection | null>(null)
   const [deletingConnection, setDeletingConnection] = useState<RedisConnection | null>(null)
   const [connectorOf, setConnectorOf] = useState<RedisConnection | null>(null)
@@ -149,6 +151,7 @@ export function ConnectionsSettingsPage({
       limitDenial('connections.enabled', current)
       return
     }
+    setCreateDialogKey((key) => key + 1)
     setCreateDialogOpen(true)
   }, [entitlement])
   const mobileActions = useMemo(
@@ -302,6 +305,7 @@ export function ConnectionsSettingsPage({
         <>
           {/* Create Dialog */}
           <ConnectionFormDialog
+            key={createDialogKey}
             open={createFormOpen}
             onOpenChange={setCreateFormOpen}
             mode="create"
@@ -579,8 +583,6 @@ function ConnectionFormDialog({
       setIsDefault(existingConnection.isDefault)
       setAllowSelfSignedCerts(existingConnection.allowSelfSignedCerts ?? false)
     } else if (mode === 'create' && open) {
-      setNetwork('public')
-      setConnector(null)
       setName('')
       setUrl('')
       setPrefix('bull')
