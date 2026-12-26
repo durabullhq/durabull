@@ -29,8 +29,12 @@ export interface DemoJob {
   returnvalue: unknown
   stacktrace: string[]
   logs: string[]
-  /** A job started by the visitor: when a worker picks it up. */
+  /** When the job joined the list it waits in. */
+  queuedAt: number
+  /** When a worker picks the job up. Jobs without it stay as they are. */
   startsAt?: number
+  /** Removed on completion, as its options ask. */
+  isGone?: boolean
 }
 
 export interface DemoWorker {
@@ -52,15 +56,50 @@ export interface DemoScheduler {
   nextRun: number
   enabled: boolean
   iterationCount: number
-  recentFailedCount: number
-  lastFailedAt?: number
   data: ListScheduledJobsResponse['scheduledJobs'][number]['data']
   templateOptions: { attempts: number }
+}
+
+/** How long a job that is ready waits for a worker. */
+export const PICK_UP_MS = 1200
+
+/** The id BullMQ gives the next run of a scheduler. */
+export const nextRunId = (scheduler: DemoScheduler) =>
+  `repeat:${scheduler.schedulerId}:${scheduler.nextRun}`
+
+/** The delayed job that BullMQ keeps for the next run of a scheduler. */
+export function createNextRun(scheduler: DemoScheduler, now: number): DemoJob {
+  const { schedulerId, jobName, data, nextRun, pattern, timezone, every, templateOptions } =
+    scheduler
+  const delay = nextRun - now
+  const repeat = { ...(every ? { every } : { pattern, tz: timezone }), jobId: schedulerId }
+  return {
+    id: nextRunId(scheduler),
+    name: jobName,
+    status: 'delayed',
+    data,
+    opts: { ...templateOptions, repeat, jobId: nextRunId(scheduler), delay, timestamp: now },
+    progress: 0,
+    attemptsMade: 0,
+    maxAttempts: templateOptions.attempts,
+    timestamp: now,
+    delay,
+    priority: 0,
+    returnvalue: null,
+    stacktrace: [],
+    logs: [],
+    queuedAt: now,
+    startsAt: nextRun + PICK_UP_MS,
+  }
 }
 
 export interface DemoQueue {
   name: string
   isPaused: boolean
+  /** Every pause so far. The last one is still open while the queue is paused. */
+  pauses: Array<{ from: number; to: number }>
+  /** When jobs finished since the demo was opened. */
+  finished: number[]
   jobs: DemoJob[]
   workers: DemoWorker[]
   schedulers: DemoScheduler[]
@@ -81,7 +120,8 @@ interface QueueSpec {
   error?: string
   stack?: string
   failuresAt?: (minutesAgo: number) => number
-  paused?: boolean
+  /** Paused for this long already. */
+  pausedFor?: number
   workers: number
 }
 
@@ -162,7 +202,7 @@ const QUEUES: QueueSpec[] = [
     result: { created: true },
     rate: 3,
     counts: { waiting: 38, completed: 140 },
-    paused: true,
+    pausedFor: 40 * MINUTE,
     workers: 1,
   },
   {
@@ -180,7 +220,7 @@ const QUEUES: QueueSpec[] = [
     data: (n) => ({ reportId: `report-${n}`, range: 'yesterday' }),
     result: { rows: 18240 },
     rate: 0.2,
-    counts: { delayed: 1, completed: 30, failed: 1 },
+    counts: { completed: 30, failed: 1 },
     error: 'Report source returned no rows',
     stack: stack(
       'Report source returned no rows',
@@ -195,7 +235,7 @@ const STAGING_QUEUES: QueueSpec[] = QUEUES.slice(0, 3).map((spec) => ({
   rate: 1,
   counts: { waiting: 2, completed: 24 },
   failuresAt: undefined,
-  paused: false,
+  pausedFor: undefined,
   workers: 1,
 }))
 
@@ -225,6 +265,7 @@ function createJobs(spec: QueueSpec, now: number): DemoJob[] {
         returnvalue: null,
         stacktrace: [],
         logs: [],
+        queuedAt: now,
         ...build(index),
       })
     }
@@ -242,15 +283,19 @@ function createJobs(spec: QueueSpec, now: number): DemoJob[] {
   add('active', counts.active, (index) => ({
     timestamp: now - 9000 - index * 700,
     processedOn: now - 1500 - index * 400,
-    attemptsMade: 1,
     progress: 20 + ((index * 17) % 70),
     logs: ['Picked up by worker'],
   }))
-  add('delayed', counts.delayed, (index) => ({
-    timestamp: now - 2 * MINUTE - index * 9000,
-    delay: (index + 1) * 10 * MINUTE,
-    opts: { ...example.opts, delay: (index + 1) * 10 * MINUTE },
-  }))
+  add('delayed', counts.delayed, (index) => {
+    const timestamp = now - 2 * MINUTE - index * 9000
+    const delay = (index + 1) * 10 * MINUTE
+    return {
+      timestamp,
+      delay,
+      opts: { ...example.opts, delay },
+      startsAt: timestamp + delay + PICK_UP_MS,
+    }
+  })
   add('failed', counts.failed, (index) => {
     const finishedOn = receipts
       ? now - RECEIPT_FAILURES[index] * MINUTE - index * 1000
@@ -266,7 +311,8 @@ function createJobs(spec: QueueSpec, now: number): DemoJob[] {
     }
   })
   add('completed', counts.completed, (index) => {
-    const finishedOn = now - 5000 - Math.round((index + noise(index)) * spacing)
+    const finishedOn =
+      now - (spec.pausedFor ?? 0) - 5000 - Math.round((index + noise(index)) * spacing)
     return {
       timestamp: finishedOn - 2600,
       processedOn: finishedOn - 400 - Math.round(noise(index + 1) * 900),
@@ -289,6 +335,7 @@ function createJobs(spec: QueueSpec, now: number): DemoJob[] {
     const n = 1042 + anchor - index
     job.id = `job-${n}`
     job.data = spec.data(n)
+    job.queuedAt = job.timestamp
   }
   return jobs
 }
@@ -299,7 +346,8 @@ export function createDemoQueues(now: number, staging: boolean): DemoQueue[] {
     const short = spec.name.split(':')[0]
     const schedulers: DemoScheduler[] = []
     if (!staging && spec.name === 'email:receipts') {
-      schedulers.push({ ...scheduler, recentFailedCount: 0, lastFailedAt: undefined })
+      const { recentFailedCount: _count, lastFailedAt: _time, ...daily } = scheduler
+      schedulers.push(daily)
     }
     if (!staging && spec.name === 'reports:nightly') {
       schedulers.push({
@@ -311,8 +359,6 @@ export function createDemoQueues(now: number, staging: boolean): DemoQueue[] {
         nextRun: Math.floor((now - 2.5 * HOUR) / DAY) * DAY + DAY + 2.5 * HOUR,
         enabled: true,
         iterationCount: 212,
-        recentFailedCount: 1,
-        lastFailedAt: now - 47 * MINUTE,
         data: { range: 'yesterday' },
         templateOptions: { attempts: 3 },
       })
@@ -326,15 +372,19 @@ export function createDemoQueues(now: number, staging: boolean): DemoQueue[] {
         nextRun: Math.ceil((now + 1) / (15 * MINUTE)) * 15 * MINUTE,
         enabled: true,
         iterationCount: 4821,
-        recentFailedCount: 0,
         data: { index: 'products' },
         templateOptions: { attempts: 1 },
       })
     }
     return {
       name: spec.name,
-      isPaused: spec.paused ?? false,
-      jobs: createJobs(spec, now),
+      isPaused: spec.pausedFor !== undefined,
+      pauses: spec.pausedFor ? [{ from: now - spec.pausedFor, to: Infinity }] : [],
+      finished: [],
+      jobs: [
+        ...createJobs(spec, now),
+        ...schedulers.map((item) => createNextRun(item, now - 2 * MINUTE)),
+      ],
       workers: Array.from({ length: spec.workers }, (_, index) => ({
         id: `${staging ? 'staging' : 'worker'}-${position}-${index}`,
         name: `${short}-worker-${index + 1}`,

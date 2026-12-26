@@ -215,49 +215,67 @@ export function noise(seed: number): number {
 interface MetricsInput {
   queueName: string
   now: number
-  windowMinutes: number
+  /** `null` asks for the retained points between `start` and `end` instead. */
+  windowMinutes: number | null
+  /** Positions in the history, newest first, as BullMQ counts them; -1 is the oldest. */
+  start?: number
+  end?: number
   /** Jobs finished per minute, on average. */
   rate: number
   /** Failures in the minute that began `minutesAgo` minutes ago. */
   failuresAt: (minutesAgo: number) => number
+  /** Changes the completions of the minute that began at `timestamp`. */
+  adjustCompleted?: (completed: number, timestamp: number) => number
+  /** When counting began. Lifetime totals only grow from there. */
+  openedAt?: number
   counts: QueueNativeMetricsResponse['counts']
   isPaused?: boolean
   workers?: QueueNativeMetricsResponse['queue']['workers']
   schedulersCount?: number
   controls?: QueueNativeMetricsResponse['controls']
+  priorities?: QueueNativeMetricsResponse['priorities']
+  includePrometheus?: boolean
 }
 
 /** BullMQ keeps as many minutes as the worker asks for; these workers ask for a day. */
 const RETAINED_METRIC_MINUTES = 24 * 60
+export const BULLMQ_VERSION = 'bullmq:5.67.2'
+export const MAX_EVENTS = 10_000
 
 export function createQueueMetrics(input: MetricsInput): QueueNativeMetricsResponse {
-  const { queueName, windowMinutes, rate, counts } = input
-  const end = Math.floor(input.now / MINUTE) * MINUTE
-  const minutes = Math.min(windowMinutes, RETAINED_METRIC_MINUTES)
-  const points: QueueNativeMetricsResponse['series']['points'] = Array.from(
-    { length: minutes },
-    (_, index) => {
-      const minutesAgo = minutes - 1 - index
-      const timestamp = end - minutesAgo * MINUTE
-      // One wave a day, so long windows show a shape rather than a flat band.
-      const wave = 1 + 0.35 * Math.sin((timestamp / DAY) * 2 * Math.PI)
-      const completed = input.isPaused
-        ? 0
-        : Math.round(rate * wave * (0.8 + 0.4 * noise(minutesAgo + 1)))
-      const failed = input.failuresAt(minutesAgo)
-      const total = completed + failed
-      return {
-        timestamp,
-        metricIndex: minutesAgo,
-        minuteOffset: minutesAgo,
-        completed,
-        failed,
-        total,
-        successRate: total === 0 ? 0 : completed / total,
-        failureRate: total === 0 ? 0 : failed / total,
-      }
+  const { queueName, windowMinutes, rate, counts, start = 0 } = input
+  const lastMinute = Math.floor(input.now / MINUTE) * MINUTE
+  const pointAt = (minutesAgo: number): QueueNativeMetricsResponse['series']['points'][number] => {
+    const timestamp = lastMinute - minutesAgo * MINUTE
+    // One wave a day, so long windows show a shape rather than a flat band.
+    const wave = 1 + 0.35 * Math.sin((timestamp / DAY) * 2 * Math.PI)
+    const usual = Math.round(rate * wave * (0.8 + 0.4 * noise((timestamp / MINUTE) % 10_007)))
+    const completed = input.adjustCompleted?.(usual, timestamp) ?? usual
+    const failed = input.failuresAt(minutesAgo)
+    const total = completed + failed
+    return {
+      timestamp,
+      metricIndex: minutesAgo - start,
+      minuteOffset: minutesAgo,
+      completed,
+      failed,
+      total,
+      successRate: total === 0 ? 1 : completed / total,
+      failureRate: total === 0 ? 0 : failed / total,
     }
+  }
+  const openMinutes = Math.floor((input.now - (input.openedAt ?? input.now)) / MINUTE)
+  // Newest first, and with the minutes that have left the history since then.
+  const history = Array.from({ length: RETAINED_METRIC_MINUTES + openMinutes }, (_, index) =>
+    pointAt(index)
   )
+  const lifetime = (key: 'completed' | 'failed') =>
+    history.reduce((sum, point) => sum + point[key], 0)
+  const end = input.end ?? (windowMinutes === null ? -1 : windowMinutes - 1)
+  const points = history
+    .slice(start, end === -1 ? RETAINED_METRIC_MINUTES : Math.min(end + 1, RETAINED_METRIC_MINUTES))
+    .reverse()
+  const minutes = points.length
   const sum = (key: 'completed' | 'failed' | 'total') =>
     points.reduce((result, point) => result + point[key], 0)
   const active = (key: 'completed' | 'failed' | 'total') =>
@@ -276,33 +294,37 @@ export function createQueueMetrics(input: MetricsInput): QueueNativeMetricsRespo
   const completed = sum('completed')
   const failed = sum('failed')
   const finished = completed + failed
-  const share = (part: number, whole: number) => (whole === 0 ? 0 : part / whole)
-  const completedLifetime = completed + Math.round(rate * 60 * 24 * 90)
-  const failedLifetime = failed + Math.round(rate * 12)
-  const backlog = counts.waiting + counts.prioritized
-  const series = (key: 'completed' | 'failed', lifetime: number) => ({
-    meta: {
-      count: lifetime,
-      prevTS: end,
-      prevCount: lifetime - (points.at(-1)?.[key] ?? 0),
-    },
+  const share = (part: number, whole: number, empty = 0) => (whole === 0 ? empty : part / whole)
+  const completedLifetime = Math.round(rate * 60 * 24 * 90) + lifetime('completed')
+  const failedLifetime = Math.round(rate * 12) + lifetime('failed')
+  const finishedLifetime = completedLifetime + failedLifetime
+  const backlog =
+    counts.waiting + counts.paused + counts.delayed + counts.prioritized + counts.waitingChildren
+  const controls = input.controls ?? {
+    rateLimitTtlMs: 0,
+    rateLimited: false,
+    globalConcurrency: null,
+    globalRateLimit: null,
+  }
+  const series = (key: 'completed' | 'failed', total: number) => ({
+    meta: { count: total, prevTS: lastMinute, prevCount: total - history[0][key] },
     data: points.map((point) => point[key]).reverse(),
-    count: points.length,
+    count: RETAINED_METRIC_MINUTES,
   })
   return {
     queueName,
     range: {
       granularityMinutes: 1,
       requestedWindowMinutes: windowMinutes,
-      start: end - (minutes - 1) * MINUTE,
+      start,
       end,
-      returnedPoints: points.length,
+      returnedPoints: minutes,
       newestFirst: false,
       retainedPoints: RETAINED_METRIC_MINUTES,
-      oldestPointTimestamp: end - (RETAINED_METRIC_MINUTES - 1) * MINUTE,
-      newestPointTimestamp: end,
-      latestPointAgeMs: input.now - end,
-      requestedWindowCoverage: minutes / windowMinutes,
+      oldestPointTimestamp: points.at(0)?.timestamp ?? null,
+      newestPointTimestamp: points.at(-1)?.timestamp ?? null,
+      latestPointAgeMs: minutes === 0 ? null : input.now - points[minutes - 1].timestamp,
+      requestedWindowCoverage: windowMinutes === null ? null : Math.min(minutes / windowMinutes, 1),
     },
     series: {
       completed: series('completed', completedLifetime),
@@ -324,19 +346,19 @@ export function createQueueMetrics(input: MetricsInput): QueueNativeMetricsRespo
         peakFinishedPerMinuteInWindow: peak('total'),
         longestFailureStreakMinutesInWindow: streak('failed'),
         longestCompletionStreakMinutesInWindow: streak('completed'),
-        successRateInWindow: share(completed, finished),
+        successRateInWindow: share(completed, finished, 1),
         failureRateInWindow: share(failed, finished),
         completedLifetime,
         failedLifetime,
-        finishedLifetime: completedLifetime + failedLifetime,
-        successRateLifetime: share(completedLifetime, completedLifetime + failedLifetime),
-        failureRateLifetime: share(failedLifetime, completedLifetime + failedLifetime),
-        estimatedDrainMinutes: completed === 0 ? null : backlog / share(completed, minutes),
+        finishedLifetime,
+        successRateLifetime: share(completedLifetime, finishedLifetime, 1),
+        failureRateLifetime: share(failedLifetime, finishedLifetime),
+        estimatedDrainMinutes: finished === 0 ? null : backlog / share(finished, minutes),
       },
     },
     queue: {
       isPaused: input.isPaused ?? false,
-      isMaxed: false,
+      isMaxed: controls.globalConcurrency !== null && counts.active >= controls.globalConcurrency,
       waitingToProcess: backlog,
       workersCount: input.workers?.length ?? 0,
       schedulersCount: input.schedulersCount ?? 0,
@@ -345,54 +367,66 @@ export function createQueueMetrics(input: MetricsInput): QueueNativeMetricsRespo
       queueEvents: [],
     },
     counts,
-    controls: input.controls ?? {
-      rateLimitTtlMs: 0,
-      rateLimited: false,
-      globalConcurrency: null,
-      globalRateLimit: null,
-    },
-    priorities: {
-      sampled: [1, 2],
-      counts: { '1': Math.ceil(counts.prioritized / 2), '2': Math.floor(counts.prioritized / 2) },
-    },
+    controls,
+    priorities: input.priorities ?? { sampled: [], counts: {} },
     meta: {
-      concurrency: 12,
-      max: null,
-      duration: null,
-      maxLenEvents: 10000,
+      concurrency: controls.globalConcurrency,
+      max: controls.globalRateLimit?.max ?? null,
+      duration: controls.globalRateLimit?.durationMs ?? null,
+      maxLenEvents: MAX_EVENTS,
       paused: input.isPaused ?? false,
-      version: '5.0.0',
+      version: BULLMQ_VERSION,
     },
-    prometheus: { included: false, metrics: null },
+    prometheus: {
+      included: input.includePrometheus ?? false,
+      metrics: input.includePrometheus ? toPrometheus(queueName, counts) : null,
+    },
     warnings: [],
   }
+}
+
+/** The text BullMQ exports for one queue. */
+function toPrometheus(queueName: string, counts: QueueNativeMetricsResponse['counts']): string {
+  return [
+    '# HELP bullmq_job_count Number of jobs in the queue by state',
+    '# TYPE bullmq_job_count gauge',
+    ...Object.entries(counts).map(([key, count]) => {
+      const state = key === 'waitingChildren' ? 'waiting-children' : key
+      return `bullmq_job_count{queue="${queueName}", state="${state}"} ${count}`
+    }),
+  ].join('\n')
 }
 
 const GIB = 1024 ** 3
 
 /** Memory climbs through the day and falls back after a nightly clean-up. */
-export function createRedisHealth(now: number, windowMinutes: number): RedisHealthHistoryResponse {
+export function createRedisHealth(
+  now: number,
+  windowMinutes: number,
+  /** How busy this Redis is compared with the production one. */
+  load = 1
+): RedisHealthHistoryResponse {
   const end = Math.floor(now / MINUTE) * MINUTE
   const bucketMinutes = Math.max(1, Math.ceil(windowMinutes / 480))
   const buckets = Math.ceil(windowMinutes / bucketMinutes)
   const sampleAt = (time: number) => {
     const minute = Math.floor(time / MINUTE)
-    const memoryUsagePercent = 54 + ((time % DAY) / DAY) * 16 + noise(minute) * 2
+    const memoryUsagePercent = load * (54 + ((time % DAY) / DAY) * 16 + noise(minute) * 2)
     const usedMemoryBytes = Math.round((memoryUsagePercent / 100) * GIB)
-    const connectedClients = 116 + Math.round(noise(minute + 7) * 14)
+    const connectedClients = Math.round(load * (116 + noise(minute + 7) * 14))
     return {
       capturedAt: iso(time),
       memoryUsagePercent,
       usedMemoryBytes,
       residentMemoryBytes: Math.round(usedMemoryBytes * 1.1),
       memoryCapacityBytes: GIB,
-      cpuUsagePercent: 14 + noise(minute + 3) * 12,
+      cpuUsagePercent: load * (14 + noise(minute + 3) * 12),
       memoryFragmentationRatio: 1.1,
       memoryFragmentationBytes: Math.round(usedMemoryBytes * 0.1),
       connectedClientsPercent: connectedClients / 10,
       connectedClients,
       maxClients: 1000,
-      blockedClients: 6,
+      blockedClients: Math.round(load * 6),
       evictedKeysPerMinute: 0,
       rejectedConnectionsPerMinute: 0,
     }
