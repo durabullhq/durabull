@@ -379,7 +379,7 @@ function DeliverySummary({ event }: { event: AlertEventRecord }) {
     return <span className="whitespace-nowrap text-xs text-muted-foreground">Webhook pending</span>
   }
 
-  if (linearDelivery) {
+  if (linearDelivery && linearDelivery.status !== 'delivered') {
     return <span className="whitespace-nowrap text-xs text-muted-foreground">Linear pending</span>
   }
 

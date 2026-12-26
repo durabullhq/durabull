@@ -114,11 +114,12 @@ edited schedules, and very frequent ones need no settings.
   replaces the incident with a new one that names it and counts the others, even during the cooldown.
   There are at most three such messages per cooldown period (or per hour, if that is longer), and at
   least five minutes between them. A schedule that keeps recovering and failing again does this once a
-  day at most.
+  day at most. Durabull remembers up to 500 schedules per queue for this.
 - Repeatable jobs of the older API work too. For BullMQ versions before about 5.45, a schedule that stopped
   without a pending run looks the same as one that ended, so Durabull does not alert on it.
 - Each check looks at up to 500 schedules per queue that are due in the past. Remove ended schedules if
-  a live test tells you there are more.
+  a live test tells you there are more. An open incident still ends: the newest 50 schedules it is about
+  are checked in any case.
 
 ## New Rules and Missing Data
 
@@ -161,8 +162,8 @@ A rule for all queues can fire on many of them in the same minute. Every queue g
 but each channel receives at most four messages per rule and poll: one each for the first three
 queues, and one that names the others. That last message belongs to the incident of the queue it
 names first, and shows as resolved when that queue recovers. Follow the others in Durabull, where
-they show **Announced with another incident**. If that message cannot be delivered to anyone, the
-other incidents are announced again.
+they show **Announced with another incident**. If that message does not reach one of the channels,
+the other incidents are announced there on their own.
 
 ## Changed in December 2026
 

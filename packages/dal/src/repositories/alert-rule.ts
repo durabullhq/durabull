@@ -9,6 +9,7 @@ import {
   type QueueFilterMode,
 } from '../db/schemas/alert-rule/schema'
 import type { AlertRule } from '../db/schemas/alert-rule/types'
+import { lockAlertEvents } from './alert-delivery'
 
 function matchesAlertRuleRevision(current: AlertRule, expected: AlertRule): boolean {
   return (
@@ -241,6 +242,8 @@ export const alertRuleRepository = {
         .where(and(eq(alertRule.id, id), eq(alertRule.organizationId, organizationId)))
         .returning()
 
+      const open = and(eq(alertEvent.alertRuleId, id), eq(alertEvent.status, 'firing'))
+      if (options.resolveActive) await lockAlertEvents(tx, open)
       const resolvedEvents = options.resolveActive
         ? await tx
             .update(alertEvent)
@@ -263,7 +266,7 @@ export const alertRuleRepository = {
                 true
               )`,
             })
-            .where(and(eq(alertEvent.alertRuleId, id), eq(alertEvent.status, 'firing')))
+            .where(open)
             .returning()
         : []
 

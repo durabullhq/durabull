@@ -3,6 +3,8 @@
  * that did not run. Each is a condition that has to hold for a while. This file decides from what
  * `alert-signal-sample.ts` read from Redis; it does no I/O.
  */
+
+import { createHash } from 'node:crypto'
 import type { AlertRule } from '@durabull/dal'
 import { z } from 'zod'
 import type { AlertEvaluation, QueueSnapshot } from './alert-evaluator'
@@ -19,7 +21,10 @@ const MAX_EXTRA_ANNOUNCEMENTS = 3
 const MIN_EXTRA_PERIOD_MS = 60 * MINUTE_MS
 /** Schedules due at about the same time may go late in different polls, and share a message. */
 const MIN_EXTRA_GAP_MS = 5 * MINUTE_MS
-const MAX_REMEMBERED_SCHEDULES = 50
+const MAX_REMEMBERED_SCHEDULES = 500
+const HASH_LENGTH = 8
+const MAX_FOLLOWED_SCHEDULES = 50
+const MAX_STORED_SCHEDULES = 20
 /** A rate limit that ends this much later than before is a new one. */
 const LIMIT_TOLERANCE_MS = 2_000
 /** Runs due longer ago than this say nothing about a queue that seems to be abandoned. */
@@ -46,6 +51,8 @@ export type WorkerListProblem = 'forbidden' | 'unsupported' | 'too_many' | 'fail
 
 export interface OverdueSchedule {
   id: string
+  /** The ID was cut or cleaned, so Redis does not know it like this. */
+  altered?: boolean
   dueAt: number
   /**
    * `waiting`: the run exists, but no worker has started it. `stopped`: that run is gone or was
@@ -73,6 +80,8 @@ export interface QueueSignals {
   /** Null if no rule asks for it. */
   schedules: {
     overdue: OverdueSchedule[]
+    /** How many older ones were left out of a stored sample. */
+    omitted?: number
     /** There were more schedules in the past than one poll looks at. */
     truncated: boolean
     /** Made by an old BullMQ version, so that a finished one looks like a broken one. */
@@ -112,6 +121,8 @@ export interface SignalHistory {
   limitedUntil: number | null
   /** A job was started since a worker last showed its name, so there is one that does not. */
   hidden: boolean
+  /** The last list of clients showed a worker of this queue. */
+  shown: boolean
   /** When workers were last counted, and why that failed if it did. */
   listed: { at: number; problem: WorkerListProblem | null } | null
 }
@@ -204,6 +215,7 @@ export function advanceSignals(options: {
     signals.limitedUntil > previous.limitedUntil + LIMIT_TOLERANCE_MS
   const busy = options.finished || signals?.working === true || newLimit
   let hidden = previous?.hidden === true
+  let shown = previous?.shown === true
   if (signals?.workers && 'count' in signals.workers) {
     if (signals.workers.count > 0) {
       named = NAMED_TRUST
@@ -211,7 +223,9 @@ export function advanceSignals(options: {
     }
     // Once is no contradiction: the last worker may have left just after it finished a job.
     else if (busy) named = Math.max(0, named - 1)
-    if (signals.workers.count === 0 && newLimit) hidden = true
+    // A worker that was still there last time may have started the job and died.
+    if (signals.workers.count === 0 && newLimit && !previous?.shown) hidden = true
+    shown = signals.workers.count > 0
   }
   const added = signals?.added ?? previous?.added ?? null
   // Overdue jobs are only counted for these rules, and none are while the queue is paused.
@@ -241,7 +255,7 @@ export function advanceSignals(options: {
       ? (previous?.listed ?? null)
       : null
   const limitedUntil = signals?.limitedUntil ?? previous?.limitedUntil ?? null
-  return { conditions, named, inUse, added, waiting, limitedUntil, hidden, listed }
+  return { conditions, named, inUse, added, waiting, limitedUntil, hidden, shown, listed }
 }
 
 const NOT_WATCHED_YET = 'Durabull has not watched this queue for the whole time yet.'
@@ -378,11 +392,14 @@ export function evaluateScheduleMissed(
   const late = overdue
     .filter((item) => history.signals?.inUse || signals.at - item.dueAt < ABANDONED_MS)
     .sort((a, b) => b.lateSince - a.lateSince)
+  // Those left out are older than the last one, so they are late if all others are.
+  const lateCount =
+    late.length + (late.length === schedules.overdue.length ? (schedules.omitted ?? 0) : 0)
   const first = late[0]
   const context = {
     ...base,
     paused: signals.paused,
-    missedSchedules: late.length,
+    missedSchedules: lateCount,
     schedulerId: first?.id ?? null,
     dueAt: first ? new Date(first.dueAt).toISOString() : null,
     schedules: late.slice(0, MAX_NAMED_SCHEDULES).map(({ id, dueAt, state }) => ({
@@ -394,7 +411,7 @@ export function evaluateScheduleMissed(
   // A paused queue is not expected to run anything.
   if (running.since === null) return { triggered: false, available: true, summary: '', context }
   if (first) {
-    const others = late.length > 1 ? `, and ${late.length - 1} more` : ''
+    const others = lateCount > 1 ? `, and ${lateCount - 1} more` : ''
     const summary =
       first.state === 'waiting'
         ? `Scheduled job "${first.id}" in ${queueName} has not started: due ${formatTime(first.dueAt)}, ${formatDuration(signals.at - first.dueAt)} ago (grace: ${config.graceMinutes} min)${others}`
@@ -437,15 +454,20 @@ export interface MissedRuns {
   /** Runs that are late since then or longer. */
   until: number
   /** Newest first. */
-  late: Array<Pick<OverdueSchedule, 'id' | 'lateSince'>>
+  late: Array<Pick<OverdueSchedule, 'id' | 'lateSince' | 'altered'>>
 }
 
 /** What an incident about missed schedules has told, kept in its context. */
 export interface Announcement {
   at: number
   until: number
-  /** Schedules that were news within the last day, and when. */
-  recent: Array<[id: string, at: number]>
+  /** When schedules were news within the last day, and their hashes in one string. Newest first. */
+  recent: Array<[at: number, hashes: string]>
+  /**
+   * Late schedules that are looked at while the incident is open, even if so many newer ones have
+   * ended that a poll does not get to them. Without this, the incident could never end.
+   */
+  follow: string[]
   /** Extra messages since `since`, see MAX_EXTRA_ANNOUNCEMENTS. */
   extra: { since: number; count: number }
 }
@@ -453,7 +475,8 @@ export interface Announcement {
 const announcementSchema: z.ZodType<Announcement> = z.object({
   at: z.number(),
   until: z.number(),
-  recent: z.array(z.tuple([z.string(), z.number()])),
+  recent: z.array(z.tuple([z.number(), z.string()])),
+  follow: z.array(z.string()),
   extra: z.object({ since: z.number(), count: z.number() }),
 })
 
@@ -472,9 +495,13 @@ export function planAnnouncement(
 ): { isNews: boolean; announcement: Announcement } {
   const parsed = announcementSchema.safeParse(last)
   const previous = parsed.success ? parsed.data : null
-  const recent = (previous?.recent ?? []).filter(([, at]) => now - at < DAY_MS)
-  const known = new Set(recent.map(([id]) => id))
-  const later = missed.late.filter((item) => !previous || item.lateSince > previous.until)
+  const recent = (previous?.recent ?? []).filter(([at]) => now - at < DAY_MS)
+  const known = new Set(recent.flatMap(([, hashes]) => splitHashes(hashes)))
+  const later = new Set(
+    missed.late
+      .filter((item) => !previous || item.lateSince > previous.until)
+      .map((item) => hashOf(item.id))
+  )
   const extra =
     previous && now - previous.extra.since < Math.max(cooldownMs, MIN_EXTRA_PERIOD_MS)
       ? previous.extra
@@ -483,25 +510,64 @@ export function planAnnouncement(
     previous !== null &&
     now - previous.at >= MIN_EXTRA_GAP_MS &&
     extra.count < MAX_EXTRA_ANNOUNCEMENTS &&
-    later.some((item) => !known.has(item.id))
-  const told = new Set(later.map((item) => item.id))
+    [...later].some((hash) => !known.has(hash))
   return {
     isNews,
     announcement: {
       at: now,
       until: missed.until,
-      recent: [
-        ...[...told].map((id): [string, number] => [id, now]),
-        ...recent.filter(([id]) => !told.has(id)),
-      ].slice(0, MAX_REMEMBERED_SCHEDULES),
+      recent: remember([...later], now, recent),
+      follow: missed.late
+        .filter((item) => !item.altered)
+        .slice(0, MAX_FOLLOWED_SCHEDULES)
+        .map((item) => item.id),
       extra: isNews ? { ...extra, count: extra.count + 1 } : extra,
+    },
+  }
+}
+
+const hashOf = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, HASH_LENGTH)
+const splitHashes = (hashes: string) => hashes.match(/.{8}/g) ?? []
+
+function remember(
+  news: string[],
+  now: number,
+  recent: Announcement['recent']
+): Announcement['recent'] {
+  const renewed = new Set(news)
+  const groups: Announcement['recent'] = []
+  let left = MAX_REMEMBERED_SCHEDULES
+  for (const [at, hashes] of [
+    [now, news] as const,
+    ...recent.map(
+      ([at, hashes]) => [at, splitHashes(hashes).filter((hash) => !renewed.has(hash))] as const
+    ),
+  ]) {
+    const kept = hashes.slice(0, left)
+    left -= kept.length
+    if (kept.length > 0) groups.push([at, kept.join('')])
+  }
+  return groups
+}
+
+/** For a sample that is stored on every poll: a few schedules, and the number of the others. */
+export function compactSignals(signals: QueueSignals): QueueSignals {
+  const { schedules } = signals
+  if (!schedules || schedules.overdue.length <= MAX_STORED_SCHEDULES) return signals
+  const newest = [...schedules.overdue].sort((a, b) => b.lateSince - a.lateSince)
+  return {
+    ...signals,
+    schedules: {
+      ...schedules,
+      overdue: newest.slice(0, MAX_STORED_SCHEDULES),
+      omitted: newest.length - MAX_STORED_SCHEDULES,
     },
   }
 }
 
 /** Short, because it is stored on every poll; `lastSeen` is left out unless a poll could not tell. */
 export function serializeSignals(history: SignalHistory): Record<string, unknown> {
-  const { conditions, named, inUse, added, waiting, limitedUntil, hidden, listed } = history
+  const { conditions, named, inUse, added, waiting, limitedUntil, hidden, shown, listed } = history
   return {
     n: named,
     u: inUse ? 1 : 0,
@@ -509,6 +575,7 @@ export function serializeSignals(history: SignalHistory): Record<string, unknown
     ...(waiting === null ? {} : { w: waiting }),
     ...(limitedUntil === null ? {} : { l: limitedUntil }),
     ...(hidden ? { h: 1 } : {}),
+    ...(shown ? { s: 1 } : {}),
     ...(listed ? { t: listed.at } : {}),
     ...(listed?.problem ? { p: listed.problem } : {}),
     k: Object.fromEntries(
@@ -524,7 +591,7 @@ export function serializeSignals(history: SignalHistory): Record<string, unknown
 
 export function restoreSignals(value: unknown): SignalHistory | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { n, u, a, w, l, h, p, t, k } = value as Record<string, unknown>
+  const { n, u, a, w, l, h, s, p, t, k } = value as Record<string, unknown>
   if (typeof n !== 'number' || typeof k !== 'object' || k === null) return undefined
   const conditions: Record<string, Condition> = {}
   for (const [key, entry] of Object.entries(k)) {
@@ -547,6 +614,7 @@ export function restoreSignals(value: unknown): SignalHistory | undefined {
     waiting: number(w),
     limitedUntil: number(l),
     hidden: h === 1,
+    shown: s === 1,
     listed: typeof t === 'number' ? { at: t, problem: isWorkerListProblem(p) ? p : null } : null,
   }
 }
@@ -569,11 +637,13 @@ const signalsSchema: z.ZodType<QueueSignals> = z.object({
       overdue: z.array(
         z.object({
           id: z.string(),
+          altered: z.boolean().optional(),
           dueAt: z.number(),
           state: z.enum(['waiting', 'stopped']),
           lateSince: z.number(),
         })
       ),
+      omitted: z.number().optional(),
       truncated: z.boolean(),
       unclear: z.number(),
     })

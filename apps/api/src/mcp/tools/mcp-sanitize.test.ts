@@ -16,7 +16,7 @@ describe('mcp-sanitize api helpers', () => {
     const announcement = {
       at: 1,
       until: 1,
-      recent: [['nightly', 1]],
+      recent: [[1, 'abcdefab']],
       extra: { since: 1, count: 0 },
     }
     expect(sanitizeAlertEventContext({ missedSchedules: 1, announcement })).toEqual({

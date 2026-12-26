@@ -609,7 +609,8 @@ export function evaluateRule(
         context: { unsupportedQueueSnapshot: true },
       }
     default:
-      // A newer release may know this type. Its open incidents are not ours to resolve.
+      // After a rollback, rules of a newer release are still there. Not knowing a condition does not
+      // mean that it cleared, so their incidents stay open.
       return {
         triggered: false,
         available: false,

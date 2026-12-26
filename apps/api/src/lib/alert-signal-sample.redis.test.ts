@@ -40,7 +40,7 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
     redis.disconnect()
   })
 
-  const read = async (plan: Partial<SignalPlan> = {}, target = queue) => {
+  const read = async (plan: Partial<SignalPlan> = {}, target = queue, follow: string[] = []) => {
     const signals = {
       workers: [{ minWorkers: 1, missingMinutes: 1, onlyWhenWaiting: true }],
       backlogs: [],
@@ -51,7 +51,10 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       plan: { failureMinutes: 0, countCompletions: false, trackWork: false, signals },
       newestFailure: null,
     })
-    return readQueueSignals(target, signals, jobCounts.waiting, createWorkerNames(), true)
+    return readQueueSignals(target, signals, jobCounts.waiting, createWorkerNames(), {
+      alwaysList: true,
+      follow,
+    })
   }
   const work = (
     options: Partial<WorkerOptions> = {},
@@ -298,6 +301,42 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       await queue.upsertJobScheduler('hourly', { pattern: '0 * * * *' })
       const due = await age('hourly', 11)
       expect(await overdue()).toMatchObject([{ id: 'hourly', dueAt: due }])
+    })
+
+    it('still looks at the schedules of an incident behind too many ended ones', async () => {
+      const pipeline = redis.pipeline()
+      const repeat = queue.keys.repeat ?? ''
+      for (let index = 0; index < 600; index += 1) {
+        pipeline.zadd(repeat, Date.now() - 60 * MINUTE - index, `s${index}`)
+        pipeline.hset(`${repeat}:s${index}`, { ic: 1, limit: 1, every: 1000 })
+      }
+      await pipeline.exec()
+      await queue.upsertJobScheduler('late', { pattern: '0 * * * *' })
+      await age('late', 120)
+      expect((await read())?.schedules).toMatchObject({ overdue: [], truncated: true })
+      const follow = ['late', 's0', 'removed']
+      expect((await read({}, queue, follow))?.schedules).toMatchObject({
+        overdue: [{ id: 'late' }],
+        truncated: false,
+      })
+      await redis.zadd(repeat, Date.now() + 60 * MINUTE, 'late')
+      expect((await read({}, queue, follow))?.schedules).toMatchObject({
+        overdue: [],
+        truncated: false,
+      })
+    })
+
+    it('makes IDs storable that Postgres would refuse', async () => {
+      await queue.upsertJobScheduler('nul\0byte', { pattern: '0 * * * *' })
+      await age('nul\0byte', 11)
+      const long = `${'x'.repeat(98)}😀😀`
+      await queue.upsertJobScheduler(long, { pattern: '0 * * * *' })
+      await age(long, 12)
+      const found = await overdue()
+      expect(found).toMatchObject([
+        { id: 'nulbyte', altered: true },
+        { id: `${'x'.repeat(98)}\uFFFD…`, altered: true },
+      ])
     })
 
     it('finds a run that was just missed behind many old ones', async () => {
