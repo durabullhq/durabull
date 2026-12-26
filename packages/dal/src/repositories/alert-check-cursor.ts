@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, gte, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { alertCheckCursor } from '../db/schemas/alert-check-cursor/schema'
 import type { AlertCheckCursor } from '../db/schemas/alert-check-cursor/types'
@@ -62,6 +62,24 @@ export const alertCheckCursorRepository = {
     const current = await this.findByConnectionQueue(data.connectionId, data.queueName)
     if (!current) throw new Error('Alert check cursor conflict could not be resolved.')
     return current
+  },
+
+  /** Why the workers of this connection could not be counted, if a poll since then says so. */
+  async findWorkerListProblem(connectionId: string, since: Date): Promise<string | null> {
+    const db = await getDb()
+    const problem = sql<string>`${alertCheckCursor.lastMetricsSnapshot}->'history'->'q'->>'p'`
+    const [row] = await db
+      .select({ problem })
+      .from(alertCheckCursor)
+      .where(
+        and(
+          eq(alertCheckCursor.connectionId, connectionId),
+          gte(alertCheckCursor.lastCheckedAt, since),
+          sql`${problem} IS NOT NULL`
+        )
+      )
+      .limit(1)
+    return row?.problem ?? null
   },
 
   /**

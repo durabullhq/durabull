@@ -13,6 +13,13 @@ const SETTLE_MS = 5 * MINUTE_MS
 /** Polls in a row that show work being done by workers without a name until names are distrusted. */
 const NAMED_TRUST = 3
 const MAX_NAMED_SCHEDULES = 5
+const DAY_MS = 24 * 60 * MINUTE_MS
+/** Extra messages one rule and queue may send within the rule's cooldown, or an hour if longer. */
+const MAX_EXTRA_ANNOUNCEMENTS = 3
+const MIN_EXTRA_PERIOD_MS = 60 * MINUTE_MS
+const MAX_REMEMBERED_SCHEDULES = 50
+/** A rate limit that ends this much later than before is a new one. */
+const LIMIT_TOLERANCE_MS = 2_000
 /** Runs due longer ago than this say nothing about a queue that seems to be abandoned. */
 const ABANDONED_MS = 7 * 24 * 60 * MINUTE_MS
 
@@ -57,6 +64,8 @@ export interface QueueSignals {
   working: boolean
   /** How many jobs were ever added to the queue. */
   added: number
+  /** When the current rate limit period ends, by the clock of Redis. Zero without one. */
+  limitedUntil: number
   /** Null if no rule asks for it, or none of those that do cares while no job waits. */
   workers: { count: number } | { problem: WorkerListProblem } | null
   /** Null if no rule asks for it. */
@@ -95,8 +104,14 @@ export interface SignalHistory {
    * that were given up with jobs still in them, and nobody wants to hear that they have no workers.
    */
   inUse: boolean
-  /** Changes when jobs are added or come due, or leave the queue. */
-  activity: number | null
+  added: number | null
+  /** Null if the last poll did not count every kind of waiting job. */
+  waiting: number | null
+  limitedUntil: number | null
+  /** A job was started since a worker last showed its name, so there is one that does not. */
+  hidden: boolean
+  /** Why workers could not be counted when that was last tried, and when. */
+  problem: { kind: WorkerListProblem; at: number } | null
 }
 
 const RUNNING = 'run'
@@ -131,7 +146,7 @@ export function planSignals(rules: AlertRule[]): SignalPlan | undefined {
 function hasTooFewWorkers(
   config: WorkersMissingConfig,
   signals: QueueSignals,
-  { named, inUse }: Pick<SignalHistory, 'named' | 'inUse'>,
+  { named, inUse, hidden }: Pick<SignalHistory, 'named' | 'inUse' | 'hidden'>,
   busy: boolean
 ): boolean | 'restart' | null {
   const { workers, waiting } = signals
@@ -141,6 +156,9 @@ function hasTooFewWorkers(
   if (workers.count === 0) {
     // Workers of other libraries, or behind some proxies, do not show a name.
     if (busy) return 'restart'
+    // A worker that waits for the limit to end starts nothing. If it hides its name (BullMQ cannot
+    // set one with a space, for example), nobody can tell it from a missing one.
+    if (signals.limitedUntil > 0 && (named === 0 || hidden)) return 'restart'
     if (!inUse || (named === 0 && waiting === 0)) return null
   }
   return true
@@ -177,19 +195,37 @@ export function advanceSignals(options: {
   }
 
   let named = previous?.named ?? 0
-  const busy = options.finished || signals?.working === true
+  // The first job of each period sets the limit, so a later end shows that a worker started one.
+  const newLimit =
+    signals != null &&
+    typeof previous?.limitedUntil === 'number' &&
+    signals.limitedUntil > previous.limitedUntil + LIMIT_TOLERANCE_MS
+  const busy = options.finished || signals?.working === true || newLimit
+  let hidden = previous?.hidden === true
   if (signals?.workers && 'count' in signals.workers) {
-    if (signals.workers.count > 0) named = NAMED_TRUST
+    if (signals.workers.count > 0) {
+      named = NAMED_TRUST
+      hidden = false
+    }
     // Once is no contradiction: the last worker may have left just after it finished a job.
     else if (busy) named = Math.max(0, named - 1)
+    if (signals.workers.count === 0 && newLimit) hidden = true
   }
-  const activity = signals ? signals.added + signals.waiting : (previous?.activity ?? null)
+  const added = signals?.added ?? previous?.added ?? null
+  // Overdue jobs are only counted for these rules, and none are while the queue is paused.
+  const countsWaiting = plan.workers.length + plan.backlogs.length > 0
+  const before = countsWaiting ? (previous?.waiting ?? null) : null
+  const waiting = countsWaiting && signals && !signals.paused ? signals.waiting : before
+  const grew = (now: number | null, last: number | null | undefined) =>
+    now !== null && typeof last === 'number' && now > last
   const inUse =
     previous?.inUse === true ||
     named > 0 ||
     busy ||
-    (typeof previous?.activity === 'number' && activity !== previous.activity)
-  const known = { named, inUse }
+    // Only more jobs count: cleaning up an abandoned queue does not bring it back to life.
+    grew(added, previous?.added) ||
+    grew(waiting, before)
+  const known = { named, inUse, hidden }
   for (const config of plan.workers) {
     advance(workersKey(config), signals ? hasTooFewWorkers(config, signals, known, busy) : null)
   }
@@ -197,18 +233,24 @@ export function advanceSignals(options: {
     advance(backlogKey(config), signals ? signals.waiting >= config.minWaiting : null)
   }
   if (plan.graceMinutes !== null) advance(RUNNING, signals ? !signals.paused : null)
-  return { conditions, named, inUse, activity }
+  let problem = previous?.problem ?? null
+  if (signals?.workers) {
+    problem = 'problem' in signals.workers ? { kind: signals.workers.problem, at: now } : null
+  }
+  if (plan.workers.length === 0 || (problem && now - problem.at > DAY_MS)) problem = null
+  const limitedUntil = signals?.limitedUntil ?? previous?.limitedUntil ?? null
+  return { conditions, named, inUse, added, waiting, limitedUntil, hidden, problem }
 }
 
 const NOT_WATCHED_YET = 'Durabull has not watched this queue for the whole time yet.'
 const NOT_READ = 'Durabull could not read what this rule needs from Redis.'
 
-const WORKER_LIST_PROBLEMS: Record<WorkerListProblem, string> = {
+export const WORKER_LIST_PROBLEMS: Record<WorkerListProblem, string> = {
   forbidden:
     'Workers cannot be checked: the Redis user of this connection may not run CLIENT LIST and INFO.',
   unsupported: 'Workers cannot be checked: this Redis service does not list its clients.',
   too_many:
-    'Workers cannot be checked: this Redis server has more than 5,000 clients, too many to list every minute.',
+    'Workers cannot be checked: this Redis server has more than 2,000 clients, too many to list every minute. Use a Backlog rule instead.',
   failed: 'Workers cannot be checked: Redis did not return its list of clients.',
 }
 
@@ -270,7 +312,9 @@ export function evaluateWorkersMissing(
       ? WORKER_LIST_PROBLEMS[workers.problem]
       : !history?.signals?.inUse
         ? 'This queue seems to be unused: nothing has happened in it since the rule started. The rule starts when a job arrives or a worker does something.'
-        : 'Jobs are being processed, but no worker shows the name of this queue, so workers cannot be counted.'
+        : signals.limitedUntil > 0 && !signals.working
+          ? 'The queue is rate limited, and no worker shows the name of this queue, so a worker that waits cannot be told from a missing one.'
+          : 'Jobs are being processed, but no worker shows the name of this queue, so workers cannot be counted.'
   const evaluation = judge(
     history?.signals?.conditions[workersKey(config)],
     config.missingMinutes,
@@ -326,9 +370,9 @@ export function evaluateScheduleMissed(
   const { schedules } = signals
   const graceMs = config.graceMinutes * MINUTE_MS
   const overdue = schedules.overdue.filter((item) => signals.at - item.lateSince >= graceMs)
-  const late = history.signals?.inUse
-    ? overdue
-    : overdue.filter((item) => signals.at - item.dueAt < ABANDONED_MS)
+  const late = overdue
+    .filter((item) => history.signals?.inUse || signals.at - item.dueAt < ABANDONED_MS)
+    .sort((a, b) => b.lateSince - a.lateSince)
   const first = late[0]
   const context = {
     ...base,
@@ -352,7 +396,10 @@ export function evaluateScheduleMissed(
         : `Scheduler "${first.id}" in ${queueName} has no next run planned, so its job no longer runs: last due ${formatTime(first.dueAt)}${others}`
     // Right after the queue was resumed, its workers get the time to catch up.
     const settled = now - running.since >= (running.known ? graceMs : Math.min(graceMs, SETTLE_MS))
-    if (settled) return { triggered: true, available: true, summary, context }
+    if (settled) {
+      const missed = { until: signals.at - graceMs, late }
+      return { triggered: true, available: true, summary, context, missed }
+    }
     return running.known
       ? { triggered: false, available: true, summary: '', context }
       : unavailable(NOT_WATCHED_YET, context)
@@ -380,13 +427,80 @@ export function evaluateScheduleMissed(
   }
 }
 
+/** Every run that has been late by the time of an incident is part of it, named or not. */
+export interface MissedRuns {
+  /** Runs that are late since then or longer. */
+  until: number
+  /** Newest first. */
+  late: Array<Pick<OverdueSchedule, 'id' | 'lateSince'>>
+}
+
+/** What an incident about missed schedules has told, kept in its context. */
+export interface Announcement {
+  until: number
+  /** Schedules that were news within the last day, and when. */
+  recent: Array<[id: string, at: number]>
+  /** Extra messages since `since`, see MAX_EXTRA_ANNOUNCEMENTS. */
+  extra: { since: number; count: number }
+}
+
+const announcementSchema: z.ZodType<Announcement> = z.object({
+  until: z.number(),
+  recent: z.array(z.tuple([z.string(), z.number()])),
+  extra: z.object({ since: z.number(), count: z.number() }),
+})
+
+/**
+ * One schedule that never runs again must not hide the next one that misses its run. `isNews` says
+ * whether a schedule went late that the last incident could not tell about. A schedule is news
+ * only once a day, however often it recovers, and there are few extra messages per hour: the ones
+ * that follow are told together when it is over.
+ */
+export function planAnnouncement(
+  missed: MissedRuns,
+  /** `announcement` in the context of the rule's last incident for this queue. */
+  last: unknown,
+  now: number,
+  cooldownMs: number
+): { isNews: boolean; announcement: Announcement } {
+  const parsed = announcementSchema.safeParse(last)
+  const previous = parsed.success ? parsed.data : null
+  const recent = (previous?.recent ?? []).filter(([, at]) => now - at < DAY_MS)
+  const known = new Set(recent.map(([id]) => id))
+  const later = missed.late.filter((item) => !previous || item.lateSince > previous.until)
+  const extra =
+    previous && now - previous.extra.since < Math.max(cooldownMs, MIN_EXTRA_PERIOD_MS)
+      ? previous.extra
+      : { since: now, count: 0 }
+  const isNews =
+    previous !== null &&
+    extra.count < MAX_EXTRA_ANNOUNCEMENTS &&
+    later.some((item) => !known.has(item.id))
+  const told = new Set(later.map((item) => item.id))
+  return {
+    isNews,
+    announcement: {
+      until: missed.until,
+      recent: [
+        ...[...told].map((id): [string, number] => [id, now]),
+        ...recent.filter(([id]) => !told.has(id)),
+      ].slice(0, MAX_REMEMBERED_SCHEDULES),
+      extra: isNews ? { ...extra, count: extra.count + 1 } : extra,
+    },
+  }
+}
+
 /** Short, because it is stored on every poll; `lastSeen` is left out unless a poll could not tell. */
 export function serializeSignals(history: SignalHistory): Record<string, unknown> {
-  const { conditions, named, inUse, activity } = history
+  const { conditions, named, inUse, added, waiting, limitedUntil, hidden, problem } = history
   return {
     n: named,
     u: inUse ? 1 : 0,
-    a: activity,
+    a: added,
+    ...(waiting === null ? {} : { w: waiting }),
+    ...(limitedUntil === null ? {} : { l: limitedUntil }),
+    ...(hidden ? { h: 1 } : {}),
+    ...(problem ? { p: problem.kind, t: problem.at } : {}),
     k: Object.fromEntries(
       Object.entries(conditions).map(([key, { since, known, lastSeen }]) => [
         key,
@@ -400,7 +514,7 @@ export function serializeSignals(history: SignalHistory): Record<string, unknown
 
 export function restoreSignals(value: unknown): SignalHistory | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const { n, u, a, k } = value as Record<string, unknown>
+  const { n, u, a, w, l, h, p, t, k } = value as Record<string, unknown>
   if (typeof n !== 'number' || typeof k !== 'object' || k === null) return undefined
   const conditions: Record<string, Condition> = {}
   for (const [key, entry] of Object.entries(k)) {
@@ -414,7 +528,20 @@ export function restoreSignals(value: unknown): SignalHistory | undefined {
       }
     }
   }
-  return { conditions, named: n, inUse: u === 1, activity: typeof a === 'number' ? a : null }
+  const number = (entry: unknown) => (typeof entry === 'number' ? entry : null)
+  return {
+    conditions,
+    named: n,
+    inUse: u === 1,
+    added: number(a),
+    waiting: number(w),
+    limitedUntil: number(l),
+    hidden: h === 1,
+    problem:
+      typeof p === 'string' && p in WORKER_LIST_PROBLEMS
+        ? { kind: p as WorkerListProblem, at: number(t) ?? 0 }
+        : null,
+  }
 }
 
 const signalsSchema: z.ZodType<QueueSignals> = z.object({
@@ -423,6 +550,7 @@ const signalsSchema: z.ZodType<QueueSignals> = z.object({
   waiting: z.number(),
   working: z.boolean(),
   added: z.number(),
+  limitedUntil: z.number(),
   workers: z
     .union([
       z.object({ count: z.number() }),

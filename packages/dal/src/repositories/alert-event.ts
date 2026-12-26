@@ -387,6 +387,21 @@ export const alertEventRepository = {
     return new Map(rows.map((row) => [`${row.ruleId}:${row.queueName}`, row.announced === true]))
   },
 
+  /** What the open incidents of these rules have announced, as `ruleId:queueName`. */
+  async findActiveAnnouncements(alertRuleIds: string[]): Promise<Map<string, unknown>> {
+    if (alertRuleIds.length === 0) return new Map()
+    const db = await getDb()
+    const rows = await db
+      .select({
+        ruleId: alertEvent.alertRuleId,
+        queueName: alertEvent.queueName,
+        announcement: sql<unknown>`${alertEvent.context}->'announcement'`,
+      })
+      .from(alertEvent)
+      .where(and(inArray(alertEvent.alertRuleId, alertRuleIds), eq(alertEvent.status, 'firing')))
+    return new Map(rows.map((row) => [`${row.ruleId}:${row.queueName}`, row.announcement]))
+  },
+
   /**
    * Lets the message of one incident announce others as well. All of it is stored at once, so a
    * crash leaves either every incident unannounced or the message queued. Null if the incident is
@@ -514,7 +529,8 @@ export const alertEventRepository = {
       queueName: string
       capturedAt: Date
       observationToken: string
-    }
+    },
+    reason: AlertResolutionReason = 'auto_condition_cleared'
   ): Promise<{ event: AlertEvent | null; staleRule: boolean }> {
     const db = await getDb()
     return db.transaction(async (tx) => {
@@ -561,7 +577,7 @@ export const alertEventRepository = {
           linearResolutionSyncPending: true,
           linearResolutionSyncClaimToken: null,
           linearResolutionSyncClaimedAt: null,
-          linearResolutionReason: 'auto_condition_cleared',
+          linearResolutionReason: reason,
           linearResolutionRetryAt: now,
           linearResolutionAttempts: 0,
           linearResolutionFailedAt: null,

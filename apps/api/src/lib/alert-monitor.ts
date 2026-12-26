@@ -46,7 +46,7 @@ import {
   syncLinearIssuesForResolvedEvents,
 } from './alert-resolution'
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
-import { restoreQueueSignals } from './alert-signals'
+import { planAnnouncement, restoreQueueSignals } from './alert-signals'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
@@ -664,6 +664,14 @@ async function processConnection(
       lastScanAt(objectValue(cursorMap.get(queueName)?.lastMetricsSnapshot)?.history)
     queueNames.sort((a, b) => scannedAt(a) - scannedAt(b))
 
+    const scheduleRuleIds = queueRules
+      .filter((rule) => rule.type === 'schedule_missed')
+      .map((rule) => rule.id)
+    const lastAnnouncements =
+      activeScopes.size > 0
+        ? await alertEventRepository.findActiveAnnouncements(scheduleRuleIds)
+        : new Map<string, unknown>()
+
     const quietObservations: QuietObservation[] = []
     const scanBudget = createScanBudget()
     const workerNames = createWorkerNames()
@@ -778,6 +786,13 @@ async function processConnection(
       }
       const storedHistory = snapshot.history && serializeHistory(snapshot.history)
 
+      for (const rule of replayableRules) {
+        const scope = `${rule.id}:${queueName}`
+        if (!lastAnnouncements.has(scope)) continue
+        const evaluation = evaluateRule(rule, snapshot, cursor, capturedAt)
+        // Another schedule missed its run, so the open incident is not the whole story any more.
+        if (hasNews(rule, evaluation, lastAnnouncements.get(scope))) activeScopes.set(scope, false)
+      }
       const isQuiet = replayableRules.every((rule) =>
         isUneventful(
           rule,
@@ -1109,6 +1124,11 @@ async function processAlertEvaluation(
   // Preserve an open incident until a later sample can actually evaluate it.
   if (evaluation.available === false) return
 
+  const latestEvaluation =
+    capturedAt && cursorScope && observationToken
+      ? { connectionId: rule.connectionId, queueName: cursorScope, capturedAt, observationToken }
+      : undefined
+
   if (!evaluation.triggered) {
     const activeEvent = await alertEventRepository.findActiveFiring(rule.id, eventScope)
     if (activeEvent) {
@@ -1116,14 +1136,7 @@ async function processAlertEvaluation(
         activeEvent.id,
         rule.organizationId,
         rule,
-        capturedAt && cursorScope && observationToken
-          ? {
-              connectionId: rule.connectionId,
-              queueName: cursorScope,
-              capturedAt,
-              observationToken,
-            }
-          : undefined
+        latestEvaluation
       )
       // Resolution atomically enqueues external cleanup. The bounded recovery
       // worker owns network I/O so polling cannot stall on provider outages.
@@ -1132,7 +1145,17 @@ async function processAlertEvaluation(
   }
 
   const activeEvent = await alertEventRepository.findActiveFiring(rule.id, eventScope)
-  if (activeEvent) {
+  if (activeEvent && hasNews(rule, evaluation, announcementOf(activeEvent))) {
+    // If the process stops before the new incident is stored, the repeated evaluation creates it.
+    const { event } = await alertEventRepository.resolveActiveIfRuleCurrent(
+      activeEvent.id,
+      rule.organizationId,
+      rule,
+      latestEvaluation,
+      'replaced'
+    )
+    if (!event) return
+  } else if (activeEvent) {
     // Announced everywhere; the delivery sweep takes care of manual retries.
     if (activeEvent.notificationSentAt) return
     if (announcements && !announcements.admit(rule, activeEvent)) return
@@ -1150,7 +1173,16 @@ async function processAlertEvaluation(
   const recentEvent = await alertEventRepository.findMostRecentFiredForRule(rule.id, eventScope)
   const recentMetric = redisHealthMetricFromContext(recentEvent?.context)
   const evaluatedMetric = redisHealthMetricFromContext(evaluation.context)
+  const plan =
+    evaluation.missed &&
+    planAnnouncement(
+      evaluation.missed,
+      announcementOf(recentEvent),
+      Date.now(),
+      rule.cooldownMinutes * 60_000
+    )
   const cooldownApplies =
+    !plan?.isNews &&
     !wasInvalidatedByRuleChange(recentEvent?.context) &&
     (rule.type !== 'redis_health' ||
       (recentMetric !== null && evaluatedMetric !== null && recentMetric === evaluatedMetric))
@@ -1174,15 +1206,7 @@ async function processAlertEvaluation(
         },
         {
           expectedRule: rule,
-          latestEvaluation:
-            capturedAt && cursorScope && observationToken
-              ? {
-                  connectionId: rule.connectionId,
-                  queueName: cursorScope,
-                  capturedAt,
-                  observationToken,
-                }
-              : undefined,
+          latestEvaluation,
         }
       )
       console.log(`[alert-monitor] Suppressed alert for rule "${rule.name}" on ${eventScope}`)
@@ -1198,20 +1222,14 @@ async function processAlertEvaluation(
       queueName: eventScope,
       type: rule.type,
       summary: evaluation.summary,
-      context: evaluation.context,
+      context: plan
+        ? { ...evaluation.context, announcement: plan.announcement }
+        : evaluation.context,
       firedAt: new Date(),
     },
     {
       expectedRule: rule,
-      latestEvaluation:
-        capturedAt && cursorScope && observationToken
-          ? {
-              connectionId: rule.connectionId,
-              queueName: cursorScope,
-              capturedAt,
-              observationToken,
-            }
-          : undefined,
+      latestEvaluation,
     }
   )
 
@@ -1239,6 +1257,16 @@ async function processAlertEvaluation(
   } catch (error) {
     console.error('[alert-monitor] Notification dispatch failed:', error)
   }
+}
+
+const announcementOf = (event: Pick<AlertEvent, 'context'> | null): unknown =>
+  objectValue(event?.context)?.announcement
+
+function hasNews(rule: AlertRule, evaluation: AlertEvaluation, last: unknown): boolean {
+  return (
+    evaluation.missed !== undefined &&
+    planAnnouncement(evaluation.missed, last, Date.now(), rule.cooldownMinutes * 60_000).isNews
+  )
 }
 
 async function resumeAlertNotification(
