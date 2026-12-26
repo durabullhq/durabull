@@ -5,11 +5,18 @@
  */
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from 'bun:test'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { closeDb, getDb, organization, redisConnection, redisDiscoveredQueue } from '@durabull/dal'
 import { Queue, Worker } from 'bullmq'
+import { Hono } from 'hono'
 import { Redis } from 'ioredis'
+import alertsRoutes from '../routes/alerts'
 import { readQueueSnapshot } from './alert-queue-sample'
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
 import { readSuggestionFacts } from './alert-suggestions'
+import { closeRedisConnection } from './redis'
 
 const url = process.env.DURABULL_TEST_REDIS_URL
 setDefaultTimeout(30_000)
@@ -47,8 +54,7 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       plan: { failureMinutes: 0, countCompletions: false, trackWork: false, signals },
       newestFailure: null,
     })
-    return (await readQueueSignals(queue, signals, jobCounts.waiting, createWorkerNames(), false))
-      ?.waiting
+    return (await readQueueSignals(queue, signals, jobCounts.waiting, createWorkerNames()))?.waiting
   }
 
   it('counts waiting jobs like the Backlog rule', async () => {
@@ -65,6 +71,64 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
     await queue.pause()
     expect(await backlogOf(queue)).toBe(0)
     expect((await facts()).mostWaiting).toBe(1)
+  })
+
+  it('answers GET /alerts/suggestions with what the Backlog rule counts', async () => {
+    const connectionId = randomUUID()
+    const directory = await mkdtemp(join(tmpdir(), 'durabull-suggestions-'))
+    const previous = process.env.DURABULL_PGLITE_DIR
+    process.env.DURABULL_PGLITE_DIR = directory
+    await closeDb()
+    try {
+      const db = await getDb()
+      const now = new Date()
+      const dates = { createdAt: now, updatedAt: now }
+      await db.insert(organization).values({ id: 'org', name: 'Org', slug: 'org', ...dates })
+      await db.insert(redisConnection).values({
+        id: connectionId,
+        name: 'Redis',
+        url: url ?? '',
+        organizationId: 'org',
+        ...dates,
+      })
+      await db.insert(redisDiscoveredQueue).values(
+        queues.map(({ name }) => ({
+          connectionId,
+          name,
+          state: 'confirmed' as const,
+          lastDiscoveredAt: now,
+          ...dates,
+        }))
+      )
+      const [busy, quiet] = queues
+      await busy.addBulk(Array.from({ length: 40 }, () => ({ name: 'waiting', data: {} })))
+      await busy.addBulk([1, 2, 3].map((priority) => ({ name: 'p', data: {}, opts: { priority } })))
+      await busy.addBulk([1, 2].map((delay) => ({ name: 'due', data: {}, opts: { delay } })))
+      await busy.add('later', {}, { delay: 3_600_000 })
+      await quiet.add('one', {})
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      const app = new Hono()
+        .use('*', async (c, next) => {
+          c.set('connectionId', connectionId)
+          c.set('connectionUrl', url ?? '')
+          c.set('connectionName', 'Redis')
+          c.set('organizationId', 'org')
+          await next()
+        })
+        .route('/', alertsRoutes)
+      const response = await app.request('/suggestions')
+      const { mostWaiting } = (await response.json()) as { mostWaiting: number }
+      const counted = await Promise.all(queues.map(backlogOf))
+      expect(counted).toEqual([45, 1])
+      expect(mostWaiting).toBe(Math.max(...counted.map(Number)))
+    } finally {
+      closeRedisConnection(connectionId)
+      await closeDb()
+      if (previous === undefined) delete process.env.DURABULL_PGLITE_DIR
+      else process.env.DURABULL_PGLITE_DIR = previous
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('sees schedules and the failures of the last hour', async () => {

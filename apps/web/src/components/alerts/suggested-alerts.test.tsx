@@ -396,6 +396,28 @@ describe('SuggestedAlerts', () => {
       expect(screen.getByRole('button', { name: 'Choose alerts' })).toBeInTheDocument()
     })
 
+    it('comes with the queues on a first discovery, and opens when that is done', async () => {
+      const user = userEvent.setup()
+      const { update } = show({ placement: 'queues', ready: false, discovering: true })
+      await settle()
+      update({ ready: true })
+      // In the same render as the table, so nothing moves.
+      const choose = screen.getByRole('button', { name: 'Choose alerts' })
+      expect(choose.closest('.order-last')).toBeNull()
+      await user.click(choose)
+      expect(screen.queryByRole('dialog')).toBeNull()
+
+      update({ ready: true, discovering: false })
+      await user.click(screen.getByRole('button', { name: 'Choose alerts' }))
+      expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    })
+
+    it('goes below the table when it comes after the queues', async () => {
+      show({ placement: 'queues', ready: true })
+      const choose = await screen.findByRole('button', { name: 'Choose alerts' })
+      expect(choose.closest('.order-last')).not.toBeNull()
+    })
+
     it('remembers "Not now" for this connection and can be brought back', async () => {
       const user = userEvent.setup()
       const first = show({ placement: 'rules' })

@@ -361,7 +361,8 @@ function Dashboard() {
   return (
     // md+: the page fills the viewport and the table scrolls inside its panel.
     // Below md the page scrolls as a whole so the table is not squeezed under the metrics.
-    <div className="flex flex-col gap-4 max-md:pb-4 md:h-full md:min-h-0">
+    // The offer of alerts can make the page scroll later; its scrollbar must not move the table.
+    <div className="flex flex-col gap-4 max-md:pb-4 md:h-full md:min-h-0" data-stable-scrollbar>
       {refreshFailed ? (
         <output className="block shrink-0 rounded-lg border px-4 py-2 text-[13px] leading-5 text-status-danger">
           The queues could not be refreshed, so the numbers may be old. {error.message}
@@ -421,7 +422,8 @@ function Dashboard() {
         connectionId={connectionId}
         placement="queues"
         // Placeholder data belongs to the previous page or connection.
-        ready={!isLoading && !isPlaceholderData && !hasNoQueues && !discoveryRunning}
+        ready={!isLoading && !isPlaceholderData && !hasNoQueues}
+        discovering={discoveryRunning}
         className="shrink-0"
       />
 

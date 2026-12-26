@@ -15,3 +15,5 @@ export const Empty: Story = { parameters: { fixtureState: 'empty' } }
 export const Loading: Story = { parameters: { fixtureState: 'loading' } }
 export const Unavailable: Story = { parameters: { fixtureState: 'error' } }
 export const QueuesWithoutAlerts: Story = { parameters: { fixtureState: 'no-alerts' } }
+/** The answer about alert rules arrives 300 ms after the queues. */
+export const LateOffer: Story = { parameters: { fixtureState: 'no-alerts-late' } }

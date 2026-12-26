@@ -26,9 +26,11 @@ export type FixtureState =
   | 'empty-connections'
   | 'no-alerts'
   | 'no-alerts-no-recipient'
+  | 'no-alerts-late'
   | 'loading'
   | 'error'
 let state: FixtureState = 'ready'
+let queuesAnswered = Promise.withResolvers<void>()
 let updateAvailable = false
 const flowControlLimits = {
   globalConcurrency: 8,
@@ -205,6 +207,9 @@ function slackFixtureResponse(path: string) {
   }
 }
 export function setFixtureState(next: FixtureState) {
+  // Storybook can load a story twice; a request that waits for the first must not hang.
+  queuesAnswered.resolve()
+  queuesAnswered = Promise.withResolvers<void>()
   state = next
 }
 export const appConfig = {
@@ -440,6 +445,14 @@ export const worker = setupWorker(
         { error: 'Demo connection unavailable. Try again.' },
         { status: 503 }
       )
+    // The offer then arrives on a page that is already in use.
+    if (state === 'no-alerts-late') {
+      if (path.endsWith('/queues')) queuesAnswered.resolve()
+      if (path.endsWith('/alerts/rules')) {
+        await queuesAnswered.promise
+        await delay(300)
+      }
+    }
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))

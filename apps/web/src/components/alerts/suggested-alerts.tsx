@@ -54,6 +54,8 @@ interface SuggestedAlertsProps {
   placement: 'queues' | 'incidents' | 'rules'
   /** Set once the connection's queues are known. The offer then stays, whatever reloads. */
   ready?: boolean
+  /** The queues are still being discovered, so what the choices are based on is incomplete. */
+  discovering?: boolean
   className?: string
 }
 
@@ -66,6 +68,7 @@ export function SuggestedAlerts({
   connectionId,
   placement,
   ready = true,
+  discovering = false,
   className,
 }: SuggestedAlertsProps) {
   const connection = useConnection()
@@ -93,12 +96,16 @@ export function SuggestedAlerts({
     // Provided once roles that may only look exist; undefined means there are none.
     (connection as { canOperate?: boolean }).canOperate !== false
   const wanted = mayCreate && (!dismissed || placement === 'rules')
-  // Asked for before the queues are known, so that the banner does not push the table down later.
+  // Asked for before the queues are known, so that the banner can appear together with them.
   const rulesQuery = useConnectionAlertRules(wanted ? connectionId : undefined)
   const hasNoRules = wanted && wasReady && rulesQuery.data?.rules.length === 0
   // A full plan is explained where alerts are managed, not on top of the queues.
   const isFull = placement === 'queues' && capacity('alerts.enabled').remaining === 0
   const offered = !finished && (engaged || (hasNoRules && !dismissed && !planLoading && !isFull))
+
+  // Decided when the queues appear. An offer that comes later must not move them.
+  const [isLate, setIsLate] = useState<boolean | null>(null)
+  if (wasReady && isLate === null) setIsLate(!offered)
 
   const reported = useRef(false)
   useEffect(() => {
@@ -190,6 +197,8 @@ export function SuggestedAlerts({
 
   return (
     <SuggestedAlertsBanner
+      isLate={isLate === true}
+      discovering={discovering}
       chooseRef={chooseRef}
       className={className}
       onOpen={() => setEngaged(true)}
@@ -225,18 +234,22 @@ export function SuggestedAlerts({
 
 function SuggestedAlertsBanner({
   chooseRef,
+  isLate,
+  discovering,
   className,
   onOpen,
   onNotNow,
   children,
 }: {
   chooseRef: React.Ref<HTMLButtonElement>
+  isLate: boolean
+  discovering: boolean
   className?: string
   onOpen: () => void
   onNotNow: () => void
   children: React.ReactNode
 }) {
-  return (
+  const banner = (
     <section
       aria-label={TITLE}
       className={cn(
@@ -257,12 +270,31 @@ function SuggestedAlertsBanner({
         <Button type="button" variant="ghost" size="xs" onClick={onNotNow}>
           Not now
         </Button>
-        <Button ref={chooseRef} type="button" size="xs" onClick={onOpen}>
+        <Button
+          ref={chooseRef}
+          type="button"
+          size="xs"
+          // Not `disabled`: that would drop the keyboard focus whenever discovery runs again.
+          aria-disabled={discovering}
+          title={discovering ? 'Available when discovery is done' : undefined}
+          className="aria-disabled:opacity-50"
+          onClick={() => {
+            if (!discovering) onOpen()
+          }}
+        >
           Choose alerts
         </Button>
       </div>
       {children}
     </section>
+  )
+  if (!isLate) return banner
+  // Below the table and without a height of its own: a table that fills the page keeps its size,
+  // and the page scrolls to the offer. The margin takes back the gap of the page's column.
+  return (
+    <div className="order-last -mt-4 h-0 shrink-0">
+      <div className="py-4">{banner}</div>
+    </div>
   )
 }
 
