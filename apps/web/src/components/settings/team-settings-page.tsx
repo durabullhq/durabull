@@ -491,7 +491,8 @@ function MemberRow({
               aria-label={`Role for ${member.user.name}`}
               className="h-7"
             >
-              <RoleOptions viewerPlan={viewerPlan} />
+              {/* Someone who already is a viewer keeps the role on every plan. */}
+              <RoleOptions viewerPlan={member.role === MEMBER_ROLES.VIEWER ? null : viewerPlan} />
             </Select>
           </div>
         ) : (

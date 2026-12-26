@@ -104,6 +104,7 @@ describe('TeamSettingsPage roles', () => {
   it('still lets a viewer become a member on a plan without the role', async () => {
     mocks.requiredPlan = 'business'
     render(<TeamSettingsPage />)
+    expect(within(roleOf('vic')).getByRole('option', { name: 'Viewer' })).toBeInTheDocument()
     fireEvent.change(roleOf('vic'), { target: { value: 'member' } })
     await waitFor(() => expect(mocks.updateRole).toHaveBeenCalledTimes(1))
   })
