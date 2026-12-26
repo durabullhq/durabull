@@ -1521,6 +1521,66 @@ describe('PagerDuty alerts', () => {
         expect(openIncidents.size).toBe(0)
       })
 
+      describe('and a third refuses for good', () => {
+        const refusing = { type: 'destination', destinationId: crypto.randomUUID() }
+
+        it('keeps a page sent before the others were released, and pages nobody twice', async () => {
+          mail = 'down'
+          const { rule, carrier, covered } = await fireSix([refusing, byMail])
+          expect(received[0]?.payload?.summary).toContain('stays open until all of them recover')
+          // The carrier speaks for itself again, because its mail is still being retried.
+          expect((await readEvent(carrier)).context).toEqual({ waiting: 7 })
+          expect((await readEvent(covered[0] as AlertEvent)).notificationSentAt).toBeNull()
+          mail = 'up'
+          await announceMissing(rule, covered)
+          await makeDue(carrier)
+          await __alertMonitorTestUtils.processDueAlertDeliveries()
+          await announceMissing(rule, covered)
+          expect(mailed.toSorted()).toEqual(['queue-3', 'queue-4', 'queue-5'])
+          expect(actions()).toEqual(['trigger'])
+          await resolve(carrier)
+          await resolve(covered[0] as AlertEvent)
+          expect(isOpen(carrier)).toBe(true)
+          await resolve(covered[1] as AlertEvent)
+          expect(isOpen(carrier)).toBe(false)
+          expect(actions()).toEqual(['trigger', 'resolve'])
+        })
+
+        it('keeps it while only the queue that carries it still fails', async () => {
+          mail = 'down'
+          const { carrier, covered } = await fireSix([refusing, byMail])
+          for (const event of covered) await resolve(event)
+          expect(isOpen(carrier)).toBe(true)
+          await resolve(carrier)
+          expect(isOpen(carrier)).toBe(false)
+        })
+
+        for (const [how, first] of [
+          ['PagerDuty was down', reply(503)],
+          ['the answer got lost', acceptThenHang],
+        ] as const) {
+          it(`pages for each queue on its own if ${how}`, async () => {
+            script = [first]
+            shortTimeouts()
+            const { rule, carrier, covered } = await fireSix([refusing, byMail])
+            await announceMissing(rule, covered)
+            await makeDue(carrier)
+            await __alertMonitorTestUtils.processDueAlertDeliveries()
+            await announceMissing(rule, covered)
+            const retried = received.at(-1)
+            expect(retried?.dedup_key).toBe(pagerDutyDedupKey(carrier.id))
+            expect(retried?.payload?.summary).toBe('[Production Redis] queue-3 is stalled')
+            expect(actions()).toEqual(['trigger', 'trigger', 'trigger', 'trigger'])
+            expect(opened).toBe(3)
+            await resolve(carrier)
+            expect(isOpen(carrier)).toBe(false)
+            for (const event of covered) expect(isOpen(event)).toBe(true)
+            for (const event of covered) await resolve(event)
+            expect(openIncidents.size).toBe(0)
+          })
+        }
+      })
+
       it('closes an unclear shared page once the others have their own', async () => {
         script = [acceptThenHang]
         shortTimeouts()

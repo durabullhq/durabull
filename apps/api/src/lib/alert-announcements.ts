@@ -1,4 +1,5 @@
 import {
+  ALSO_FIRED_FOR,
   type AlertEvent,
   type AlertRule,
   alertEventRepository,
@@ -84,7 +85,7 @@ function describeTogether(
   const names = named.map((name) => (name.length > 60 ? `${name.slice(0, 59)}…` : name)).join(', ')
   const more = others.length - named.length
   return {
-    summary: `${first.summary}. The rule also fired for ${others.length} other ${others.length === 1 ? 'queue' : 'queues'}: ${names}${more > 0 ? ` and ${more} more` : ''}. Their incidents are in Durabull; this one is only about ${first.queueName}.`,
+    summary: `${first.summary}${ALSO_FIRED_FOR}${others.length} other ${others.length === 1 ? 'queue' : 'queues'}: ${names}${more > 0 ? ` and ${more} more` : ''}. Their incidents are in Durabull; this one is only about ${first.queueName}.`,
     context: { alsoFiredFor: others.length, alsoFiredQueues: named, ...context },
   }
 }

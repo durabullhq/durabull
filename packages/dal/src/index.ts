@@ -237,7 +237,11 @@ export {
   alertCheckCursorRepository,
   type QuietObservation,
 } from './repositories/alert-check-cursor'
-export { alertDeliveryRepository, STALE_CLAIM_MS } from './repositories/alert-delivery'
+export {
+  ALSO_FIRED_FOR,
+  alertDeliveryRepository,
+  STALE_CLAIM_MS,
+} from './repositories/alert-delivery'
 export {
   alertDestinationRepository,
   alertWebhookDestinationRepository,

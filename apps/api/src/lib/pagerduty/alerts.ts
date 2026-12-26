@@ -163,7 +163,9 @@ export async function sendPagerDutyDestinationAlert(input: {
     await alertDeliveryRepository.rearmPagerDutyResolution(event.id)
   }
 
-  // Not after they were released: a page sent then, by hand, closes with its own queue.
+  // The text promises what `closeIncidents` does, so the same check decides both. The names of the
+  // others can still be in the text after they were released: it is only taken back while a
+  // channel is being retried, not for a page that someone sends again by hand.
   const standsForOthers =
     Boolean((event.context as Metadata | null)?.alsoFiredFor) &&
     (await alertEventRepository.isPageStillNeeded(event, delivery.target))

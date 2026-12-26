@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { env } from '@durabull/env'
 import { sql } from 'drizzle-orm'
 import { closeDb, getDb } from '../db/client'
-import { alertEvent, organization } from '../db/schemas'
+import { alertDelivery, alertEvent, organization } from '../db/schemas'
 import { alertDeliveryRepository } from './alert-delivery'
 import { alertEventRepository } from './alert-event'
 import { alertRuleRepository } from './alert-rule'
@@ -50,7 +50,7 @@ describe.skipIf(!postgresUrl)('alert locks on PostgreSQL', () => {
     Object.assign(mutableEnv, original)
   })
 
-  async function setUp() {
+  async function setUp(targets = ['a@example.test']) {
     const rule = await alertRuleRepository.create({
       organizationId: ORG,
       connectionId,
@@ -78,14 +78,12 @@ describe.skipIf(!postgresUrl)('alert locks on PostgreSQL', () => {
         { id: carrierId, organizationId: ORG },
         ids.slice(0, 3),
         { summary: 'together', context: { alsoFiredFor: 3 } },
-        [
-          {
-            alertEventId: carrierId,
-            organizationId: ORG,
-            channelType: 'email',
-            target: 'a@example.test',
-          },
-        ]
+        targets.map((target) => ({
+          alertEventId: carrierId,
+          organizationId: ORG,
+          channelType: 'email' as const,
+          target,
+        }))
       )
     return { rule, ids, carrierId, announce }
   }
@@ -135,6 +133,44 @@ describe.skipIf(!postgresUrl)('alert locks on PostgreSQL', () => {
     }
     throw new Error(`${count} sessions should wait for a lock`)
   }
+
+  it('does not give the others their own message while a summary is about to be sent', async () => {
+    const { carrierId, announce } = await setUp(['a@example.test', 'b@example.test'])
+    await announce()
+    const claims = await alertDeliveryRepository.claimDueForEvent(carrierId)
+    const [lost, retried] = claims
+    if (!lost?.claimedAt || !retried?.claimedAt) throw new Error('Nothing was claimed')
+    await alertDeliveryRepository.markFailed(retried.id, {
+      error: 'x',
+      retryable: true,
+      nextRetryAt: new Date(),
+      expectedClaimedAt: retried.claimedAt,
+    })
+    const db = await getDb()
+    const claimedAt = lost.claimedAt
+    const running = await db.transaction(async (sender) => {
+      await sender
+        .update(alertDelivery)
+        .set({ status: 'claimed', claimedAt: new Date() })
+        .where(sql`${alertDelivery.id} = ${retried.id}`)
+      const failing = alertDeliveryRepository.markFailed(lost.id, {
+        error: 'x',
+        retryable: false,
+        expectedClaimedAt: claimedAt,
+      })
+      await Promise.race([failing, waiting(1)])
+      return { failing }
+    })
+    expect(await running.failing).toBe(true)
+    // The sender reads the text now. It names the others, so they must not be sent as well.
+    const carrier = await alertEventRepository.findById(carrierId, ORG)
+    const covered = await db
+      .select({ sentAt: alertEvent.notificationSentAt })
+      .from(alertEvent)
+      .where(sql`${alertEvent.context}->>'announcedWith' = ${carrierId}`)
+    expect(carrier?.context).toMatchObject({ alsoFiredFor: 3 })
+    expect(covered.filter(({ sentAt }) => sentAt !== null)).toHaveLength(3)
+  }, 20_000)
 
   for (const [backgroundName, prepare] of Object.entries(background)) {
     for (const [peopleName, act] of Object.entries(people)) {

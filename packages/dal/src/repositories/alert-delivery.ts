@@ -97,11 +97,15 @@ async function lockForDelivery(tx: Transaction, deliveryId: string) {
   return { id: event.id, isCarrier }
 }
 
+/** Starts the sentence that a shared message adds to the summary of its carrier. */
+export const ALSO_FIRED_FOR = '. The rule also fired for '
+
 /**
  * Incidents that share the message of `carrierId` are open for announcement again once that message
- * is not going to any further channel but has missed one: its delivery failed for good, or the
- * carrier has resolved first. One that is being sent right now is waited for; its outcome leads
- * here again. The channels that did get the message are noted, so that only the others get more.
+ * is sure to miss a channel: its delivery failed for good, or the carrier has resolved first. One
+ * that is being sent right now is waited for; its outcome leads here again. The channels that did
+ * get the message are noted, so that only the others get more. A channel that is still being
+ * retried hears of the incidents from their own messages, so the carrier speaks for itself again.
  */
 export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): Promise<void> {
   const [found] = await tx
@@ -121,17 +125,33 @@ export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): 
   const covered = locked.filter(({ id }) => id !== carrierId).map(({ id }) => id)
   if (!carrier || covered.length === 0) return
 
+  // A claim does not lock the incident. With the rows locked, whoever sends one next reads the text
+  // as it is after this, and a claim made just before is seen here.
   const deliveries = await tx
     .select()
     .from(alertDelivery)
     .where(eq(alertDelivery.alertEventId, carrierId))
+    .orderBy(asc(alertDelivery.id))
+    .for('update')
+  if (deliveries.some(({ status }) => status === 'claimed')) return
   const arrived = deliveries.filter(({ status }) => status === 'delivered')
-  const ended = deliveries.every(({ status, nextRetryAt }) =>
-    carrier.status === 'firing'
-      ? status === 'delivered' || (status === 'failed' && nextRetryAt === null)
-      : status !== 'claimed'
-  )
-  if (!ended || (deliveries.length > 0 && arrived.length === deliveries.length)) return
+  const lost = deliveries.filter((row) => row.status === 'failed' && row.nextRetryAt === null)
+  const waiting = deliveries.length - arrived.length - lost.length
+  if (deliveries.length > 0) {
+    if (arrived.length === deliveries.length) return
+    if (carrier.status === 'firing' && lost.length === 0) return
+  }
+
+  if (waiting > 0 && carrier.status === 'firing') {
+    await tx
+      .update(alertEvent)
+      .set({
+        summary: sql`split_part(${alertEvent.summary}, ${ALSO_FIRED_FOR}, 1)`,
+        context: sql`${alertEvent.context} - 'alsoFiredFor' - 'alsoFiredQueues'`,
+        updatedAt: new Date(),
+      })
+      .where(eq(alertEvent.id, carrierId))
+  }
 
   const [pages, messages] = [arrived.filter(isPagerDuty), arrived.filter((d) => !isPagerDuty(d))]
   // An unclear attempt may have opened a page that a resolved carrier kept open for them. It is
