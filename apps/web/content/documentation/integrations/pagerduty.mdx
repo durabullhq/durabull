@@ -63,6 +63,10 @@ the others. That page stays open until every queue it stands for has recovered. 
 carries it recovers before PagerDuty accepted the page, or PagerDuty rejects it, Durabull pages for
 the remaining ones on their own, up to three per check.
 
+If that page arrived but another destination missed the message, the other queues are announced again
+there. In PagerDuty the page still stands for them, so their alert event details show **Not paged**
+with that reason. **Page now** pages for one of them on its own.
+
 ### Closing incidents
 
 Durabull closes the PagerDuty incident whenever its own incident is resolved: by hand, automatically,
