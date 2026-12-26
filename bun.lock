@@ -27,6 +27,8 @@
         "@durabull/email": "workspace:*",
         "@durabull/env": "workspace:*",
         "@durabull/mcp": "workspace:*",
+        "@durabull/redis-connector": "workspace:*",
+        "@durabull/utils": "workspace:*",
         "@hono/zod-validator": "^0.4.2",
         "better-auth": "^1.4.9",
         "bullmq": "^5.62.0",
@@ -280,6 +282,18 @@
         "vite": "^7.1.7",
       },
     },
+    "packages/redis-connector": {
+      "name": "@durabull/redis-connector",
+      "version": "1.0.0",
+      "bin": {
+        "redis-connector": "./dist/cli.js",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.5.0",
+        "@types/node": "^22.10.5",
+        "typescript": "^5.7.2",
+      },
+    },
     "packages/utils": {
       "name": "@durabull/utils",
       "version": "1.0.0",
@@ -500,6 +514,8 @@
     "@durabull/fleet-demo-workload": ["@durabull/fleet-demo-workload@workspace:packages/fleet-demo-workload"],
 
     "@durabull/mcp": ["@durabull/mcp@workspace:packages/mcp"],
+
+    "@durabull/redis-connector": ["@durabull/redis-connector@workspace:packages/redis-connector"],
 
     "@durabull/scripts": ["@durabull/scripts@workspace:tooling/scripts"],
 

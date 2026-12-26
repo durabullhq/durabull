@@ -117,6 +117,25 @@ function scenarioOverview() {
       return billingOverview
   }
 }
+export type ConnectorFixture = 'off' | 'waiting' | 'online' | 'offline' | 'revoked'
+let connectorFixture: ConnectorFixture = 'off'
+export function setConnectorFixture(value: ConnectorFixture) {
+  connectorFixture = value
+}
+export const connectorTokenFixture =
+  'dbrc_00000000-0000-7000-8000-000000000000_example-token-shown-once-0123456789abcdef'
+function connectorStatus() {
+  const seen = connectorFixture !== 'waiting'
+  return {
+    connectionId: 'demo-staging',
+    state: connectorFixture === 'off' ? 'waiting' : connectorFixture,
+    enabled: true,
+    suspended: false,
+    lastSeenAt: seen ? new Date(Date.now() - 12 * 60_000).toISOString() : null,
+    version: seen ? '1.0.0' : null,
+    tokenCreatedAt: '2026-11-01T00:00:00Z',
+  }
+}
 /** Slack integration preview: which state Settings → Integrations shows. */
 export type SlackFixture = 'connected' | 'disconnected' | 'locked' | 'unconfigured' | 'revoked'
 let slackFixture: SlackFixture = 'connected'
@@ -219,7 +238,7 @@ function readFixture(path: string, url: URL): unknown {
             reason: updateAvailable ? 'build_mismatch' : 'up_to_date',
           },
         }
-      : appConfig
+      : { ...appConfig, connectors: connectorFixture !== 'off' }
   if (path.startsWith('/mcp/oauth-consent/'))
     return {
       clientId: 'demo-assistant',
@@ -242,9 +261,14 @@ function readFixture(path: string, url: URL): unknown {
           : connections.map((connection) => ({
               ...connection,
               enabled: true,
+              kind:
+                connectorFixture !== 'off' && connection.id === 'demo-staging'
+                  ? 'connector'
+                  : 'direct',
               suspended: billingScenario === 'paused' && connection.id === 'demo-staging',
             })),
     }
+  if (path.startsWith('/connectors/')) return { connector: connectorStatus() }
   if (path.startsWith('/connections/')) return { connection: connections[0], ...connections[0] }
   if (path === '/team/members') return { members: list(members) }
   // The entitlement lookup is a subset of the overview, so one fixture serves both.
@@ -415,6 +439,12 @@ export const worker = setupWorker(
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
+    if (request.method !== 'GET' && path.startsWith('/connectors'))
+      return HttpResponse.json(
+        path.endsWith('/check')
+          ? { ok: true, latencyMs: 14 }
+          : { success: true, connection: connections[1], token: connectorTokenFixture }
+      )
     if (request.method !== 'GET')
       return HttpResponse.json({
         success: true,

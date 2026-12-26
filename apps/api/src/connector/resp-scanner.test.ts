@@ -1,0 +1,92 @@
+import { describe, expect, test } from 'bun:test'
+import { ELEMENT_COST, RespScanner, StreamAbortError } from './resp-scanner'
+
+const SAMPLE = [
+  '+OK\r\n',
+  ':42\r\n',
+  '$-1\r\n',
+  '*-1\r\n',
+  '*0\r\n',
+  '$0\r\n\r\n',
+  '$7\r\n\r\n*9\r\n$\r\n',
+  '-ERR nope\r\n',
+  '*3\r\n*2\r\n$1\r\na\r\n:1\r\n*0\r\n$4\r\nabcd\r\n',
+]
+
+describe('RESP scanner', () => {
+  test('counts the same replies however the bytes are cut', () => {
+    const bytes = Buffer.from(SAMPLE.join(''))
+    for (let size = 1; size <= bytes.length; size += 1) {
+      const scanner = new RespScanner(10_000)
+      for (let at = 0; at < bytes.length; at += size) scanner.push(bytes.subarray(at, at + size))
+      expect(scanner.completed).toBe(SAMPLE.length)
+    }
+  })
+
+  test('agrees with the parser ioredis uses', () => {
+    const Parser = require(
+      require.resolve('redis-parser', { paths: [require.resolve('ioredis')] })
+    ) as new (
+      options: Record<string, unknown>
+    ) => { execute(data: Buffer): void }
+    let seed = 7
+    const next = (below: number) => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff
+      return (seed >>> 12) % below
+    }
+    const value = (depth: number): string => {
+      const kind = next(depth > 3 ? 4 : 6)
+      if (kind === 0) return '+OK\r\n'
+      if (kind === 1) return `:${next(1_000)}\r\n`
+      if (kind === 2) return '$-1\r\n'
+      if (kind === 3) {
+        const text = '\r\n*$x'.repeat(next(5))
+        return `$${text.length}\r\n${text}\r\n`
+      }
+      const count = next(5)
+      return `*${count}\r\n${Array.from({ length: count }, () => value(depth + 1)).join('')}`
+    }
+    for (let round = 0; round < 500; round += 1) {
+      let parsed = 0
+      const count = () => {
+        parsed += 1
+      }
+      const parser = new Parser({ returnReply: count, returnError: count, returnFatalError: count })
+      const scanner = new RespScanner(1_000_000)
+      const bytes = Buffer.from(Array.from({ length: 1 + next(4) }, () => value(0)).join(''))
+      for (let at = 0; at < bytes.length; ) {
+        const size = 1 + next(12)
+        parser.execute(Buffer.from(bytes.subarray(at, at + size)))
+        scanner.push(bytes.subarray(at, at + size))
+        at += size
+        expect(scanner.completed).toBe(parsed)
+      }
+    }
+  })
+
+  test.each([
+    ['HTTP/1.1 200 OK\r\n'],
+    ['\r\n'],
+    ['+OK\rX'],
+    ['$abc\r\n'],
+    ['$-2\r\n'],
+    ['*99999999999\r\n'],
+    ['$1e3\r\n'],
+    [`+${'x'.repeat(70_000)}`],
+    ['*1\r\n'.repeat(40)],
+  ])('refuses %p', (bytes) => {
+    expect(() => new RespScanner(1_000_000).push(Buffer.from(bytes))).toThrow(StreamAbortError)
+  })
+
+  test('refuses by the announced size, before the data arrives', () => {
+    expect(() => new RespScanner(1_000).push(Buffer.from('$1001\r\n'))).toThrow('too large')
+    // Tiny elements cost far more memory than bytes, and the array is allocated up front.
+    const elements = Math.ceil(1_000_000 / ELEMENT_COST)
+    expect(() => new RespScanner(1_000_000).push(Buffer.from(`*${elements}\r\n`))).toThrow(
+      'too large'
+    )
+    const scanner = new RespScanner(1_000)
+    for (let i = 0; i < 100; i += 1) scanner.push(Buffer.from('$500\r\n'.padEnd(508, 'x')))
+    expect(scanner.completed).toBe(100)
+  })
+})

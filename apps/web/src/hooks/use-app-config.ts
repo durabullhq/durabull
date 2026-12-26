@@ -33,6 +33,7 @@ const FALLBACK_APP_CONFIG: AppConfigResponse = {
   billing: {
     enabled: false,
   },
+  connectors: false,
   version: {
     version: APP_BUILD_INFO.version,
     buildId: APP_BUILD_INFO.buildId,

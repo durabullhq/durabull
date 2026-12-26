@@ -1,0 +1,190 @@
+/**
+ * BullMQ on a real Redis, seen through the tunnel. Runs with DURABULL_TEST_REDIS_URL pointing at a
+ * disposable Redis; the producer and the worker use it directly, like a customer's own services.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { closeDb, redisConnectorRepository } from '@durabull/dal'
+import { env } from '@durabull/env'
+import { Queue, QueueEvents, Worker } from 'bullmq'
+import { Redis } from 'ioredis'
+import { createApiApp } from '../app'
+import { resetAuthlessStateForTests } from '../lib/authless'
+import { waitForQueueDiscovery } from '../lib/queue-discovery'
+import { connectorHub } from './hub'
+import {
+  type RunningConnector,
+  type RunningGateway,
+  runConnector,
+  runGateway,
+  until,
+} from './testing'
+
+const redisUrl = process.env.DURABULL_TEST_REDIS_URL
+const mutableEnv = env as Record<string, unknown>
+const original = { ...mutableEnv }
+const originalDir = process.env.DURABULL_PGLITE_DIR
+const QUEUE = 'emails'
+
+describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
+  const prefix = `e2e-${randomUUID()}`
+  let directory = ''
+  let app: Awaited<ReturnType<typeof createApiApp>>['app']
+  let gateway: RunningGateway
+  let running: RunningConnector
+  let direct: Redis
+  let queue: Queue
+  let worker: Worker
+  let id = ''
+  let token = ''
+  let failing = true
+  /** What the documentation recommends: a user of its own that only reaches the queues. */
+  const user = `durabull-${prefix}`
+  const connectorRedisUrl = () => {
+    const url = new URL(redisUrl as string)
+    url.username = user
+    url.password = 'p@ss:word'
+    return url.href
+  }
+
+  // biome-ignore lint/suspicious/noExplicitAny: every caller asserts on what it reads
+  async function call(method: string, path: string, body?: unknown): Promise<any> {
+    const response = await app.request(`/api${path}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const text = await response.text()
+    if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`)
+    return JSON.parse(text)
+  }
+
+  beforeAll(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'durabull-connector-e2e-'))
+    process.env.DURABULL_PGLITE_DIR = directory
+    Object.assign(mutableEnv, {
+      DATABASE_URL: undefined,
+      DURABULL_AUTHLESS: true,
+      DURABULL_CONNECTOR_ENABLED: true,
+      DURABULL_ENV_CONNECTIONS: false,
+      DURABULL_REDIS_URL_ENCRYPTION_KEY: '0123456789abcdef'.repeat(4),
+    })
+    await closeDb()
+    resetAuthlessStateForTests()
+
+    direct = new Redis(redisUrl as string, { maxRetriesPerRequest: null })
+    await direct.call(
+      'ACL',
+      ...['SETUSER', user, 'reset', 'on', '>p@ss:word', `~${prefix}:*`],
+      ...['+@all', '-@admin', '-@dangerous', '+info', '+client|list']
+    )
+    queue = new Queue(QUEUE, { connection: direct, prefix })
+    worker = new Worker(
+      QUEUE,
+      async (job) => {
+        await job.log(`sending to ${job.data.to}`)
+        if (job.data.fail && failing) throw new Error('mailbox full')
+        return { sent: true }
+      },
+      { connection: direct, prefix, metrics: { maxDataPoints: 60 } }
+    )
+    await queue.add('welcome', { to: 'ok@example.com' })
+    await queue.add('welcome', { to: 'broken@example.com', fail: true })
+    const deadline = Date.now() + 10_000
+    while ((await queue.getJobCountByTypes('completed', 'failed')) < 2) {
+      if (Date.now() > deadline) throw new Error('jobs did not finish')
+      await Bun.sleep(20)
+    }
+
+    app = (await createApiApp({ enableLogging: false })).app
+    gateway = await runGateway(redisConnectorRepository, { hub: connectorHub, shared: false })
+    const created = await call('POST', '/connectors', { name: 'Private', prefix })
+    id = created.connection.id
+    token = created.token
+    running = runConnector(gateway.url, token, connectorRedisUrl())
+    await until(() => connectorHub.isOnline(id), 'connector online')
+  }, 30_000)
+
+  afterAll(async () => {
+    running?.connector.stop()
+    await gateway?.stop()
+    await worker?.close()
+    if (direct) {
+      const keys = await direct.keys(`${prefix}:*`)
+      if (keys.length > 0) await direct.del(...keys)
+      await direct.call('ACL', 'DELUSER', user)
+      direct.disconnect()
+    }
+    resetAuthlessStateForTests()
+    await closeDb()
+    for (const key of Object.keys(mutableEnv)) if (!(key in original)) delete mutableEnv[key]
+    Object.assign(mutableEnv, original)
+    if (originalDir) process.env.DURABULL_PGLITE_DIR = originalDir
+    else delete process.env.DURABULL_PGLITE_DIR
+    if (directory) await rm(directory, { recursive: true, force: true })
+  })
+
+  it('checks Redis, finds the queue and counts its jobs', async () => {
+    expect((await call('POST', `/connectors/${id}/check`)).ok).toBe(true)
+    await call('POST', `/c/${id}/queues/discovery`)
+    await waitForQueueDiscovery(id)
+    const { queues } = await call('GET', `/c/${id}/queues`)
+    expect(queues.map((entry: { name: string }) => entry.name)).toEqual([QUEUE])
+  })
+
+  it('lists jobs, shows logs, metrics and workers', async () => {
+    const { jobs } = await call('GET', `/c/${id}/queues/${QUEUE}/jobs?status=failed`)
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0].failedReason).toBe('mailbox full')
+    const logs = await call('GET', `/c/${id}/queues/${QUEUE}/jobs/${jobs[0].id}/logs`)
+    expect(JSON.stringify(logs)).toContain('sending to broken@example.com')
+    const metrics = await call('GET', `/c/${id}/queues/${QUEUE}/metrics`)
+    expect(JSON.stringify(metrics)).toContain('completed')
+    expect(JSON.stringify(await call('GET', `/c/${id}/workers`))).toContain(QUEUE)
+    expect(await call('GET', `/c/${id}/metrics`)).toBeTruthy()
+  })
+
+  it('adds and retries jobs that a real worker then processes', async () => {
+    failing = false
+    const events = new QueueEvents(QUEUE, { connection: direct.duplicate(), prefix })
+    await events.waitUntilReady()
+    try {
+      const { jobs } = await call('GET', `/c/${id}/queues/${QUEUE}/jobs?status=failed`)
+      await call('POST', `/c/${id}/queues/${QUEUE}/jobs/retry`, { jobIds: [jobs[0].id] })
+      const job = await queue.getJob(jobs[0].id)
+      expect(await job?.waitUntilFinished(events, 10_000)).toEqual({ sent: true })
+      expect(await queue.getFailedCount()).toBe(0)
+    } finally {
+      await events.close()
+    }
+  })
+
+  it('pauses and resumes the queue', async () => {
+    await call('POST', `/c/${id}/queues/${QUEUE}/pause`)
+    expect(await queue.isPaused()).toBe(true)
+    await call('POST', `/c/${id}/queues/${QUEUE}/resume`)
+    expect(await queue.isPaused()).toBe(false)
+  })
+
+  it('returns large jobs whole', async () => {
+    await queue.pause()
+    const text = 'ü€'.repeat(400_000)
+    const job = await queue.add('large', { text })
+    const shown = await call('GET', `/c/${id}/queues/${QUEUE}/jobs/${job.id}`)
+    expect(JSON.stringify(shown)).toContain(text.slice(0, 1_000))
+    await job.remove()
+    await queue.resume()
+  })
+
+  it('works again after the connector was restarted', async () => {
+    running.connector.stop()
+    await until(() => !connectorHub.isOnline(id), 'connector gone')
+    running = runConnector(gateway.url, token, connectorRedisUrl())
+    // No waiting for the connector here: the request does that.
+    const { jobs } = await call('GET', `/c/${id}/queues/${QUEUE}/jobs?status=completed`)
+    expect(jobs.length).toBe(2)
+  })
+})

@@ -1,5 +1,7 @@
 import { resolve } from 'node:path'
-import { onServerShutdown } from '../../../apps/api/src/lib/background-tasks'
+import type { Server } from 'bun'
+import { ConnectorGateway, type ConnectorSocketData } from '../../../apps/api/src/connector/gateway'
+import { backgroundWorkSettled, onServerShutdown } from '../../../apps/api/src/lib/background-tasks'
 import buildInfo from './build-info.json'
 import { createWholeProduct } from './whole-product'
 
@@ -32,13 +34,23 @@ export async function startServer(): Promise<void> {
   // Importing the API connects to PostgreSQL, applies migrations and starts the
   // background jobs. Listening only starts afterwards, so an accepted connection
   // always means the process is ready.
-  const { default: api } = await import('../../../apps/api/src/index')
+  const { app, connectorGateway: connectors } = await import('../../../apps/api/src/index')
 
+  const product = createWholeProduct(resolve(publicDirectory), (request) => app.fetch(request))
   const server = Bun.serve({
     port: Number(process.env.PORT ?? 3000),
     hostname: '0.0.0.0',
     idleTimeout: IDLE_TIMEOUT_SECONDS,
-    fetch: createWholeProduct(resolve(publicDirectory), (request) => api.fetch(request)),
+    ...(connectors
+      ? {
+          // Before anything else: an upgrade needs the original request and has no response.
+          fetch: (request: Request, server: Server<ConnectorSocketData>) =>
+            ConnectorGateway.handles(request)
+              ? connectors.upgrade(request, server)
+              : product(request),
+          websocket: connectors.websocket,
+        }
+      : { fetch: product }),
   })
 
   onServerShutdown(async () => {
@@ -47,7 +59,10 @@ export async function startServer(): Promise<void> {
       await Promise.race([
         server.stop(false),
         new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
+          timer = setTimeout(async () => {
+            // Closing everything includes the connectors, which jobs in progress still need. The
+            // caller limits how long all of this may take.
+            if (connectors?.hasConnections) await backgroundWorkSettled()
             void server.stop(true)
             resolve()
           }, HTTP_GRACE_MS)

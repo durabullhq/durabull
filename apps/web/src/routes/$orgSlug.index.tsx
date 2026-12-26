@@ -54,6 +54,8 @@ function OrgIndexRoute() {
   const { data: organizations } = useOrganizations()
   const [onboardingCompleted, setOnboardingCompleted] = useState(() => readOnboardingState(orgSlug))
 
+  const [settingUpConnector, setSettingUpConnector] = useState(false)
+
   useEffect(() => {
     setOnboardingCompleted(readOnboardingState(orgSlug))
   }, [orgSlug])
@@ -98,17 +100,18 @@ function OrgIndexRoute() {
     )
   }
 
-  if (connections.length === 0) {
+  if (connections.length === 0 || settingUpConnector) {
     const organizationName =
       organizations?.find((organization) => organization.slug === orgSlug)?.name ??
       humanizeOrgSlug(orgSlug)
 
-    if (onboarding || !onboardingCompleted) {
+    if (onboarding || !onboardingCompleted || settingUpConnector) {
       return (
         <OrganizationOnboarding
           orgSlug={orgSlug}
           organizationName={organizationName}
           onSkip={completeOnboarding}
+          onConnectorSetup={setSettingUpConnector}
         />
       )
     }

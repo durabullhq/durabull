@@ -176,6 +176,8 @@ export async function startQueueDiscovery(
       }
     })
 
+  // `lastError` keeps the reason. Usually nobody waits for the run itself.
+  runPromise.catch(() => {})
   activeDiscoveryRuns.set(connectionId, runPromise)
 
   return getQueueDiscoveryStatus(connectionId)

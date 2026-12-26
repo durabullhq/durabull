@@ -181,6 +181,7 @@ export {
   redisConnection,
 } from './db/schemas/redis-connection/schema'
 export type { NewRedisConnection, RedisConnection } from './db/schemas/redis-connection/types'
+export type { RedisConnector } from './db/schemas/redis-connector/types'
 export {
   type QueueDiscoveryState,
   queueDiscoveryStates,
@@ -265,6 +266,7 @@ export { mcpPolicyRepository } from './repositories/mcp-policy'
 export { pendingWorkRepository } from './repositories/pending-work'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'
+export { type ConnectorAccess, redisConnectorRepository } from './repositories/redis-connector'
 export { redisDiscoveredQueueRepository } from './repositories/redis-discovered-queue'
 export {
   type RedisHealthSampleBucket,

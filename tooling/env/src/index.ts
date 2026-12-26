@@ -106,6 +106,11 @@ const envSchema = z.object({
   DURABULL_REDIS_PORT: optionalInt,
   DURABULL_REDIS_URL_DEFAULT: optionalString,
   DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING: optionalString,
+  /**
+   * Let teams connect a Redis in a private network through the outbound-only connector
+   * (docs/adr/0003). Off by default: no route, socket or UI exists without it.
+   */
+  DURABULL_CONNECTOR_ENABLED: optionalBoolean,
   /** Disable background jobs for isolated tests or standby deployments. */
   DURABULL_BACKGROUND_ENABLED: optionalBoolean,
   /**

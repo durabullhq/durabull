@@ -9,6 +9,7 @@ import {
   shouldUseEnvConnections,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { Redis } from 'ioredis'
@@ -36,6 +37,10 @@ async function isOrgAdmin(userId: string, organizationId: string): Promise<boole
   return isOwnerOrAdminRole(rows[0]?.role)
 }
 
+function connectionKind(url: string): 'direct' | 'connector' {
+  return isConnectorRedisUrl(url) ? 'connector' : 'direct'
+}
+
 const CONNECTION_TEST_TIMEOUT_MS = 15_000
 const connectionPrefixSchema = z.string().trim().min(1)
 
@@ -60,6 +65,7 @@ const app = new Hono()
       prefix: conn.prefix,
       allowSelfSignedCerts: conn.allowSelfSignedCerts,
       enabled: conn.enabled,
+      kind: connectionKind(conn.url),
       // Paused by the plan's connection limit; reversible from Settings → Billing.
       suspended: suspended.has(conn.id),
     }))
@@ -84,7 +90,8 @@ const app = new Hono()
       connection: {
         id: conn.id,
         name: conn.name,
-        url: canViewSecret ? conn.url : null,
+        url: canViewSecret && !isConnectorRedisUrl(conn.url) ? conn.url : null,
+        kind: connectionKind(conn.url),
         isDefault: conn.isDefault,
         environment: conn.environment,
         prefix: conn.prefix,
@@ -224,6 +231,14 @@ const app = new Hono()
       }
       if (body.enabled === true && !existing.enabled) {
         await assertCapacity(organizationId, 'connections.enabled')
+      }
+
+      // Only the connector knows this address; there is nothing here to change.
+      if (body.url !== undefined && isConnectorRedisUrl(existing.url)) {
+        return c.json(
+          { error: 'The Redis address of a private connection is set in its connector.' },
+          400
+        )
       }
 
       // Validate Redis URL if being updated

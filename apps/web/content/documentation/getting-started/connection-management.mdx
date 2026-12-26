@@ -39,6 +39,10 @@ Connections are managed in UI/API:
 - Edit name, URL, environment, default selection, BullMQ prefix, and TLS options
 - Delete with guardrails
 
+A Redis that Durabull cannot reach is connected through the
+[Private Redis Connector](/documentation/getting-started/private-redis-connector). Such a connection has a
+token instead of a URL. Everything else, including plan limits and alert rules, works the same.
+
 ## Connection Validation and Safety
 
 When creating/testing a connection URL:

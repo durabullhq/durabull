@@ -22,6 +22,7 @@ configuration; see [Docker configuration](/documentation/deployment/docker#add-s
 | `VITE_PUBLIC_APP_URL` | Unset | Browser app URL fallback; normally match `APP_BASE_URL`. Vite embeds client environment values at build time. |
 | `DURABULL_AUTHLESS` | `false` | Bypass login and grant owner access. Use only in trusted local/private environments. |
 | `DURABULL_ENV_CONNECTIONS` | `false` | Manage Redis connections through environment variables instead of UI/API create/edit/delete. |
+| `DURABULL_CONNECTOR_ENABLED` | `false` | Offer the [Private Redis Connector](/documentation/getting-started/private-redis-connector) for Redis servers this server cannot reach. |
 | `TRUST_PROXY` | `false` | Honor forwarding headers for rate-limit keys; enable only behind a proxy that controls those headers. Cloud enables this behavior automatically. |
 | `DISABLE_RATE_LIMIT` | `false` | Disable all in-memory API and MCP rate limits. Keep unset in production. |
 

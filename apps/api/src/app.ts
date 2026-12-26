@@ -9,6 +9,7 @@ import { secureHeaders } from 'hono/secure-headers'
 
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
 import { toBillingHttpError } from './billing/errors'
+import { isConnectorEnabled } from './connector'
 import { getAuth } from './lib/auth'
 import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
@@ -36,6 +37,7 @@ import alertsGlobalRoutes from './routes/alerts-global'
 import authRoutes from './routes/auth'
 import billingRoutes, { billingWebhookRoutes } from './routes/billing'
 import connectionsRoutes from './routes/connections'
+import connectorsRoutes from './routes/connectors'
 import invitationsRoutes from './routes/invitations'
 import jobsRoutes from './routes/jobs'
 import mcpOAuthRoutes from './routes/mcp-oauth'
@@ -175,6 +177,7 @@ function getAppConfig() {
       uiHost: DEFAULT_POSTHOG_UI_HOST,
     },
     telemetry: getTelemetryStatus(),
+    connectors: isConnectorEnabled(),
     version: getAppVersionPayload(),
     billing: {
       enabled: getBillingConfig().enabled,
@@ -225,6 +228,7 @@ const apiRoutes = new Hono()
   })
   // Connections endpoint
   .route('/connections', connectionsRoutes)
+  .route('/connectors', connectorsRoutes)
   .route('/team', teamRoutes)
   .route('/billing/webhook', billingWebhookRoutes)
   .route('/billing', billingRoutes)
@@ -302,7 +306,12 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
       return c.json(
         {
           error: 'Redis connection unavailable',
-          message: REDIS_CONNECTION_ERROR_MESSAGE,
+          ...(error instanceof RedisUnavailableError && error.problem
+            ? {
+                code: error.problem,
+                message: error.publicMessage ?? REDIS_CONNECTION_ERROR_MESSAGE,
+              }
+            : { message: REDIS_CONNECTION_ERROR_MESSAGE }),
           detail: env.NODE_ENV === 'production' ? undefined : detail,
         },
         503
@@ -440,6 +449,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   api.use('/session', sessionMiddleware)
   api.use('/app/config', sessionMiddleware)
   api.use('/connections/*', sessionMiddleware)
+  if (isConnectorEnabled()) api.use('/connectors/*', sessionMiddleware)
   api.use('/team/*', sessionMiddleware)
   api.use('/user-settings/*', sessionMiddleware)
   api.use('/mcp/*', sessionMiddleware)
@@ -466,6 +476,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
       return c.json({ user, session, organization })
     })
     .route('/connections', connectionsRoutes)
+    .route('/connectors', connectorsRoutes)
     .route('/team', teamRoutes)
     .route('/billing', billingRoutes)
     .route('/service-accounts', serviceAccountsRoutes)

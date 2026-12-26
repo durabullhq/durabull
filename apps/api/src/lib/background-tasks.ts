@@ -28,7 +28,7 @@ export async function drainBackgroundTasks(timeoutMs = 3_000): Promise<void> {
     await Promise.race([
       (async () => {
         await Promise.all([...shutdownHooks].map((hook) => hook()))
-        while (pending.size) await Promise.allSettled([...pending])
+        await backgroundWorkSettled()
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Timed out draining in-flight work')), timeoutMs)
@@ -37,6 +37,11 @@ export async function drainBackgroundTasks(timeoutMs = 3_000): Promise<void> {
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+/** Resolves when no tracked work is left. Wait with a limit of your own. */
+export async function backgroundWorkSettled(): Promise<void> {
+  while (pending.size) await Promise.allSettled([...pending])
 }
 
 export interface BackgroundOwnershipDeps {

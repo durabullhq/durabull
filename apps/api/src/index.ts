@@ -10,11 +10,14 @@ import {
 } from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
+import type { Server } from 'bun'
 import { serveStatic } from 'hono/bun'
 import { createApiApp } from './app'
 import { getBillingConfig } from './billing/config'
 import { syncStoredEnforcement } from './billing/entitlements'
 import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle'
+import { ConnectorGateway, startConnectorGateway } from './connector'
+import type { ConnectorSocketData } from './connector/gateway'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
 import { isAuthlessMode } from './lib/authless'
 import { type BackgroundLeaseHandle, keepBackgroundLease } from './lib/background-lease'
@@ -42,6 +45,7 @@ process.on('uncaughtException', (error) => {
 })
 
 let shutdownPromise: Promise<void> | null = null
+let connectorGateway: ConnectorGateway | null = null
 let backgroundLease: BackgroundLeaseHandle | null = null
 
 function stopBackgroundLoops(): void {
@@ -61,6 +65,7 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
       await runGracefulShutdown({
         stopLoops: () => {
           stopBackgroundWork()
+          connectorGateway?.beginDrain()
           stopBackgroundLoops()
         },
         drain: drainBackgroundTasks,
@@ -69,7 +74,10 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
           else backgroundLease?.abandon()
         },
         shutdownAnalytics: shutdownMcpAnalytics,
-        closeDb,
+        closeDb: async () => {
+          await connectorGateway?.stop()
+          await closeDb()
+        },
         drainTimeoutMs: env.DURABULL_SHUTDOWN_DRAIN_MS ?? 3_000,
         analyticsTimeoutMs: 1_000,
       })
@@ -104,6 +112,7 @@ if (env.DATABASE_URL && env.DURABULL_CLOUD) {
   await redisConnectionRepository.verifyEncryptionKeyParity()
   await verifySecretEncryptionKeyParity()
 }
+connectorGateway = await startConnectorGateway()
 const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false
 const startBackgroundLoops = () =>
   startBackgroundOwnership(backgroundEnabled, {
@@ -197,6 +206,7 @@ const billingConfig = getBillingConfig()
 const billingBanner = billingConfig.enabled
   ? `💳 Billing: Stripe ${billingConfig.stripe.livemode ? 'live' : 'sandbox'}${billingConfig.purchasesEnabled ? '' : ' (purchases paused)'}`
   : '💳 Billing: Disabled (self-hosted: all local features available)'
+const connectorBanner = connectorGateway ? '\n🔒 Private Redis connectors: Enabled' : ''
 const authlessProductionWarning =
   isAuthlessMode() && env.NODE_ENV === 'production'
     ? '⚠️  WARNING: Authless mode is enabled in production. Restrict network access to trusted environments only.'
@@ -220,13 +230,23 @@ ${connectionsBanner}
 ${alertBanner}
 ${redisHealthBanner}
 ${billingBanner}
-${emailBanner}
+${emailBanner}${connectorBanner}
 ${authlessProductionWarning ? `${authlessProductionWarning}` : ''}
 ${webBanner}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `)
 
+/** For a server that serves more than the API and so has to do its own routing. */
+export { app, connectorGateway }
+
 export default {
   port,
-  fetch: app.fetch,
+  fetch: connectorGateway
+    ? (request: Request, server: Server<ConnectorSocketData>) =>
+        connectorGateway && ConnectorGateway.handles(request)
+          ? connectorGateway.upgrade(request, server)
+          : app.fetch(request, server)
+    : app.fetch,
+  // Bun only accepts WebSockets when this is there.
+  ...(connectorGateway ? { websocket: connectorGateway.websocket } : {}),
 }

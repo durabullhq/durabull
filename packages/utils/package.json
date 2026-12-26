@@ -5,6 +5,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./connector-url": {
+      "types": "./src/connector-url.ts",
+      "import": "./src/connector-url.ts",
+      "require": "./src/connector-url.ts",
+      "default": "./src/connector-url.ts"
+    },
     "./uuid": {
       "types": "./src/uuid.ts",
       "import": "./src/uuid.ts",

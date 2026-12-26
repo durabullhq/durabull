@@ -105,6 +105,20 @@ What a lease cannot do:
 - A delivery that was claimed but not sent before a crash waits ten minutes, a Stripe event five.
 - Versions without the lease (1.49.0 and older) do not take part. Turn their jobs off first.
 
+## Private Redis connectors
+
+Off unless `DURABULL_CONNECTOR_ENABLED=true` is set in the dashboard. Before that, publish the connector
+(`packages/redis-connector/README.md`), because the app shows a command that downloads it.
+
+- Connectors hold a WebSocket to `app.durabull.io`. Cloudflare and Render pass it without a setting.
+  Cloudflare ends sockets that are silent for 100 seconds; Durabull pings after about 56.
+- During a deploy a connector connects to both releases, so the jobs of the old one keep their
+  tunnel. The old release tells connectors to leave when it gets `SIGTERM`.
+- An idle connector costs about 10 KB of memory. At most 1,000 are accepted, and all data in transit
+  is limited to 32 MB of commands and 128 MB of replies.
+- Setting the variable to `false` ends all sockets at the next start. Connections, tokens and alert
+  rules stay, and those connections are shown as unreachable.
+
 ## Watching it
 
 - Memory should level off. The old version started at about 290 MB, grew by about 500 MB a day and

@@ -1,0 +1,265 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  CloseReason,
+  decodeFrame,
+  encodeClose,
+  encodeFrame,
+  encodeWindow,
+  type Frame,
+  FrameType,
+  MAX_PAYLOAD_BYTES,
+  SocketClose,
+  STREAM_WINDOW_BYTES,
+} from '@durabull/redis-connector/protocol'
+import { CONNECTOR_LIMITS, type ConnectorLimits } from './limits'
+import { ConnectorSession } from './session'
+import { TunnelBudget, type TunnelStream } from './tunnel-stream'
+
+function setup(limits: Partial<ConnectorLimits> = {}, budget?: TunnelBudget) {
+  const sent: Frame[] = []
+  const closes: number[] = []
+  const shared = budget ?? new TunnelBudget({ ...CONNECTOR_LIMITS, ...limits })
+  const socket = {
+    buffered: 0,
+    result: 1,
+    sendBinary: (data: Uint8Array) => {
+      sent.push(decodeFrame(Buffer.from(data)))
+      return socket.result
+    },
+    getBufferedAmount: () => socket.buffered,
+    close: (code?: number) => void closes.push(code ?? 0),
+    terminate() {},
+  }
+  const session = new ConnectorSession('connection', 'hash', '1.0.0', socket, shared)
+  const open = () => {
+    const stream = session.openStream()
+    session.receive(encodeFrame(FrameType.Opened, stream.id))
+    const errors: Error[] = []
+    stream.on('error', (error) => errors.push(error))
+    return { stream, errors }
+  }
+  const data = (stream: TunnelStream, bytes: string | Buffer) =>
+    session.receive(encodeFrame(FrameType.Data, stream.id, Buffer.from(bytes)))
+  return { session, sent, closes, socket, open, data, budget: shared }
+}
+
+const PING = '*1\r\n$4\r\nPING\r\n'
+const tick = () => new Promise((resolve) => setTimeout(resolve, 1))
+
+describe('a hostile connector', () => {
+  const attacks: Array<[string, (id: number) => Buffer | string]> = [
+    ['garbage', () => Buffer.from('GET / HTTP/1.1')],
+    ['an empty message', () => Buffer.alloc(0)],
+    ['a text message', () => 'hello'],
+    ['a stream id never given out', (id) => encodeFrame(FrameType.Data, id + 1, Buffer.from('x'))],
+    ['opening a stream itself', (id) => encodeFrame(FrameType.Open, id)],
+    ['a welcome', () => encodeFrame(FrameType.Welcome, 0, Buffer.from('{}'))],
+    ['OPENED twice', (id) => encodeFrame(FrameType.Opened, id)],
+    ['credit nobody used', (id) => encodeWindow(id, 1)],
+  ]
+  test.each(attacks)('%s ends the socket and its streams', (_name, attack) => {
+    const { session, closes, open } = setup()
+    const { stream } = open()
+    session.receive(attack(stream.id))
+    expect(closes).toEqual([SocketClose.ProtocolError])
+    expect(stream.destroyed).toBe(true)
+    expect(session.isOpen).toBe(false)
+    session.receive(encodeFrame(FrameType.Opened, stream.id))
+    expect(closes.length).toBe(1)
+  })
+
+  test('data before the stream is open', () => {
+    const { session, closes, data } = setup()
+    data(session.openStream(), '+OK\r\n')
+    expect(closes).toEqual([SocketClose.ProtocolError])
+  })
+
+  test('a flood of frames runs out of budget', () => {
+    const { session, closes, open } = setup({ frames: { capacity: 100, refillPerSecond: 1 } })
+    const { stream } = open()
+    stream.destroy()
+    // Late frames of a closed stream are normal, so they are ignored, but not for free.
+    for (let i = 0; i < 120; i += 1) session.receive(encodeClose(stream.id, CloseReason.Normal))
+    expect(closes).toEqual([SocketClose.ProtocolError])
+  })
+
+  test('random frames never throw and never leak budget', () => {
+    let seed = 99
+    const next = (below: number) => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff
+      return (seed >>> 12) % below
+    }
+    const budget = new TunnelBudget(CONNECTOR_LIMITS)
+    for (let round = 0; round < 2_000; round += 1) {
+      const { session, open } = setup({}, budget)
+      const { stream } = open()
+      stream.write(PING)
+      for (let i = 0; i < 20; i += 1) {
+        const payload = Buffer.from(
+          [
+            '+OK\r\n',
+            ':1\r\n',
+            '$3\r\nabc\r\n',
+            '*2\r\n',
+            'x',
+            '\r\n',
+            '$99999999\r\n',
+            '\0\0\0\x01',
+          ][next(8)] as string
+        )
+        const frame = Buffer.concat([Buffer.from([next(9), 0, 0, 0, next(3)]), payload])
+        session.receive(frame)
+      }
+      session.close(1000)
+    }
+    expect(budget.streams.size).toBe(0)
+    expect(budget.held).toBe(0)
+    expect(budget.unsent).toBe(0)
+  })
+})
+
+describe('a hostile or broken Redis', () => {
+  test('a reply nobody asked for ends only its stream', async () => {
+    const { session, open, data, closes } = setup()
+    const first = open()
+    const second = open()
+    first.stream.resume()
+    first.stream.write(PING)
+    data(first.stream, '+PONG\r\n')
+    expect(first.stream.destroyed).toBe(false)
+    data(first.stream, '+PONG\r\n')
+    await tick()
+    expect(first.errors[0]?.message).toContain('nobody asked for')
+    expect(second.stream.destroyed).toBe(false)
+    expect(closes).toEqual([])
+    expect(session.openStreams).toBe(1)
+  })
+
+  test('an oversized reply is refused by its header', async () => {
+    const { open, data } = setup()
+    const { stream, errors } = open()
+    let delivered = 0
+    stream.on('data', (chunk: Buffer) => {
+      delivered += chunk.length
+    })
+    stream.write(PING)
+    data(stream, `$${512 * 1024 * 1024}\r\n`)
+    await tick()
+    expect(errors[0]?.message).toContain('too large')
+    expect(delivered).toBe(0)
+  })
+
+  test('replies of one pipeline together have a limit', async () => {
+    const { open, data, budget } = setup({ heldPerStream: 50_000 })
+    const { stream, errors } = open()
+    stream.resume()
+    stream.write(PING.repeat(10))
+    for (let i = 0; i < 6; i += 1) data(stream, `$10000\r\n${'x'.repeat(10_000)}\r\n`)
+    await tick()
+    expect(errors[0]?.message).toContain('Too much reply data')
+    expect(budget.held).toBe(0)
+  })
+
+  test('overlapping commands do not add up forever', async () => {
+    const { open, data } = setup({ heldPerStream: 50_000 })
+    const { stream } = open()
+    stream.resume()
+    stream.write(PING)
+    // There is always one command open, but each finished reply is free again.
+    for (let i = 0; i < 100; i += 1) {
+      stream.write(PING)
+      data(stream, `$10000\r\n${'x'.repeat(10_000)}\r\n`)
+      await tick()
+    }
+    expect(stream.destroyed).toBe(false)
+    data(stream, '+PONG\r\n')
+    expect(stream.heldCost).toBe(0)
+  })
+
+  test('over the shared limit the largest stream goes', () => {
+    const { open, data, budget } = setup({ heldTotal: 60_000 })
+    const [large, small] = [open().stream, open().stream]
+    for (const stream of [large, small]) {
+      stream.resume()
+      stream.write(PING.repeat(9))
+    }
+    for (let i = 0; i < 4; i += 1) data(large, `$10000\r\n${'x'.repeat(10_000)}\r\n`)
+    for (let i = 0; i < 3; i += 1) data(small, `$10000\r\n${'x'.repeat(10_000)}\r\n`)
+    expect(large.destroyed).toBe(true)
+    expect(small.destroyed).toBe(false)
+    expect(budget.held).toBe(small.heldCost)
+  })
+
+  test('silence after a command ends the stream, silence without one does not', async () => {
+    const { open } = setup()
+    const waiting = open()
+    const idle = open()
+    waiting.stream.write(PING)
+    const later = Date.now() + CONNECTOR_LIMITS.stallMs + 1
+    waiting.stream.checkStalled(later)
+    idle.stream.checkStalled(later)
+    await tick()
+    expect(waiting.errors[0]?.message).toContain('did not answer')
+    expect(idle.stream.destroyed).toBe(false)
+  })
+})
+
+describe('flow control', () => {
+  test('sends no more than the connector has room for', async () => {
+    const { session, sent, open } = setup()
+    const { stream } = open()
+    const size = STREAM_WINDOW_BYTES + 100_000
+    stream.write(Buffer.from(`*1\r\n$${size}\r\n${'x'.repeat(size)}\r\n`))
+    const bytes = () =>
+      sent
+        .filter(({ type }) => type === FrameType.Data)
+        .reduce((sum, { payload }) => sum + payload.length, 0)
+    expect(bytes()).toBe(STREAM_WINDOW_BYTES)
+    expect(sent.every(({ payload }) => payload.length <= MAX_PAYLOAD_BYTES)).toBe(true)
+    session.receive(encodeWindow(stream.id, 50_000))
+    expect(bytes()).toBe(STREAM_WINDOW_BYTES + 50_000)
+    session.receive(encodeWindow(stream.id, STREAM_WINDOW_BYTES))
+    expect(bytes()).toBe(size + `*1\r\n$${size}\r\n\r\n`.length)
+    expect(stream.writableLength).toBe(0)
+  })
+
+  test('gives up on a connector that never takes anything', async () => {
+    const { open, budget } = setup({ unsentPerStream: 1_000_000 })
+    const { stream, errors } = open()
+    for (let i = 0; i < 20 && !stream.destroyed; i += 1) stream.write(Buffer.alloc(100_000, '+'))
+    await tick()
+    expect(errors.length).toBe(1)
+    expect(budget.unsent).toBe(0)
+  })
+
+  test('returns credit only for what the reader took', async () => {
+    const { sent, closes, open, data } = setup()
+    const { stream } = open()
+    const windows = () => sent.filter(({ type }) => type === FrameType.Window).length
+    stream.write(PING)
+    const total = 4 * STREAM_WINDOW_BYTES
+    data(stream, `$${total}\r\n`)
+    const chunk = 'x'.repeat(16 * 1024)
+    for (let i = 0; i < 15; i += 1) data(stream, chunk)
+    await tick()
+    expect(windows()).toBe(0)
+    expect(stream.readableLength).toBeGreaterThan(15 * 16 * 1024)
+
+    stream.resume()
+    await tick()
+    expect(windows()).toBeGreaterThan(0)
+    stream.pause()
+    // A connector that ignores the limit is cut off.
+    for (let i = 0; i < 30; i += 1) data(stream, 'x'.repeat(10_000))
+    expect(closes).toEqual([SocketClose.ProtocolError])
+  })
+
+  test('a socket that stops sending is closed', () => {
+    const { socket, closes, open } = setup()
+    const { stream } = open()
+    socket.buffered = CONNECTOR_LIMITS.unsentPerSocket + 1
+    stream.write(PING)
+    expect(closes).toEqual([SocketClose.Overloaded])
+    expect(stream.destroyed).toBe(true)
+  })
+})
