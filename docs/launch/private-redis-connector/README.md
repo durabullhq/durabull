@@ -26,13 +26,19 @@ Do these in order. Each step depends on the one before.
       The patch adds the page to `meta.json` and the links and settings to six other pages and
       `.env.example`. In the same pull request, remove `DURABULL_PUBLIC_CATALOG` from
       `apps/storybook`, and this folder. The app links to the page, so it has to be live before the next step.
-- [ ] The owner names the first organizations. `DURABULL_CONNECTOR_ENABLED=<organization id>,<organization id>`
-      is set in the Render dashboard (`tooling/unified-app/RENDER.md`). Only they see the connector and only
-      their connectors are let in; the server checks both. The ids are in the `organization` table.
-- [ ] One real connector of theirs stays connected through Cloudflare and Render for a week and through at
-      least one deploy. Memory of the container stays below 400 MB, and the log has no unexplained line
+- [ ] The attack series of `docs/adr/0003-private-redis-connector.md` ran on the released code in a container
+      with 0.5 CPU and 512 MB, and none of the runs was killed.
+- [ ] **One organization.** The owner names it. `DURABULL_CONNECTOR_ENABLED=<organization id>` is set in the
+      Render dashboard (`tooling/unified-app/RENDER.md`). Only it sees the connector and only its connectors
+      are let in; the server checks both. The id is in the `organization` table and has 32 characters. A
+      word such as `none` stops the start with a message.
+- [ ] Its connector stays connected through Cloudflare and Render for a week and through at least one deploy.
+      Memory of the container stays below 400 MB, and the log has no unexplained line
       `[connector] <connection id> closed: …`.
-- [ ] Only then `DURABULL_CONNECTOR_ENABLED=true`, for everybody.
+- [ ] **A few organizations**, separated by commas, for another week. They share the limits, so ask whether
+      large pages loaded: one page above 1 MB is read at a time, and the others wait for up to 80 seconds.
+      The same conditions hold.
+- [ ] **Everybody.** Only then `DURABULL_CONNECTOR_ENABLED=true`.
 
 To stop at any time, take an organization off the list, or set `false`. Its connections, tokens and rules
 stay, and the connections are shown as unreachable.

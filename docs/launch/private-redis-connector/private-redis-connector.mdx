@@ -108,11 +108,16 @@ update of Durabull it is connected to the old and the new version for a moment. 
 - One Redis reply can be up to 16 MB, and all jobs of one page together up to 24 MB. Above that the page
   says so instead of loading. Choose fewer jobs per page. A search with filters reads every job in that
   state, so it reaches the limit first, at about 16,000 jobs of 1.5 KB.
+- Pages with more than 1 MB of job data are read one at a time for all connectors of the server. Yours may
+  wait for up to 80 seconds while others load, and then says that many large pages are loading. While it
+  waits, other pages of the same connection wait as well. Fewer jobs per page avoid it.
+- While others wait, a large page needs at least 2 Mbit/s from your network to Durabull. A slower one is
+  stopped with a message.
 
 ## Self-hosted
 
 Set `DURABULL_CONNECTOR_ENABLED=true` and restart Durabull. To offer it to some organizations only, set
-their ids instead, separated by commas. A reverse proxy in front of it has to pass
+their ids instead, separated by commas. Durabull does not start with any other word. A reverse proxy in front of it has to pass
 WebSocket upgrades for `/api/connector/` and should not end connections that are quiet for less than
 60 seconds. The connection details can only be managed in the app, so the connector cannot be
 combined with `DURABULL_ENV_CONNECTIONS=true`. With `TRUST_PROXY` unset behind a proxy, all connectors
