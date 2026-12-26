@@ -94,6 +94,10 @@ describe('a session that outlives the membership', () => {
     const db = await getDb()
     await db.delete(member).where(eq(member.id, 'm-a'))
     expect(await statuses('org-a')).toEqual([403, 403, 403])
+    for (const path of paths()) {
+      const response = await appFor('org-a').request(path)
+      expect(await response.json()).toMatchObject({ code: 'not_a_member' })
+    }
   })
 
   it('keeps access to the other organizations of the same person', async () => {
