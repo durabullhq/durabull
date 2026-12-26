@@ -58,6 +58,7 @@ function activityState(entries: ActivityEntry[], values: Record<string, unknown>
           nextCursor: null,
           retentionDays: 90,
           routineEntriesPerHour: 200,
+          entriesPerHour: 2_000,
           maxExportEntries: 10_000,
         },
       ],

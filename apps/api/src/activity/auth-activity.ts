@@ -3,7 +3,7 @@ import { createMiddleware } from 'hono/factory'
 import { getAuth } from '../lib/auth'
 import { isAuthlessMode } from '../lib/authless'
 import { RECORDED_AUTH_ACTIONS, UNRECORDED_AUTH_ACTIONS } from './catalog'
-import { type ActivityInput, recordActivity } from './recorder'
+import { type ActivityInput, logActivityError, recordActivity } from './recorder'
 
 interface Subject {
   targetId: string
@@ -12,13 +12,31 @@ interface Subject {
   organizationId: string
 }
 
-const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
+type Fields = Record<string, unknown>
 
-/** Who a change is about, read before it: afterwards the membership may be gone. */
-async function findSubject(action: string, body: Record<string, unknown>): Promise<Subject | null> {
+const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
+const fields = (value: unknown): Fields =>
+  value && typeof value === 'object' ? (value as Fields) : {}
+
+/** What Better Auth reads as JSON. It parses anything else in its own way, or refuses it. */
+const JSON_TYPE = /^application\/([a-z0-9.+-]*\+)?json/i
+
+const INVITATION_ACTIONS = new Set(['accept-invitation', 'reject-invitation', 'cancel-invitation'])
+
+/**
+ * Who a change is about, read before it: afterwards the membership may be gone. Looks only at
+ * the field Better Auth uses for this action. It ignores any other, so a caller could put
+ * somebody or something from elsewhere there. A member of another organization is nobody here.
+ */
+async function findSubject(
+  action: string,
+  body: Fields,
+  organizationId: string | null
+): Promise<Subject | null> {
   const db = await getDb()
-  const invitationId = text(body.invitationId)
-  if (invitationId) {
+  if (INVITATION_ACTIONS.has(action)) {
+    const invitationId = text(body.invitationId)
+    if (!invitationId) return null
     const [row] = await db.select().from(invitation).where(eq(invitation.id, invitationId)).limit(1)
     return row
       ? {
@@ -29,26 +47,23 @@ async function findSubject(action: string, body: Record<string, unknown>): Promi
         }
       : null
   }
-  const memberKey = text(body.memberId) ?? text(body.memberIdOrEmail)
-  if (!memberKey || (action !== 'remove-member' && action !== 'update-member-role')) return null
-  const organizationId = text(body.organizationId)
+  const memberKey =
+    action === 'update-member-role'
+      ? text(body.memberId)
+      : action === 'remove-member'
+        ? text(body.memberIdOrEmail)
+        : null
+  if (!memberKey || !organizationId) return null
+  const isEmail = action === 'remove-member' && memberKey.includes('@')
   const [row] = await db
-    .select({
-      userId: user.id,
-      name: user.name,
-      email: user.email,
-      role: member.role,
-      organizationId: member.organizationId,
-    })
+    .select({ userId: user.id, name: user.name, email: user.email, role: member.role })
     .from(member)
     .innerJoin(user, eq(user.id, member.userId))
     .where(
-      memberKey.includes('@')
-        ? and(
-            eq(user.email, memberKey.toLowerCase()),
-            organizationId ? eq(member.organizationId, organizationId) : undefined
-          )
-        : eq(member.id, memberKey)
+      and(
+        eq(member.organizationId, organizationId),
+        isEmail ? eq(user.email, memberKey.toLowerCase()) : eq(member.id, memberKey)
+      )
     )
     .limit(1)
   return row
@@ -56,9 +71,19 @@ async function findSubject(action: string, body: Record<string, unknown>): Promi
         targetId: row.userId,
         targetName: row.name || row.email,
         role: row.role,
-        organizationId: row.organizationId,
+        organizationId,
       }
     : null
+}
+
+/** The organization a successful answer is about: the organization, a member or an invitation. */
+function organizationOfAnswer(action: string, answer: Fields): string | null {
+  if (action === 'create' || action === 'update') return text(answer.id)
+  return (
+    text(answer.organizationId) ??
+    text(fields(answer.member).organizationId) ??
+    text(fields(answer.invitation).organizationId)
+  )
 }
 
 /**
@@ -80,35 +105,37 @@ export const authActivityRecorder = createMiddleware(async (c, next) => {
   const request = c.req.raw.clone()
   let prepared: {
     actor: { id: string; name: string | null }
-    activeOrganizationId: string | null
-    body: Record<string, unknown>
+    /** The organization the request names, by Better Auth's own rule. Not yet proven. */
+    claimedOrganizationId: string | null
+    body: Fields
     subject: Subject | null
   } | null = null
   try {
     const session = await (await getAuth()).api.getSession({ headers: request.headers })
     if (session) {
-      const parsed: unknown = await request.json().catch(() => null)
-      const body = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
+      const isJson = JSON_TYPE.test(request.headers.get('content-type') ?? '')
+      const body = isJson ? fields(await request.json().catch(() => null)) : {}
       const active = session.session as { activeOrganizationId?: string | null }
-      const activeOrganizationId = active.activeOrganizationId ?? null
+      const isInvitation = INVITATION_ACTIONS.has(action)
+      const named = isJson
+        ? (text(body.organizationId) ?? active.activeOrganizationId ?? null)
+        : null
+      const subject = await findSubject(action, body, named)
       prepared = {
         actor: { id: session.user.id, name: session.user.name },
-        activeOrganizationId,
+        claimedOrganizationId: isInvitation ? (subject?.organizationId ?? null) : named,
         body,
-        subject: await findSubject(action, {
-          ...body,
-          organizationId: text(body.organizationId) ?? activeOrganizationId,
-        }),
+        subject,
       }
     }
   } catch (error) {
-    console.error('[activity] Could not prepare an organization change:', error)
+    logActivityError('Could not prepare an organization change', error)
   }
 
   await next()
   if (!prepared) return
 
-  const { actor, activeOrganizationId, body, subject } = prepared
+  const { actor, claimedOrganizationId, body, subject } = prepared
   const { status } = c.res
   const refused = status === 401 || status === 403
   if (!refused && status >= 400 && status < 500) return
@@ -116,16 +143,17 @@ export const authActivityRecorder = createMiddleware(async (c, next) => {
   if (action === 'delete' && status < 400) return
 
   try {
-    const answer = (await c.res
-      .clone()
-      .json()
-      .catch(() => null)) as Record<string, unknown> | null
+    const answer = fields(
+      await c.res
+        .clone()
+        .json()
+        .catch(() => null)
+    )
     // A plan limit, not a missing right.
-    if (refused && answer?.requiredPlan !== undefined) return
+    if (refused && answer.requiredPlan !== undefined) return
     const organizationId =
-      subject?.organizationId ??
-      (action === 'create' ? text(answer?.id) : text(body.organizationId)) ??
-      activeOrganizationId
+      (status < 400 ? organizationOfAnswer(action, answer) : null) ??
+      (action === 'create' ? null : claimedOrganizationId)
     if (!organizationId) return
     // The organization in a refused or failed request is only the caller's claim, and an
     // outsider must not be able to write into somebody else's log.
@@ -140,7 +168,7 @@ export const authActivityRecorder = createMiddleware(async (c, next) => {
       ...describe(action, body, subject, refused),
     })
   } catch (error) {
-    console.error('[activity] Could not record an organization change:', error)
+    logActivityError('Could not record an organization change', error)
   }
 })
 

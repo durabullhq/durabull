@@ -99,7 +99,9 @@ const app = new Hono()
     }
 
     const canViewSecret = await isOrgAdmin(c)
-    if (canViewSecret && isFirstUrlView(c.get('user')?.id, conn.id)) {
+    const suspended = await isResourceSuspended('connection', conn.id)
+    // Last, so nothing can fail between counting the view and showing the URL. HEAD shows nothing.
+    if (canViewSecret && c.req.method !== 'HEAD' && isFirstUrlView(c.get('user')?.id, conn.id)) {
       describeActivity(c, {
         action: 'connection.url_viewed',
         connectionId: conn.id,
@@ -117,7 +119,7 @@ const app = new Hono()
         prefix: conn.prefix,
         allowSelfSignedCerts: conn.allowSelfSignedCerts,
         enabled: conn.enabled,
-        suspended: await isResourceSuspended('connection', conn.id),
+        suspended,
         createdAt: conn.createdAt.toISOString(),
         updatedAt: conn.updatedAt.toISOString(),
       },

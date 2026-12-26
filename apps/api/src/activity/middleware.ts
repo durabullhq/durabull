@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { matchedRoutes } from 'hono/route'
 import { type ActivityAction, isRoutine, RECORDED_ROUTES, UNRECORDED_ROUTES } from './catalog'
-import { type ActivityInput, recordActivity } from './recorder'
+import { type ActivityInput, logActivityError, recordActivity } from './recorder'
 
 /** What only the handler knows. Names and counts, never values that could be sensitive. */
 type ActivityNote = Pick<
@@ -47,8 +47,10 @@ const REFUSAL_CODES = new Set(['read_only_role', 'org_admin_required', 'billing_
 
 /** The route that answered, as registered, for example `DELETE /api/connections/:id`. */
 function answeredRoute(c: Context): string | null {
+  // Hono answers HEAD with the GET route.
+  const method = c.req.method === 'HEAD' ? 'GET' : c.req.method
   // Middleware is registered for every method, so this is the first of the route's own handlers.
-  const route = matchedRoutes(c).find((candidate) => candidate.method === c.req.method)
+  const route = matchedRoutes(c).find((candidate) => candidate.method === method)
   return route ? `${route.method} ${route.path}` : null
 }
 
@@ -71,9 +73,9 @@ function pathParams(route: string, path: string): Record<string, string> {
 
 async function outcomeOf(c: Context, note: ActivityNote): Promise<ActivityInput['outcome'] | null> {
   const { status } = c.res
-  const done = note.count ?? null
+  const done = note.count
   if (status >= 500) return 'failed'
-  if (status < 400) return done === 0 && note.detail?.failed ? 'failed' : 'success'
+  if (status < 400) return note.detail?.failed ? 'failed' : 'success'
   if (status === 403) {
     const body = (await c.res
       .clone()
@@ -82,7 +84,7 @@ async function outcomeOf(c: Context, note: ActivityNote): Promise<ActivityInput[
     return REFUSAL_CODES.has(body?.code ?? '') ? 'refused' : null
   }
   // Stopped after part of the work, for example a purge that met a locked job.
-  return done ? 'failed' : null
+  return done || note.detail?.failed ? 'failed' : null
 }
 
 /**
@@ -95,7 +97,7 @@ export const activityRecorder = createMiddleware(async (c, next) => {
   try {
     await recordRequest(c)
   } catch (error) {
-    console.error('[activity] Could not describe a request:', error)
+    logActivityError('Could not describe a request', error)
   }
 })
 

@@ -1,7 +1,7 @@
 /**
  * Everything the activity log can contain. The part before the dot is the category that people
- * filter by. `routine` marks frequent actions that destroy nothing: only those have an hourly
- * limit per person (see `recorder.ts`).
+ * filter by. `routine` marks frequent actions that destroy nothing: they have a lower hourly
+ * limit per person than the rest (see `recorder.ts`).
  */
 export const ACTIVITY_ACTIONS = {
   'connection.created': { label: 'Added connection' },
@@ -75,7 +75,7 @@ export const ACTIVITY_ACTIONS = {
   'billing.resources_paused': { label: 'Paused items above the plan limit' },
 
   'activity.exported': { label: 'Exported the activity log' },
-  'activity.limited': { label: 'More routine actions, counted but not listed one by one' },
+  'activity.limited': { label: 'More actions, counted but not listed one by one' },
   'activity.lost': { label: 'Actions that could not be recorded' },
   /** What a changing route without an entry below is recorded as. */
   'other.changed': { label: 'Made a change' },

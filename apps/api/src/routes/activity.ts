@@ -11,7 +11,7 @@ import {
 } from '../activity/catalog'
 import { csvRow, describeDetail } from '../activity/csv'
 import { describeActivity } from '../activity/middleware'
-import { ROUTINE_ENTRIES_PER_HOUR } from '../activity/recorder'
+import { ENTRIES_PER_HOUR, ROUTINE_ENTRIES_PER_HOUR } from '../activity/recorder'
 import { activityCutoff, getActivityRetentionDays } from '../activity/retention'
 import { requireFeature } from '../billing/entitlements'
 import { isAuthlessMode } from '../lib/authless'
@@ -30,9 +30,17 @@ const SOURCE_LABELS: Record<ActivityEntry['source'], string> = {
   system: 'Durabull',
 }
 
+/** No name in the log has control characters, and PostgreSQL refuses a NUL. */
+const searchText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .regex(/^\P{Cc}*$/u, 'Control characters are not allowed')
+
 const filterSchema = z.object({
-  person: z.string().trim().max(100).optional(),
-  target: z.string().trim().max(200).optional(),
+  person: searchText(100).optional(),
+  target: searchText(200).optional(),
   category: z.enum(ACTIVITY_CATEGORY_KEYS).optional(),
   source: z.enum(['app', 'mcp', 'service_account', 'slack', 'system']).optional(),
   // Instants, so the browser decides where the person's day begins.
@@ -111,6 +119,7 @@ const app = new Hono()
         nextCursor: entries.length > PAGE_SIZE ? (page.at(-1)?.id ?? null) : null,
         retentionDays: getActivityRetentionDays(),
         routineEntriesPerHour: ROUTINE_ENTRIES_PER_HOUR,
+        entriesPerHour: ENTRIES_PER_HOUR,
         maxExportEntries: MAX_EXPORT_ENTRIES,
       })
     }

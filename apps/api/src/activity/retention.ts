@@ -5,6 +5,7 @@ import {
   mayContinueBackgroundWork,
   trackBackgroundTask,
 } from '../lib/background-tasks'
+import { logActivityError } from './recorder'
 
 export const DEFAULT_ACTIVITY_RETENTION_DAYS = 90
 const MAX_ACTIVITY_RETENTION_DAYS = 730
@@ -60,7 +61,7 @@ export async function pruneActivity(): Promise<number> {
     }
     if (deleted > 0) console.log(`[activity] Removed ${deleted} expired entries`)
   } catch (error) {
-    console.error('[activity] Cleanup failed:', error)
+    logActivityError('Cleanup failed', error)
   } finally {
     running = false
   }

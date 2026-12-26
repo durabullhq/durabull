@@ -2,16 +2,16 @@ import type { ActivityDetail } from '@durabull/dal'
 
 /**
  * Names in the log come from customers and their jobs. A spreadsheet runs a cell that starts
- * with one of these as a formula, so such a cell gets a leading apostrophe. Spaces before it are
- * skipped, because some programs trim them first.
+ * with one of these as a formula, so it gets an apostrophe in front. Spaces and quotes before it
+ * are skipped, because some programs drop them first. The same goes for what follows a character
+ * at which a program may split the line instead of at the comma.
  */
-const FORMULA_START = /^\s*[=+\-@\t\r＝＋－＠]/
+const FORMULA_START = /(^|[;\t\r\n|])(?=[\s"]*[=+\-@\t\r＝＋－＠])/g
 
 export function csvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return ''
-  if (typeof value === 'number') return String(value)
-  const safe = FORMULA_START.test(value) ? `'${value}` : value
-  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
+  if (typeof value === 'number') return `"${value}"`
+  return `"${value.replace(FORMULA_START, "$1'").replaceAll('"', '""')}"`
 }
 
 export function csvRow(values: Array<string | number | null | undefined>): string {

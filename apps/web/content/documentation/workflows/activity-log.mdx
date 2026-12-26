@@ -28,8 +28,9 @@ Durabull Cloud records activity on every plan, so an upgrade shows up to 90 days
 | Integrations and billing | Slack and Linear connections, checkout, plan changes, paused items |
 
 An entry shows the person or service account, the AI client if there was one, the connection, the queue
-and the item. A bulk action is one entry with the number of jobs. **Refused** means that the role or the
-plan did not allow it; **Failed** means that it was tried and did not work.
+and the item. A bulk action is one entry with the number of jobs. **Refused** means that the person's
+role did not allow it. Over MCP it can also mean that the token or the plan did not; a plan limit in the
+app is not recorded. **Failed** means that at least part of it was tried and did not work.
 
 Reading data is not recorded, except opening a connection together with its Redis URL: that is listed at
 most once every ten minutes per person and connection.
@@ -60,11 +61,12 @@ deleted. Deleting the organization deletes its entries.
 
 - After 200 routine actions by one person within an hour (added, retried or started jobs, incident
   updates, and refused attempts), further ones are counted in a single entry. Deletions, purges, pauses
-  and changed settings are always listed one by one.
+  and changed settings are listed one by one up to 2,000 per person and hour, then counted too.
 - Changes over MCP are listed one by one too, within the
   [MCP rate limits](/documentation/integrations/mcp-server#safety-controls).
 - Recording never blocks or fails the action itself. If the database is unreachable for longer than a
-  moment, entries can be missing; Durabull then adds one that says how many.
+  moment, entries can be missing. Durabull adds one that says how many as soon as it can write again. It keeps
+  that number in memory only, so it is lost if Durabull restarts first.
 - Changes made with other tools directly in Redis, or by your own workers, are not visible to Durabull.
 - Changes made before this feature was installed, or while an older version was running during an
   update or after a rollback, are missing.

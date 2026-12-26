@@ -117,5 +117,6 @@ export const activity: ActivityResponse = {
   nextCursor: null,
   retentionDays: 90,
   routineEntriesPerHour: 200,
+  entriesPerHour: 2_000,
   maxExportEntries: 10_000,
 }

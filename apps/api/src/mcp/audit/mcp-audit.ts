@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { mcpPolicyRepository } from '@durabull/dal'
 import { MCP_TOOL_ACTIONS } from '../../activity/catalog'
-import { cleanActivityText, noteLostActivity } from '../../activity/recorder'
+import { cleanActivityText, errorCode, noteLostActivity } from '../../activity/recorder'
 import { trackBackgroundTask } from '../../lib/background-tasks'
 
 import {
@@ -45,10 +45,19 @@ export function describeMcpChange(
   caller: { clientId: string | null; organizationId: string | null }
 ): McpChange | undefined {
   if (!Object.hasOwn(MCP_TOOL_ACTIONS, toolName)) return undefined
+  // Only what the tool itself uses. It ignores anything else a caller adds.
+  const action = MCP_TOOL_ACTIONS[toolName]
+  const target = action.startsWith('job.')
+    ? args.jobId
+    : action.startsWith('alert.rule_')
+      ? args.ruleId
+      : action.startsWith('alert.')
+        ? args.eventId
+        : null
   return {
     oauthClientId: caller.clientId,
-    queueName: cleanActivityText(args.queueName),
-    targetId: cleanActivityText(args.jobId ?? args.eventId ?? args.ruleId),
+    queueName: action.startsWith('alert.') ? null : cleanActivityText(args.queueName),
+    targetId: cleanActivityText(target),
     organizationId: caller.organizationId,
   }
 }
@@ -58,7 +67,8 @@ function noteLostChange(input: McpAuditEventInput): void {
   if (input.change && organizationId) noteLostActivity(organizationId)
 }
 
-const MAX_AUDIT_IN_FLIGHT = 16
+// Of the 10 connections in the pool, so a stuck table does not hold up everything else.
+const MAX_AUDIT_IN_FLIGHT = 2
 const MAX_AUDIT_QUEUE_DEPTH = 1024
 const AUDIT_DROP_LOG_INTERVAL = 100
 let auditInFlight = 0
@@ -81,7 +91,8 @@ function dispatchAuditEventInContext(input: McpAuditEventInput): void {
       await mcpPolicyRepository.createAuditEvent(input)
     } catch (error) {
       noteLostChange(input)
-      console.error('[mcp-audit] failed to write audit event', error)
+      // The message would quote the row's values.
+      console.error('[mcp-audit] failed to write audit event:', errorCode(error) ?? 'unknown error')
       recordMcpTelemetry({
         signal: 'audit_write_failed',
         toolName: input.toolName,

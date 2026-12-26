@@ -12,7 +12,11 @@ import { type ActivityAction, isRoutine } from './catalog'
 
 /** Routine actions listed one by one per person and hour. Further ones share one counted entry. */
 export const ROUTINE_ENTRIES_PER_HOUR = 200
-/** Writes that may wait for the database at once. Later ones are counted as lost instead. */
+/** The same for everything else. Far above what a person does, so only a script reaches it. */
+export const ENTRIES_PER_HOUR = 2_000
+/** Of the 10 connections in the pool. A log that is stuck must not hold up the product. */
+const MAX_WRITES_AT_ONCE = 2
+/** Writes that may be under way or waiting. Later ones are counted as lost instead. */
 const MAX_PENDING_WRITES = 200
 const RETRY_DELAY_MS = 1_000
 const MAX_TRACKED = 5_000
@@ -37,8 +41,10 @@ export interface ActivityInput {
 }
 
 let pendingWrites = 0
+let activeWrites = 0
+const waitingWrites: Array<() => void> = []
 let budgetHour = 0
-const budgets = new Map<string, { used: number; summaryId: string | null }>()
+const budgets = new Map<string, { routine: number; other: number; summaryId: string | null }>()
 const lost = new Map<string, number>()
 
 export function resetActivityRecorderForTests(): void {
@@ -70,18 +76,18 @@ function cleanDetail(detail: ActivityInput['detail']): ActivityDetail | null {
 
 /** Null while the person is within the hour's budget, else the id of their summary entry. */
 function summaryFor(input: ActivityInput, now: number): string | null {
-  // Destructive and configuration changes are always listed. Refused attempts change nothing.
-  if (!isRoutine(input.action) && input.outcome !== 'refused') return null
   const hour = Math.floor(now / HOUR_MS)
   if (hour !== budgetHour || budgets.size >= MAX_TRACKED) {
     budgets.clear()
     budgetHour = hour
   }
   const key = `${input.organizationId}:${input.actor?.id ?? ''}`
-  const budget = budgets.get(key) ?? { used: 0, summaryId: null }
+  const budget = budgets.get(key) ?? { routine: 0, other: 0, summaryId: null }
   budgets.set(key, budget)
-  budget.used += 1
-  if (budget.used <= ROUTINE_ENTRIES_PER_HOUR) return null
+  // Counted apart, so retries never use up the room for a purge. Refused attempts change nothing.
+  if (isRoutine(input.action) || input.outcome === 'refused') {
+    if (++budget.routine <= ROUTINE_ENTRIES_PER_HOUR) return null
+  } else if (++budget.other <= ENTRIES_PER_HOUR) return null
   budget.summaryId ??= uuidv7()
   return budget.summaryId
 }
@@ -123,15 +129,17 @@ export function recordActivity(input: ActivityInput): void {
   void trackBackgroundTask(async () => {
     try {
       if (summaryId) {
-        await activityRepository.addToSummary({
-          id: summaryId,
-          createdAt: now,
-          organizationId: entry.organizationId,
-          source: entry.source,
-          actorId: entry.actorId,
-          actorName: entry.actorName,
-          action: 'activity.limited' satisfies ActivityAction,
-        })
+        await withWriteSlot(() =>
+          activityRepository.addToSummary({
+            id: summaryId,
+            createdAt: now,
+            organizationId: entry.organizationId,
+            source: entry.source,
+            actorId: entry.actorId,
+            actorName: entry.actorName,
+            action: 'activity.limited' satisfies ActivityAction,
+          })
+        )
       } else {
         await writeWithRetry(entry)
       }
@@ -140,9 +148,9 @@ export function recordActivity(input: ActivityInput): void {
       // The organization was deleted meanwhile, and its log with it.
       if (errorCode(error) === FOREIGN_KEY_VIOLATION) return
       noteLostActivity(entry.organizationId)
-      console.error(
-        `[activity] Could not record ${entry.action} (organization ${entry.organizationId}):`,
-        errorCode(error) ?? 'unknown error'
+      logActivityError(
+        `Could not record ${entry.action} (organization ${entry.organizationId})`,
+        error
       )
     } finally {
       pendingWrites -= 1
@@ -150,13 +158,28 @@ export function recordActivity(input: ActivityInput): void {
   })
 }
 
+/** Waits for one of the few writes that may run at once. */
+async function withWriteSlot<T>(write: () => Promise<T>): Promise<T> {
+  // A finished write hands its slot to the first one waiting.
+  if (activeWrites >= MAX_WRITES_AT_ONCE) {
+    await new Promise<void>((resolve) => waitingWrites.push(resolve))
+  } else activeWrites += 1
+  try {
+    return await write()
+  } finally {
+    const next = waitingWrites.shift()
+    if (next) next()
+    else activeWrites -= 1
+  }
+}
+
 async function writeWithRetry(entry: NewOrganizationActivity): Promise<void> {
   try {
-    await activityRepository.record(entry)
+    await withWriteSlot(() => activityRepository.record(entry))
   } catch (error) {
     if (errorCode(error) === FOREIGN_KEY_VIOLATION) throw error
     await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
-    await activityRepository.record(entry)
+    await withWriteSlot(() => activityRepository.record(entry))
   }
 }
 
@@ -171,20 +194,26 @@ async function reportLost(organizationId: string): Promise<void> {
   if (!count) return
   lost.delete(organizationId)
   try {
-    await activityRepository.record({
-      organizationId,
-      source: 'system',
-      action: 'activity.lost' satisfies ActivityAction,
-      outcome: 'failed',
-      count,
-    })
+    await withWriteSlot(() =>
+      activityRepository.record({
+        organizationId,
+        source: 'system',
+        action: 'activity.lost' satisfies ActivityAction,
+        outcome: 'failed',
+        count,
+      })
+    )
   } catch {
     lost.set(organizationId, (lost.get(organizationId) ?? 0) + count)
   }
 }
 
-/** The driver's code only: its message can quote the values of the row. */
-function errorCode(error: unknown): string | null {
+/** Logs the driver's code only: its message quotes the query's values, such as names and emails. */
+export function logActivityError(message: string, error: unknown): void {
+  console.error(`[activity] ${message}:`, errorCode(error) ?? 'unknown error')
+}
+
+export function errorCode(error: unknown): string | null {
   for (let current = error; current && typeof current === 'object'; ) {
     const { code, cause } = current as { code?: unknown; cause?: unknown }
     if (typeof code === 'string') return code

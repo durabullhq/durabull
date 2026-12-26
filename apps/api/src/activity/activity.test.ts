@@ -28,6 +28,7 @@ import { setBillingConfigForTests } from '../billing/config'
 import { invalidateEntitlementCache } from '../billing/entitlements'
 import { drainBackgroundTasks, setBackgroundOwner } from '../lib/background-tasks'
 import * as realRedis from '../lib/redis'
+import { describeMcpChange, writeMcpAuditEventNonBlocking } from '../mcp/audit/mcp-audit'
 import {
   ACTIVITY_ACTIONS,
   ACTIVITY_CATEGORIES,
@@ -40,6 +41,7 @@ import {
 import { csvCell } from './csv'
 import {
   type ActivityInput,
+  ENTRIES_PER_HOUR,
   noteLostActivity,
   ROUTINE_ENTRIES_PER_HOUR,
   recordActivity,
@@ -52,6 +54,7 @@ const queue = {
   clean: async (_grace: number, _limit: number, _status: string): Promise<string[]> => [],
   pause: async () => {},
   getJob: async (_id: string): Promise<unknown> => null,
+  getJobs: async (): Promise<unknown[]> => [],
 }
 const realRedisModule = { ...realRedis }
 mock.module('../lib/redis', () => ({ ...realRedisModule, getQueue: async () => queue }))
@@ -254,6 +257,26 @@ describe('what is recorded', () => {
     expect(Object.keys(MCP_TOOL_ACTIONS).sort()).toEqual([...MCP_WRITE_TOOL_NAMES].sort())
   })
 
+  it('names only the arguments an MCP tool uses, not extra ones', () => {
+    const caller = { clientId: null, organizationId: ORG }
+    const all = { queueName: 'q', jobId: 'j', eventId: 'e', ruleId: 'r' }
+    const named = Object.keys(MCP_TOOL_ACTIONS).map((tool) => {
+      const change = describeMcpChange(tool, all, caller)
+      return [tool, change?.queueName, change?.targetId]
+    })
+    expect(named).toEqual([
+      ['retry_job', 'q', 'j'],
+      ['promote_job', 'q', 'j'],
+      ['pause_queue', 'q', null],
+      ['resume_queue', 'q', null],
+      ['resolve_alert_event', null, 'e'],
+      ['acknowledge_alert_event', null, 'e'],
+      ['unacknowledge_alert_event', null, 'e'],
+      ['snooze_alert_rule', null, 'r'],
+      ['unsnooze_alert_rule', null, 'r'],
+    ])
+  })
+
   it('can filter by every action except those about the log itself', () => {
     const prefixes = Object.values(ACTIVITY_CATEGORIES).flatMap(({ prefixes }) => [...prefixes])
     const uncovered = Object.keys(ACTIVITY_ACTIONS).filter(
@@ -400,6 +423,45 @@ describe('what is recorded', () => {
     ])
   })
 
+  it('does not let a HEAD request use up the entry for opening a Redis URL', async () => {
+    // Its own person, because an earlier view counts for ten minutes.
+    const head = await app.request(`/api/connections/${connectionId}`, {
+      method: 'HEAD',
+      headers: { cookie: cookies.owner },
+    })
+    expect(head.status).toBe(200)
+    const shown = await call('owner', 'GET', `/api/connections/${connectionId}`)
+    expect(shown.body.connection.url).toContain('redis://')
+    expect(await stored()).toMatchObject([
+      { action: 'connection.url_viewed', actorName: 'owner', outcome: 'success' },
+    ])
+  })
+
+  it('records a bulk action that only failed, whatever its answer', async () => {
+    let id = 0
+    queue.getJobs = async () => [
+      {
+        id: String(id++),
+        retry: async () => {
+          throw new Error('locked')
+        },
+      },
+    ]
+    const response = await call(
+      'member',
+      'POST',
+      `/api/c/${connectionId}/queues/email/jobs/retry`,
+      {
+        statuses: ['failed'],
+      }
+    )
+    queue.getJobs = async () => []
+    expect(response.status).toBe(409)
+    expect(await stored()).toMatchObject([
+      { action: 'job.retried', outcome: 'failed', count: 0, detail: { failed: id } },
+    ])
+  })
+
   it('covers service accounts without their token', async () => {
     const created = await call('owner', 'POST', '/api/service-accounts', {
       name: 'CI bot',
@@ -533,6 +595,127 @@ describe('team changes', () => {
     ])
   })
 
+  describe('with fields Better Auth ignores', () => {
+    // Someone who runs Acme and a second organization of their own.
+    beforeAll(async () => {
+      const db = await getDb()
+      await db
+        .insert(member)
+        .values([
+          { id: 'm-admin-other', organizationId: OTHER_ORG, userId: userIds.admin, role: 'owner' },
+        ])
+      const pending = {
+        email: 'someone@example.com',
+        role: 'member',
+        status: 'pending' as const,
+        expiresAt: new Date(Date.now() + DAY_MS),
+      }
+      await db.insert(invitation).values([
+        { ...pending, id: 'inv-other', organizationId: OTHER_ORG, inviterId: userIds.admin },
+        { ...pending, id: 'inv-acme', organizationId: ORG, inviterId: userIds.owner },
+      ])
+    })
+    afterAll(async () => {
+      const db = await getDb()
+      await db.delete(member).where(eq(member.id, 'm-admin-other'))
+      await db.delete(invitation)
+    })
+
+    it('keeps a change in the log of the organization it changed', async () => {
+      const db = await getDb()
+      await signUp('target')
+      await db
+        .insert(member)
+        .values({ id: 'm-target', organizationId: ORG, userId: userIds.target, role: 'member' })
+      const decoys = { invitationId: 'inv-other', organizationSlug: 'other' }
+      const invite = {
+        ...decoys,
+        memberId: 'm-admin-other',
+        memberIdOrEmail: 'm-admin-other',
+        email: 'hidden@example.com',
+        role: 'member',
+      }
+      const change = { ...decoys, memberIdOrEmail: 'm-admin-other', memberId: 'm-target' }
+      const remove = { ...decoys, memberId: 'm-admin-other', memberIdOrEmail: 'm-target' }
+      // Named outright, and as the active organization. An empty id counts as none.
+      for (const [action, body] of [
+        ['invite-member', { ...invite, organizationId: ORG }],
+        ['update-member-role?organizationId=org-other', { ...change, role: 'viewer' }],
+        ['remove-member', { ...remove, organizationId: '' }],
+      ] as const) {
+        expect([action, (await auth('admin', action, body)).status]).toEqual([action, 200])
+      }
+      const rows = await stored()
+      expect(rows.map((row) => [row.action, row.targetName])).toEqual([
+        ['team.member_invited', 'hidden@example.com'],
+        ['team.role_changed', 'target'],
+        ['team.member_removed', 'target'],
+      ])
+      expect(await stored(OTHER_ORG)).toEqual([])
+    })
+
+    it('does not let an outsider write into an organization they only name', async () => {
+      const decoys = { invitationId: 'inv-acme', memberId: 'm-viewer', memberIdOrEmail: 'm-viewer' }
+      for (const [action, body] of [
+        ['invite-member', { email: 'fake@example.com', role: 'member' }],
+        ['update', { data: { name: 'Other' } }],
+      ] as const) {
+        const response = await auth('stranger', action, { ...decoys, ...body })
+        expect([action, response.status]).toEqual([action, 200])
+      }
+      expect(await stored()).toEqual([])
+      expect((await stored(OTHER_ORG)).map((row) => row.action)).toEqual([
+        'team.member_invited',
+        'team.organization_updated',
+      ])
+    })
+
+    it('names nobody from another organization in a refused change', async () => {
+      const change = { memberId: 'm-viewer', role: 'member' }
+      expect((await auth('stranger', 'update-member-role', change)).status).toBe(403)
+      expect(await stored()).toEqual([])
+      expect(await stored(OTHER_ORG)).toMatchObject([
+        { action: 'team.role_changed', outcome: 'refused', targetId: null, targetName: null },
+      ])
+    })
+  })
+
+  it('logs no names or addresses when the database fails', async () => {
+    const failure = Object.assign(new Error('Failed query: params: secret@example.com'), {
+      code: '57014',
+    })
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    const write = spyOn(mcpPolicyRepository, 'createAuditEvent').mockRejectedValue(failure)
+    const db = await getDb()
+    const select = db.select.bind(db) as () => { from: (table: unknown) => unknown }
+    const find = spyOn(db, 'select').mockImplementation((() => ({
+      from: (table: unknown) => {
+        if (table === invitation) throw failure
+        return select().from(table)
+      },
+    })) as unknown as typeof db.select)
+    await auth('owner', 'cancel-invitation', { invitationId: 'inv-none' })
+    find.mockRestore()
+    writeMcpAuditEventNonBlocking({
+      correlationId: 'c',
+      principalType: 'delegated_user',
+      principalId: 'p',
+      toolName: 'pause_queue',
+      requiredScopes: [],
+      granted: true,
+    })
+    await drainBackgroundTasks()
+    write.mockRestore()
+    const ours = log.mock.calls.filter(([first]) => /^\[(activity|mcp-audit)\]/.test(String(first)))
+    log.mockRestore()
+    expect(ours).toHaveLength(2)
+    for (const line of ours) {
+      expect(line.every((part) => typeof part === 'string')).toBe(true)
+      expect(line.join(' ')).toContain('57014')
+      expect(line.join(' ')).not.toContain('secret@')
+    }
+  })
+
   it('records a refused role change, and nothing from an outsider', async () => {
     const change = { memberId: 'm-viewer', role: 'admin', organizationId: ORG }
     expect((await auth('member', 'update-member-role', change)).status).toBeGreaterThanOrEqual(400)
@@ -626,6 +809,57 @@ describe('the recorder', () => {
     expect(rows.filter((row) => row.action === 'queue.purged')).toHaveLength(200)
     const lost = rows.filter((row) => row.action === 'activity.lost')
     expect(lost.reduce((sum, row) => sum + (row.count ?? 0), 0)).toBe(50)
+  })
+
+  it('leaves most of the connection pool to the product while the log is stuck', async () => {
+    let running = 0
+    let most = 0
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const stuck = async () => {
+      most = Math.max(most, ++running)
+      await gate
+      running--
+    }
+    const record = spyOn(activityRepository, 'record').mockImplementation(stuck)
+    const audit = spyOn(mcpPolicyRepository, 'createAuditEvent').mockImplementation(
+      stuck as unknown as typeof mcpPolicyRepository.createAuditEvent
+    )
+    for (let i = 0; i < 25; i++) {
+      recordActivity(entry())
+      writeMcpAuditEventNonBlocking({
+        correlationId: 'c',
+        principalType: 'delegated_user',
+        principalId: 'p',
+        toolName: 'pause_queue',
+        requiredScopes: [],
+        granted: true,
+      })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    release()
+    await drainBackgroundTasks()
+    const written = [record.mock.calls.length, audit.mock.calls.length]
+    record.mockRestore()
+    audit.mockRestore()
+    expect(most).toBe(4)
+    expect(written).toEqual([25, 25])
+  })
+
+  it('has a high hourly limit for every other action too', async () => {
+    const record = spyOn(activityRepository, 'record').mockResolvedValue(undefined)
+    const summarize = spyOn(activityRepository, 'addToSummary').mockResolvedValue(undefined)
+    for (let i = 0; i < ENTRIES_PER_HOUR + 5; i++) {
+      recordActivity(entry({ action: i % 2 ? 'queue.paused' : 'queue.purged' }))
+      if (i % 100 === 0) await drainBackgroundTasks()
+    }
+    await drainBackgroundTasks()
+    const calls = [record.mock.calls.length, summarize.mock.calls.length]
+    record.mockRestore()
+    summarize.mockRestore()
+    expect(calls).toEqual([ENTRIES_PER_HOUR, 5])
   })
 
   it('finishes writes on a normal shutdown', async () => {
@@ -780,7 +1014,14 @@ describe('the activity API', () => {
     expect(await get(`from=${at(now - 60_000)}&to=${at(now + 60_000)}`)).toHaveLength(3)
     expect(await get(`to=${at(now - 60_000)}`)).toEqual([])
     expect(await get(`from=${encodeURIComponent('2020-01-01T00:00:00+02:00')}`)).toHaveLength(3)
-    for (const bad of ['cursor=1', 'from=yesterday', 'category=nope', 'source=nope']) {
+    for (const bad of [
+      'cursor=1',
+      'from=yesterday',
+      'category=nope',
+      'source=nope',
+      'target=%00',
+      'person=a%00b',
+    ]) {
       expect((await call('owner', 'GET', `/api/activity?${bad}`)).status).toBe(400)
     }
   })
@@ -793,7 +1034,7 @@ describe('the activity API', () => {
     expect(headers.get('content-disposition')).toMatch(/durabull-activity-\d{4}-\d\d-\d\d\.csv/)
     expect(text).toContain(`"'=HYPERLINK(""http://evil"")"`)
     expect(text).toContain('"a,""b"""')
-    expect(text.split('\r\n')[1]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z,owner,/)
+    expect(text.split('\r\n')[1]).toMatch(/^"\d{4}-\d\d-\d\dT[\d:.]+Z","owner",/)
     expect((await stored()).at(-1)).toMatchObject({ action: 'activity.exported' })
   })
 
@@ -808,6 +1049,15 @@ describe('the activity API', () => {
     '＝1',
   ])('makes %j plain text', (value) => {
     expect(csvCell(value).replace(/^"/, '').startsWith("'")).toBe(true)
+  })
+
+  it('stays plain text for a program that splits at another character', () => {
+    expect(csvCell('plain')).toBe('"plain"')
+    expect(csvCell('a;=1+1')).toBe(`"a;'=1+1"`)
+    expect(csvCell('a\t@x|-2')).toBe(`"a\t'@x|'-2"`)
+    expect(csvCell('a;"=1+1')).toBe(`"a;'""=1+1"`)
+    expect(csvCell('a-b=c, d')).toBe('"a-b=c, d"')
+    expect(csvCell(-1)).toBe('"-1"')
   })
 
   it('stops an export at its limit and says so', async () => {
