@@ -59,6 +59,32 @@ export function useStartCheckout() {
   })
 }
 
+/**
+ * Starts the free Business trial in a new tab, so a half-filled form on this page survives. The
+ * tab has to open during the click: a browser blocks one that opens after the server answered.
+ * If it is blocked anyway, Checkout opens in this tab.
+ */
+export function useStartTrial() {
+  return useMutation({
+    mutationFn: async () => {
+      const tab = window.open('', '_blank')
+      if (tab) tab.opener = null
+      try {
+        const { url } = await handleRes<{ url: string; reused: boolean }>(
+          await api.billing.checkout.$post({
+            json: { plan: 'business', interval: 'month', trial: true },
+          })
+        )
+        if (tab && !tab.closed) tab.location.replace(url)
+        else window.location.assign(url)
+      } catch (error) {
+        tab?.close()
+        throw error
+      }
+    },
+  })
+}
+
 export function useConfirmCheckout() {
   const invalidate = useInvalidateAfterReconcile()
   return useMutation({

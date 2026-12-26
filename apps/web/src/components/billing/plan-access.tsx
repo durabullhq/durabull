@@ -65,8 +65,12 @@ export function PausedBadge({ className }: { className?: string }) {
 
 /** The owner's link to upgrade, or "ask your owner" for everyone else. */
 export function UpgradeNextStep({ plan }: { plan: PlanCode | null }) {
-  const { canManageBilling } = useEntitlement()
+  const { canManageBilling, trialOfferDays } = useEntitlement()
   if (!canManageBilling) return <>Ask your organization owner to upgrade.</>
+  // The trial is for Business, which includes everything Team has.
+  if (trialOfferDays && plan && plan !== 'enterprise') {
+    return <BillingLink>Try Business free for {trialOfferDays} days</BillingLink>
+  }
   return (
     <BillingLink>
       {plan && plan !== 'enterprise' ? `Upgrade to ${PLANS[plan].name}` : 'View plans'}
