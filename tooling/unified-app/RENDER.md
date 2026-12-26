@@ -28,6 +28,10 @@ dashboard: a value there wins. `DURABULL_CLOUD` was never set at Render before. 
 a rate limit of their own instead of one for all, and stops a start with the wrong encryption keys.
 `DURABULL_BACKGROUND_ENABLED=false` turns the jobs off.
 
+`DURABULL_OUTBOUND_IPS` holds the ranges from **Connect → Outbound**, separated by commas. Customers see
+them beside the connection URL field and copy them into their firewall. Update it when Render
+announces new ranges or the service moves to another region; unset, the field shows nothing.
+
 The public site asks the service for its analytics settings when a page opens, at `/api/site-config`.
 `POSTHOG_KEY` is the one the dashboard uses, and `GA_MEASUREMENT_ID` turns on Google Analytics. Without
 them nothing is loaded. Neither is part of the image, and both only count visits to `durabull.io`.

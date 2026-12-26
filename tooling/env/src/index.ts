@@ -101,6 +101,8 @@ const envSchema = z.object({
   /** Dev-only MCP bearer when `DURABULL_AUTHLESS=true` (use a long random value locally). */
   MCP_AUTHLESS_BEARER_TOKEN: optionalString,
   DURABULL_ENV_CONNECTIONS: optionalBoolean,
+  /** Addresses this deployment reaches Redis from, shown next to the connection URL field. */
+  DURABULL_OUTBOUND_IPS: optionalString,
   DURABULL_REDIS_URL_ENCRYPTION_KEY: optionalString,
   DURABULL_SECRET_ENCRYPTION_KEY: optionalString,
   DURABULL_REDIS_PORT: optionalInt,

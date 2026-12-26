@@ -7,6 +7,7 @@ import { ArrowUpRight, Check, CircleAlert, Eye, EyeOff, Github, Loader2 } from '
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { GoogleIcon } from '@/components/auth-layout'
+import { OutboundAddresses } from '@/components/outbound-addresses'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -524,6 +525,7 @@ function ConnectRedisForm({ local }: { local: boolean }) {
             </p>
           )}
         </div>
+        <OutboundAddresses />
       </div>
 
       <details className="group rounded-md border">

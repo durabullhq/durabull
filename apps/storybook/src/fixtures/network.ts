@@ -200,6 +200,7 @@ export const appConfig = {
     distribution: 'unknown',
   },
   billing: { enabled: true },
+  outboundAddresses: ['203.0.113.7', '198.51.100.0/24'],
   version: {
     version: 'storybook',
     buildId: 'public-preview',

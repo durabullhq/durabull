@@ -21,6 +21,7 @@ import {
   PausedBadge,
 } from '@/components/billing/plan-access'
 import { useConnection } from '@/components/connection-provider'
+import { OutboundAddresses } from '@/components/outbound-addresses'
 import { CopyButton, SettingsPage, useSettingsTopBar } from '@/components/settings/settings-layout'
 import { StatusIndicator } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
@@ -797,6 +798,7 @@ function ConnectionFormDialog({
                     </a>
                   </p>
                 ) : null}
+                <OutboundAddresses />
               </div>
 
               <div className="space-y-1.5">

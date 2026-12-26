@@ -14,6 +14,7 @@ import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
 import { bootstrapServerAnalytics } from './lib/configure-server-analytics'
 import { touchUserLastSignIn } from './lib/last-sign-in'
+import { getOutboundAddresses } from './lib/outbound-addresses'
 import { RedisUnavailableError } from './lib/redis'
 import { mountMcpWellKnownRoutes } from './mcp/auth/mount-well-known'
 import { mountMcpIngress } from './mcp/mount'
@@ -179,6 +180,7 @@ function getAppConfig() {
     billing: {
       enabled: getBillingConfig().enabled,
     },
+    outboundAddresses: getOutboundAddresses(),
   }
 }
 
