@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Database } from 'lucide-react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { OrganizationOnboarding } from '@/components/organization-onboarding'
 import { ConnectionsSettingsPage } from '@/components/settings/connections-settings-page'
 import { ViewOnlyBadge } from '@/components/view-only'
 import { ApiError } from '@/lib/api'
+import { setTestEntitlement, testEntitlement } from '@/test/entitlement'
 
 const { listMock, updateMock, toastErrorMock, mode, auth } = vi.hoisted(() => ({
   // One object: effects depend on the user's identity.
@@ -17,7 +18,7 @@ const { listMock, updateMock, toastErrorMock, mode, auth } = vi.hoisted(() => ({
   listMock: vi.fn(),
   updateMock: vi.fn(),
   toastErrorMock: vi.fn(),
-  mode: { envConnections: false, isAuthless: false },
+  mode: { envConnections: false, isAuthless: false, ownRole: 'member' },
 }))
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: toastErrorMock } }))
@@ -50,7 +51,10 @@ vi.mock('@/hooks/use-auth', () => ({
 }))
 vi.mock('@/hooks/use-organization', () => ({
   useActiveOrganization: () => ({ data: { id: 'org-1', slug: 'acme' } }),
-  useOrganizationMembers: () => ({ data: [{ userId: 'u1', role: 'member' }], isLoading: false }),
+  useOrganizationMembers: () => ({
+    data: [{ userId: 'u1', role: mode.ownRole }],
+    isLoading: false,
+  }),
   useOrganizationInvitations: () => ({ data: [], isLoading: false }),
   useInviteMember: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
 }))
@@ -89,6 +93,7 @@ describe('connection controls by role', () => {
   beforeEach(() => {
     mode.envConnections = false
     mode.isAuthless = false
+    mode.ownRole = 'member'
     updateMock.mockReset()
     toastErrorMock.mockReset()
   })
@@ -259,6 +264,25 @@ describe('connection controls by role', () => {
     show(<OrganizationOnboarding orgSlug="acme" organizationName="Acme" onSkip={vi.fn()} />)
     expect(await screen.findByLabelText('Redis URL')).toBeInTheDocument()
     expect(screen.queryByTestId('onboarding-ask-admin')).not.toBeInTheDocument()
+  })
+
+  it('offers the viewer role in onboarding only once the plan is known to have it', async () => {
+    mode.ownRole = 'owner'
+    serve({ connections: [], canManage: true })
+    const ui = <OrganizationOnboarding orgSlug="acme" organizationName="Acme" onSkip={vi.fn()} />
+    const viewerOffered = async () => {
+      show(ui)
+      await screen.findByRole('option', { name: 'Admin' })
+      const offered = screen.queryByRole('option', { name: 'Viewer' }) !== null
+      cleanup()
+      return offered
+    }
+    testEntitlement.current = { ...testEntitlement.current, isKnown: false }
+    expect(await viewerOffered()).toBe(false)
+    setTestEntitlement({ plan: 'team' })
+    expect(await viewerOffered()).toBe(false)
+    setTestEntitlement({ plan: 'business' })
+    expect(await viewerOffered()).toBe(true)
   })
 
   it('keeps the environment-variable guide for every role', async () => {

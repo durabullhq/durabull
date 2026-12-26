@@ -1,5 +1,5 @@
 import { createMiddleware } from 'hono/factory'
-import { canOperate, getOrgRole } from './org-role'
+import { canOperate } from './org-role'
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -23,20 +23,15 @@ export const READ_ONLY_ROLE_BODY = {
   code: 'read_only_role',
 } as const
 
-export const NOT_A_MEMBER_BODY = {
-  error: 'Forbidden',
-  message: 'You are no longer a member of this organization.',
-  code: 'not_a_member',
-} as const
-
 /**
  * Refuses every state-changing request from someone who may only read. Mounted
  * once, before all signed-in routes, so a new route is closed to viewers until
- * it is listed above; no route has to remember its own check. It costs one
- * role lookup per change, shared with the route's own checks, and none per read.
+ * it is listed above; no route has to remember its own check. The role is the
+ * one the session check has just read, so this costs no query of its own.
  *
- * Requests with no user or no active organization pass: the routes answer those
- * themselves, and without an organization there is nothing of it to change.
+ * Requests with no user or no active organization pass, which includes people
+ * whose organization is withheld (`organizationRefusal`): `requireOrganization`
+ * tells them why, and without an organization there is nothing of it to change.
  */
 export const readOnlyRoleGuard = createMiddleware(async (c, next) => {
   if (READ_METHODS.has(c.req.method)) return next()
@@ -45,5 +40,5 @@ export const readOnlyRoleGuard = createMiddleware(async (c, next) => {
     return next()
   }
   if (await canOperate(c)) return next()
-  return c.json((await getOrgRole(c)) === null ? NOT_A_MEMBER_BODY : READ_ONLY_ROLE_BODY, 403)
+  return c.json(READ_ONLY_ROLE_BODY, 403)
 })

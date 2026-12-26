@@ -8,7 +8,7 @@ import {
 } from '@/components/alerts/alert-rule-builder-v2'
 import { useConnection } from '@/components/connection-provider'
 import { Button } from '@/components/ui/button'
-import { ViewOnlyPage } from '@/components/view-only'
+import { RoleLoadError, ViewOnlyPage } from '@/components/view-only'
 import {
   useConnectionAlertRules,
   useCreateAlertRule,
@@ -33,7 +33,7 @@ export function CreateAlertRuleRoute() {
   const { orgSlug, connectionId } = Route.useParams()
   const { template, from } = Route.useSearch()
   const navigate = useNavigate()
-  const { currentConnection, canOperate, isLoading: roleLoading } = useConnection()
+  const { currentConnection, canOperate, error: roleError } = useConnection()
   const queuesQuery = useQueues({ pageSize: 100 })
   const createRuleMutation = useCreateAlertRule(connectionId)
   const linearIntegrationQuery = useLinearIntegration()
@@ -49,7 +49,8 @@ export function CreateAlertRuleRoute() {
     )
   }
 
-  if (roleLoading || (from && rulesQuery.isLoading)) {
+  if (canOperate === undefined && roleError) return <RoleLoadError message={roleError.message} />
+  if (canOperate === undefined || (from && rulesQuery.isLoading)) {
     return <AlertRuleBuilderSkeleton />
   }
 

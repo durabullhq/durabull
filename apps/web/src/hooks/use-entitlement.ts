@@ -19,6 +19,8 @@ export type PausedResourceKind = EnabledEntitlement['suspended'][number]['kind']
 export interface Entitlement extends EntitlementAccess {
   /** The first answer has not arrived yet; nothing is restricted meanwhile. */
   isLoading: boolean
+  /** The plan, or that there is none, is known: `can` is an answer, not an assumption. */
+  isKnown: boolean
   /** Cloud plan state, or null on self-hosted deployments and while loading. */
   plan: EnabledEntitlement | null
   /** Only the organization owner can change the plan. */
@@ -43,7 +45,7 @@ export interface Entitlement extends EntitlementAccess {
  * boundary, this only saves the user a wasted attempt.
  */
 export function useEntitlement(): Entitlement {
-  const { config } = useAppConfig()
+  const { config, isLoading: configLoading } = useAppConfig()
   const { data: activeOrganization } = useActiveOrganization()
   const organizationId = activeOrganization?.id
   const query = useQuery({
@@ -52,6 +54,8 @@ export function useEntitlement(): Entitlement {
     enabled: config.billing.enabled && Boolean(organizationId),
     staleTime: 30_000,
   })
+
+  const isKnown = !configLoading && (!config.billing.enabled || query.data !== undefined)
 
   return useMemo(() => {
     const plan = query.data?.enabled ? query.data : null
@@ -71,12 +75,13 @@ export function useEntitlement(): Entitlement {
     return {
       ...access,
       isLoading: query.isLoading,
+      isKnown,
       plan,
       canManageBilling: plan?.canManageBilling ?? false,
       isPaused: (kind, id) => paused.has(`${kind}:${id}`),
       seatPaused: query.error instanceof ApiError && query.error.code === 'member_suspended',
     }
-  }, [query.data, query.error, query.isLoading])
+  }, [query.data, query.error, query.isLoading, isKnown])
 }
 
 /** Shorthand for a single feature check. */

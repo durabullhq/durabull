@@ -1,3 +1,4 @@
+import { canOperateRole, isOwnerOrAdminRole, isOwnerRole } from '@durabull/utils/roles'
 import type { MemberRole } from '@/hooks/use-organization'
 
 export interface MemberRoleInfo {
@@ -33,6 +34,13 @@ export const MEMBER_ROLE_INFO: readonly MemberRoleInfo[] = [
 /** Roles that can be given to someone. Ownership is not handed out from a list. */
 export const ASSIGNABLE_ROLES = MEMBER_ROLE_INFO.filter((role) => role.value !== 'owner')
 
+/**
+ * What a stored role amounts to. It may hold several names or one this version
+ * does not know, so it is described by what the server lets it do.
+ */
 export function memberRoleInfo(role: string): MemberRoleInfo {
-  return MEMBER_ROLE_INFO.find((info) => info.value === role) ?? MEMBER_ROLE_INFO[2]
+  const [owner, admin, member, viewer] = MEMBER_ROLE_INFO
+  if (isOwnerRole(role)) return owner
+  if (isOwnerOrAdminRole(role)) return admin
+  return canOperateRole(role) ? member : viewer
 }

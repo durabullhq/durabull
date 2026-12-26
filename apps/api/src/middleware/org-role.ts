@@ -39,6 +39,11 @@ export function getOrgRole(c: Context): Promise<string | null> {
   return role
 }
 
+/** Keeps a role that was just read, so the checks later in this request do not ask again. */
+export function rememberOrgRole(c: Context, organizationId: string, userId: string, role: string) {
+  c.set('orgRoleLookup', { key: `${organizationId}:${userId}`, role: Promise.resolve(role) })
+}
+
 /** Whether the caller is an owner or admin of the active organization. */
 export async function isOrgAdmin(c: Context): Promise<boolean> {
   return isOwnerOrAdminRole(await getOrgRole(c))

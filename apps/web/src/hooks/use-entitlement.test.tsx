@@ -7,13 +7,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.unmock('@/hooks/use-entitlement')
 
 const { configState, entitlementGetMock, handleResMock } = vi.hoisted(() => ({
-  configState: { billingEnabled: true },
+  configState: { billingEnabled: true, loading: false },
   entitlementGetMock: vi.fn(),
   handleResMock: vi.fn(),
 }))
 
 vi.mock('@/hooks/use-app-config', () => ({
-  useAppConfig: () => ({ config: { billing: { enabled: configState.billingEnabled } } }),
+  useAppConfig: () => ({
+    config: { billing: { enabled: configState.billingEnabled } },
+    isLoading: configState.loading,
+  }),
 }))
 vi.mock('@/hooks/use-organization', () => ({
   useActiveOrganization: () => ({ data: { id: 'org-1', slug: 'acme' } }),
@@ -67,8 +70,27 @@ const FREE_PLAN = {
 describe('useEntitlement', () => {
   beforeEach(() => {
     configState.billingEnabled = true
+    configState.loading = false
     entitlementGetMock.mockReset().mockResolvedValue({})
     handleResMock.mockReset()
+  })
+
+  it('says when its answer is still an assumption', async () => {
+    handleResMock.mockResolvedValue(FREE_PLAN)
+    configState.billingEnabled = false
+    configState.loading = true
+    const { result, rerender } = renderHook(() => useEntitlement(), { wrapper })
+    expect(result.current.isKnown).toBe(false)
+    // Self-hosted: there is no plan to wait for.
+    configState.loading = false
+    rerender()
+    expect(result.current.isKnown).toBe(true)
+    configState.billingEnabled = true
+    rerender()
+    expect(result.current).toMatchObject({ isKnown: false })
+    expect(result.current.can('members.viewer_role')).toBe(true)
+    await waitFor(() => expect(result.current.isKnown).toBe(true))
+    expect(result.current.can('members.viewer_role')).toBe(false)
   })
 
   it('never asks the server and restricts nothing without Cloud billing', () => {

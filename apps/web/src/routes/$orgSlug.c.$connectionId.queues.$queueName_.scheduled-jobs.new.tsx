@@ -7,7 +7,7 @@ import { useAppTopBar } from '@/components/app-top-bar'
 import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import { ScheduledJobForm } from '@/components/scheduled-job-form'
-import { ViewOnlyPage } from '@/components/view-only'
+import { RoleLoadError, ViewOnlyPage } from '@/components/view-only'
 import { useCreateScheduledJob, useQueueScheduledJobs } from '@/hooks/use-queues'
 import { ApiError } from '@/lib/api'
 
@@ -22,7 +22,7 @@ function NewScheduledJobPage() {
   const navigate = useNavigate()
   const { data: scheduledJobs } = useQueueScheduledJobs(queueName)
   const createScheduledJobMutation = useCreateScheduledJob()
-  const { canOperate, isLoading: roleLoading } = useConnection()
+  const { canOperate, error: roleError } = useConnection()
 
   useEffect(() => {
     trackEvent(AnalyticsEvents.SCHEDULED_JOB_CREATED, {
@@ -66,7 +66,8 @@ function NewScheduledJobPage() {
 
   useAppTopBar(topBarConfig)
 
-  if (roleLoading) return null
+  if (canOperate === undefined && roleError) return <RoleLoadError message={roleError.message} />
+  if (canOperate === undefined) return null
   if (canOperate === false) {
     return (
       <ViewOnlyPage

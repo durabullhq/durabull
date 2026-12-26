@@ -23,6 +23,8 @@ describe('ScheduledJobForm', () => {
       />
     )
     expect(screen.getByLabelText('Job name')).toBeDisabled()
+    // The payload editor is no form control, so the disabled fieldset does not reach it.
+    expect(document.querySelector('.cm-content')).toHaveAttribute('aria-readonly', 'true')
     expect(
       screen.queryByRole('button', { name: /create scheduled job|save/i })
     ).not.toBeInTheDocument()

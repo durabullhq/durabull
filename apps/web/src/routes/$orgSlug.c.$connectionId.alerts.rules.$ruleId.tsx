@@ -6,6 +6,7 @@ import {
 } from '@/components/alerts/alert-rule-builder-v2'
 import { useConnection } from '@/components/connection-provider'
 import { Button } from '@/components/ui/button'
+import { RoleLoadError } from '@/components/view-only'
 import {
   useConnectionAlertRules,
   useLinearIntegration,
@@ -21,7 +22,7 @@ export const Route = createFileRoute('/$orgSlug/c/$connectionId/alerts/rules/$ru
 export function EditAlertRuleRoute() {
   const { orgSlug, connectionId, ruleId } = Route.useParams()
   const navigate = useNavigate()
-  const { currentConnection, canOperate, isLoading: roleLoading } = useConnection()
+  const { currentConnection, canOperate, error: roleError } = useConnection()
   const rulesQuery = useConnectionAlertRules(connectionId)
   const queuesQuery = useQueues({ pageSize: 100 })
   const updateRuleMutation = useUpdateAlertRule(connectionId)
@@ -29,7 +30,8 @@ export function EditAlertRuleRoute() {
   const linearIntegrationQuery = useLinearIntegration()
   const rule = (rulesQuery.data?.rules ?? []).find((candidate) => candidate.id === ruleId) ?? null
 
-  if (roleLoading || rulesQuery.isLoading) {
+  if (canOperate === undefined && roleError) return <RoleLoadError message={roleError.message} />
+  if (canOperate === undefined || rulesQuery.isLoading) {
     return <AlertRuleBuilderSkeleton />
   }
 

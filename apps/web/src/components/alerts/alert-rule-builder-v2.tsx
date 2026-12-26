@@ -185,10 +185,9 @@ export function AlertRuleBuilder({
   const [submitAttempted, setSubmitAttempted] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [lastTestResult, setLastTestResult] = useState<AlertTestResult | null>(null)
-  const [advancedOpen, setAdvancedOpen] = useState(
-    // Its toggle is disabled with the rest of the form.
-    () => readOnly || hasNonDefaultAdvancedValues(draft)
-  )
+  const [advancedOpen, setAdvancedOpen] = useState(() => hasNonDefaultAdvancedValues(draft))
+  // Its toggle is disabled with the rest of the form, also when the role changes meanwhile.
+  const showAdvanced = readOnly || advancedOpen
 
   const destinationsQuery = useAlertDestinations()
   const destinations = destinationsQuery.data?.destinations ?? EMPTY_DESTINATIONS
@@ -740,7 +739,7 @@ export function AlertRuleBuilder({
           tabIndex={-1}
           className="rounded-lg border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <Collapsible open={showAdvanced} onOpenChange={setAdvancedOpen}>
             <CollapsibleTrigger
               className="flex w-full items-center justify-between gap-3 rounded-lg px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               data-testid="alert-rule-advanced-trigger"
@@ -754,7 +753,7 @@ export function AlertRuleBuilder({
               <ChevronDown
                 className={cn(
                   'h-4 w-4 shrink-0 text-muted-foreground transition-transform',
-                  advancedOpen && 'rotate-180'
+                  showAdvanced && 'rotate-180'
                 )}
               />
             </CollapsibleTrigger>
