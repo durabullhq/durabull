@@ -43,11 +43,7 @@ export function changedFields(input: object, stored: object): string[] {
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 /** Refusals by role. Other 4xx answers (a typo, a plan limit) say nothing about who did what. */
-const REFUSAL_CODES = new Set([
-  'read_only_role',
-  'org_admin_required',
-  'billing_owner_required',
-])
+const REFUSAL_CODES = new Set(['read_only_role', 'org_admin_required', 'billing_owner_required'])
 
 /** The route that answered, as registered, for example `DELETE /api/connections/:id`. */
 function answeredRoute(c: Context): string | null {

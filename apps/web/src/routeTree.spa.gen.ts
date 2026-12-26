@@ -31,9 +31,9 @@ import { Route as SlackInstallRouteImport } from './routes/slack.install'
 import { Route as OrgSlugCConnectionIdRouteImport } from './routes/$orgSlug.c.$connectionId'
 import { Route as OrgSlugSettingsIndexRouteImport } from './routes/$orgSlug.settings.index'
 import { Route as OrgSlugSettingsAboutRouteImport } from './routes/$orgSlug.settings.about'
+import { Route as OrgSlugSettingsActivityRouteImport } from './routes/$orgSlug.settings.activity'
 import { Route as OrgSlugSettingsAppearanceRouteImport } from './routes/$orgSlug.settings.appearance'
 import { Route as OrgSlugSettingsAuthenticationRouteImport } from './routes/$orgSlug.settings.authentication'
-import { Route as OrgSlugSettingsActivityRouteImport } from './routes/$orgSlug.settings.activity'
 import { Route as OrgSlugSettingsBillingRouteImport } from './routes/$orgSlug.settings.billing'
 import { Route as OrgSlugSettingsConnectionsRouteImport } from './routes/$orgSlug.settings.connections'
 import { Route as OrgSlugSettingsDestinationsRouteImport } from './routes/$orgSlug.settings.destinations'
@@ -167,6 +167,11 @@ const OrgSlugSettingsAboutRoute = OrgSlugSettingsAboutRouteImport.update({
   path: '/about',
   getParentRoute: () => OrgSlugSettingsRoute,
 } as any)
+const OrgSlugSettingsActivityRoute = OrgSlugSettingsActivityRouteImport.update({
+  id: '/activity',
+  path: '/activity',
+  getParentRoute: () => OrgSlugSettingsRoute,
+} as any)
 const OrgSlugSettingsAppearanceRoute =
   OrgSlugSettingsAppearanceRouteImport.update({
     id: '/appearance',
@@ -177,12 +182,6 @@ const OrgSlugSettingsAuthenticationRoute =
   OrgSlugSettingsAuthenticationRouteImport.update({
     id: '/authentication',
     path: '/authentication',
-    getParentRoute: () => OrgSlugSettingsRoute,
-  } as any)
-const OrgSlugSettingsActivityRoute =
-  OrgSlugSettingsActivityRouteImport.update({
-    id: '/activity',
-    path: '/activity',
     getParentRoute: () => OrgSlugSettingsRoute,
   } as any)
 const OrgSlugSettingsBillingRoute = OrgSlugSettingsBillingRouteImport.update({
@@ -340,9 +339,9 @@ export interface FileRoutesByFullPath {
   '/$orgSlug/': typeof OrgSlugIndexRoute
   '/$orgSlug/c/$connectionId': typeof OrgSlugCConnectionIdRouteWithChildren
   '/$orgSlug/settings/about': typeof OrgSlugSettingsAboutRoute
+  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/appearance': typeof OrgSlugSettingsAppearanceRoute
   '/$orgSlug/settings/authentication': typeof OrgSlugSettingsAuthenticationRoute
-  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/billing': typeof OrgSlugSettingsBillingRoute
   '/$orgSlug/settings/connections': typeof OrgSlugSettingsConnectionsRoute
   '/$orgSlug/settings/destinations': typeof OrgSlugSettingsDestinationsRoute
@@ -386,9 +385,9 @@ export interface FileRoutesByTo {
   '/slack/install': typeof SlackInstallRoute
   '/$orgSlug': typeof OrgSlugIndexRoute
   '/$orgSlug/settings/about': typeof OrgSlugSettingsAboutRoute
+  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/appearance': typeof OrgSlugSettingsAppearanceRoute
   '/$orgSlug/settings/authentication': typeof OrgSlugSettingsAuthenticationRoute
-  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/billing': typeof OrgSlugSettingsBillingRoute
   '/$orgSlug/settings/connections': typeof OrgSlugSettingsConnectionsRoute
   '/$orgSlug/settings/destinations': typeof OrgSlugSettingsDestinationsRoute
@@ -435,9 +434,9 @@ export interface FileRoutesById {
   '/$orgSlug/': typeof OrgSlugIndexRoute
   '/$orgSlug/c/$connectionId': typeof OrgSlugCConnectionIdRouteWithChildren
   '/$orgSlug/settings/about': typeof OrgSlugSettingsAboutRoute
+  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/appearance': typeof OrgSlugSettingsAppearanceRoute
   '/$orgSlug/settings/authentication': typeof OrgSlugSettingsAuthenticationRoute
-  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/billing': typeof OrgSlugSettingsBillingRoute
   '/$orgSlug/settings/connections': typeof OrgSlugSettingsConnectionsRoute
   '/$orgSlug/settings/destinations': typeof OrgSlugSettingsDestinationsRoute
@@ -486,9 +485,9 @@ export interface FileRouteTypes {
     | '/$orgSlug/'
     | '/$orgSlug/c/$connectionId'
     | '/$orgSlug/settings/about'
+    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/appearance'
     | '/$orgSlug/settings/authentication'
-    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/billing'
     | '/$orgSlug/settings/connections'
     | '/$orgSlug/settings/destinations'
@@ -532,9 +531,9 @@ export interface FileRouteTypes {
     | '/slack/install'
     | '/$orgSlug'
     | '/$orgSlug/settings/about'
+    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/appearance'
     | '/$orgSlug/settings/authentication'
-    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/billing'
     | '/$orgSlug/settings/connections'
     | '/$orgSlug/settings/destinations'
@@ -580,9 +579,9 @@ export interface FileRouteTypes {
     | '/$orgSlug/'
     | '/$orgSlug/c/$connectionId'
     | '/$orgSlug/settings/about'
+    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/appearance'
     | '/$orgSlug/settings/authentication'
-    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/billing'
     | '/$orgSlug/settings/connections'
     | '/$orgSlug/settings/destinations'
@@ -777,6 +776,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugSettingsAboutRouteImport
       parentRoute: typeof OrgSlugSettingsRoute
     }
+    '/$orgSlug/settings/activity': {
+      id: '/$orgSlug/settings/activity'
+      path: '/activity'
+      fullPath: '/$orgSlug/settings/activity'
+      preLoaderRoute: typeof OrgSlugSettingsActivityRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
     '/$orgSlug/settings/appearance': {
       id: '/$orgSlug/settings/appearance'
       path: '/appearance'
@@ -789,13 +795,6 @@ declare module '@tanstack/react-router' {
       path: '/authentication'
       fullPath: '/$orgSlug/settings/authentication'
       preLoaderRoute: typeof OrgSlugSettingsAuthenticationRouteImport
-      parentRoute: typeof OrgSlugSettingsRoute
-    }
-    '/$orgSlug/settings/activity': {
-      id: '/$orgSlug/settings/activity'
-      path: '/activity'
-      fullPath: '/$orgSlug/settings/activity'
-      preLoaderRoute: typeof OrgSlugSettingsActivityRouteImport
       parentRoute: typeof OrgSlugSettingsRoute
     }
     '/$orgSlug/settings/billing': {
@@ -957,9 +956,9 @@ declare module '@tanstack/react-router' {
 
 interface OrgSlugSettingsRouteChildren {
   OrgSlugSettingsAboutRoute: typeof OrgSlugSettingsAboutRoute
+  OrgSlugSettingsActivityRoute: typeof OrgSlugSettingsActivityRoute
   OrgSlugSettingsAppearanceRoute: typeof OrgSlugSettingsAppearanceRoute
   OrgSlugSettingsAuthenticationRoute: typeof OrgSlugSettingsAuthenticationRoute
-  OrgSlugSettingsActivityRoute: typeof OrgSlugSettingsActivityRoute
   OrgSlugSettingsBillingRoute: typeof OrgSlugSettingsBillingRoute
   OrgSlugSettingsConnectionsRoute: typeof OrgSlugSettingsConnectionsRoute
   OrgSlugSettingsDestinationsRoute: typeof OrgSlugSettingsDestinationsRoute
@@ -971,9 +970,9 @@ interface OrgSlugSettingsRouteChildren {
 
 const OrgSlugSettingsRouteChildren: OrgSlugSettingsRouteChildren = {
   OrgSlugSettingsAboutRoute: OrgSlugSettingsAboutRoute,
+  OrgSlugSettingsActivityRoute: OrgSlugSettingsActivityRoute,
   OrgSlugSettingsAppearanceRoute: OrgSlugSettingsAppearanceRoute,
   OrgSlugSettingsAuthenticationRoute: OrgSlugSettingsAuthenticationRoute,
-  OrgSlugSettingsActivityRoute: OrgSlugSettingsActivityRoute,
   OrgSlugSettingsBillingRoute: OrgSlugSettingsBillingRoute,
   OrgSlugSettingsConnectionsRoute: OrgSlugSettingsConnectionsRoute,
   OrgSlugSettingsDestinationsRoute: OrgSlugSettingsDestinationsRoute,

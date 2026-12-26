@@ -214,11 +214,16 @@ describe('what is recorded', () => {
     // The same reading of the live route table as in viewer-permissions.test.ts.
     const live = new Set(
       app.routes
-        .filter((route) => !['GET', 'HEAD', 'OPTIONS', 'ALL'].includes(route.method))
+        .filter((route) => !['GET', 'HEAD', 'OPTIONS'].includes(route.method))
+        // Middleware takes `next`; an endpoint for every method does not.
+        .filter((route) => route.method !== 'ALL' || route.handler.length < 2)
         .map((route) => `${route.method} ${route.path}`)
     )
     // Not the signed-in API. Slack buttons record themselves, Stripe through "Plan changed".
     const otherAuthentication = [
+      'ALL /api/auth/*',
+      'ALL /ingest/*',
+      'ALL /mcp',
       'POST /api/telemetry/collect',
       'POST /api/telemetry/events',
       'POST /api/billing/webhook',
