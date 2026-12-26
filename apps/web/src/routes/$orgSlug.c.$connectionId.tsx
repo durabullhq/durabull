@@ -34,7 +34,7 @@ function ConnectionLayout() {
           connectionName={connection.name}
           reason={connection.suspended ? 'paused' : 'disabled'}
           showRulesLink={!onRules}
-          canManageConnection={canManage}
+          canManageConnection={canManage === true}
         />
         {onRules ? <Outlet /> : null}
       </div>

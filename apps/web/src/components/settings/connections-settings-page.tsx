@@ -126,8 +126,10 @@ export function ConnectionsSettingsPage({
   createFromSearch?: boolean
 }) {
   const { envConnections } = useAppMode()
-  const { connections, canManage, isLoading, error } = useConnection()
-  const canEdit = canManage && !envConnections
+  const { connections, canManage, error } = useConnection()
+  // Unknown role and unknown list are the same state: nothing has loaded yet.
+  const isLoading = canManage === undefined
+  const canEdit = canManage === true && !envConnections
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
   const [editingConnection, setEditingConnection] = useState<RedisConnection | null>(null)
   const [deletingConnection, setDeletingConnection] = useState<RedisConnection | null>(null)
@@ -209,10 +211,7 @@ export function ConnectionsSettingsPage({
     .join(' · ')
 
   const addButton = !envConnections ? (
-    <AdminActions
-      canManage={isLoading ? undefined : canManage}
-      note="Only owners and admins can change connections."
-    >
+    <AdminActions canManage={canManage} note="Only owners and admins can change connections.">
       <div className="flex items-center gap-3">
         <CapacityCount limit="connections.enabled" />
         <Button onClick={openCreateDialog} size="xs" data-testid="add-connection-button">
@@ -284,7 +283,7 @@ export function ConnectionsSettingsPage({
                   key={connection.id}
                   connection={connection}
                   readOnly={!canEdit}
-                  canViewSecrets={canManage}
+                  canViewSecrets={canManage === true}
                   onEdit={() => setEditingConnection(connection)}
                   onDelete={() => setDeletingConnection(connection)}
                 />

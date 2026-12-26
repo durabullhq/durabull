@@ -14,7 +14,7 @@ const EXPLANATION =
  * Nothing for everyone else, and nothing until the role is known.
  */
 export function ViewOnlyBadge() {
-  if (!useConnection().isReadOnly) return null
+  if (useConnection().canOperate !== false) return null
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip>

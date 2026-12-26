@@ -30,7 +30,7 @@ function ScheduledJobDetailPage() {
   const navigate = useNavigate()
   const { data, isLoading, error } = useScheduledJob(queueName, schedulerId)
   const updateScheduledJobMutation = useUpdateScheduledJob()
-  const { isReadOnly, isLoading: roleLoading } = useConnection()
+  const { canOperate, isLoading: roleLoading } = useConnection()
 
   const handleBack = useCallback(() => {
     navigate({
@@ -179,7 +179,7 @@ function ScheduledJobDetailPage() {
       existingSchedulerIds={[schedulerId]}
       isSubmitting={updateScheduledJobMutation.isPending}
       onCancel={handleBack}
-      readOnly={isReadOnly}
+      readOnly={canOperate === false}
       onSubmit={async (payload) => {
         try {
           const result = await updateScheduledJobMutation.mutateAsync({

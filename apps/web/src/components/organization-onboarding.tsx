@@ -83,7 +83,11 @@ export function OrganizationOnboarding({
   const { canManage: canManageConnections } = useConnection()
   const { user } = useAuth()
   const { data: activeOrg } = useActiveOrganization()
-  const { data: members = [], isLoading: membersLoading } = useOrganizationMembers()
+  const {
+    data: members = [],
+    isLoading: membersLoading,
+    isError: membersFailed,
+  } = useOrganizationMembers()
   const { data: invitations = [], isLoading: invitationsLoading } = useOrganizationInvitations()
   const inviteMember = useInviteMember()
   const canInviteViewers = useEntitlement().can('members.viewer_role')
@@ -183,7 +187,7 @@ export function OrganizationOnboarding({
     }
   }
 
-  const askAdmin = !envConnections && !canManageConnections
+  const askAdmin = !envConnections && canManageConnections === false
   // Steps are numbered only when there is more than one of them.
   const numbered = !isAuthless
 
@@ -291,7 +295,9 @@ export function OrganizationOnboarding({
                 <p className="text-[13px] leading-5 text-muted-foreground">
                   {membersLoading
                     ? 'Loading team permissions…'
-                    : 'Only owners and admins can invite members to this organization.'}{' '}
+                    : membersFailed
+                      ? 'Team permissions could not be loaded.'
+                      : 'Only owners and admins can invite members to this organization.'}{' '}
                   <Link
                     to="/$orgSlug/team"
                     params={{ orgSlug }}

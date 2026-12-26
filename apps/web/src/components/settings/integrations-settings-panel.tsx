@@ -48,11 +48,14 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
     setLinearTeamId(linearIntegration?.defaultTeamId ?? '')
   }, [linearIntegration?.defaultTeamId])
 
-  const linearState = !linearIntegration
-    ? ({ label: 'Not connected', variant: 'neutral' } as const)
-    : linearIntegration.validationStatus === 'valid'
-      ? ({ label: 'Connected', variant: 'success' } as const)
-      : ({ label: 'Needs attention', variant: 'warning' } as const)
+  const linearFailed = !linearIntegrationQuery.data && linearIntegrationQuery.isError
+  const linearState = linearFailed
+    ? ({ label: 'Status unknown', variant: 'warning' } as const)
+    : !linearIntegration
+      ? ({ label: 'Not connected', variant: 'neutral' } as const)
+      : linearIntegration.validationStatus === 'valid'
+        ? ({ label: 'Connected', variant: 'success' } as const)
+        : ({ label: 'Needs attention', variant: 'warning' } as const)
 
   return (
     <SettingsPage
@@ -75,12 +78,23 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
                     <span className="ml-1.5 font-mono">{linearIntegration.scopes}</span>
                   ) : null}
                 </>
+              ) : linearFailed ? (
+                'The Linear status could not be loaded.'
               ) : (
                 'Open a Linear issue when an alert fires.'
               )}
             </p>
           </div>
-          {!linearIntegration ? (
+          {linearFailed ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => void linearIntegrationQuery.refetch()}
+            >
+              Try again
+            </Button>
+          ) : !linearIntegration ? (
             <AdminActions
               canManage={canManageLinear}
               note="Ask an owner or admin to connect Linear."
@@ -222,7 +236,7 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
       </Panel>
 
       <ConfirmDialog
-        open={confirmingRemove}
+        open={confirmingRemove && canManageLinear !== false}
         onOpenChange={setConfirmingRemove}
         title="Remove Linear"
         description="Alert rules that create Linear issues stop doing so until Linear is connected again."

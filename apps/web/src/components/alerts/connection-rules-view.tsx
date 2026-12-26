@@ -257,7 +257,7 @@ function RulesTable({
   mutatingRuleId: string | null
   /** Only turning rules off and deleting them is possible on this connection. */
   housekeepingOnly: boolean
-  canOperate: boolean
+  canOperate: boolean | undefined
   onRowOpen: (ruleId: string) => void
   onToggleRule: (rule: AlertRuleRecord, enabled: boolean) => void
   onDuplicateRule: (rule: AlertRuleRecord) => void

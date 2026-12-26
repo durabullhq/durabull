@@ -54,7 +54,7 @@ interface FailedAttemptsProps {
   backoff?: BackoffConfig
   status?: string
   /** Whether recorded stack traces can be deleted. */
-  canClear: boolean
+  canClear?: boolean
   className?: string
 }
 

@@ -21,7 +21,7 @@ export const Route = createFileRoute('/$orgSlug/c/$connectionId/alerts/rules/$ru
 export function EditAlertRuleRoute() {
   const { orgSlug, connectionId, ruleId } = Route.useParams()
   const navigate = useNavigate()
-  const { currentConnection, isReadOnly, isLoading: roleLoading } = useConnection()
+  const { currentConnection, canOperate, isLoading: roleLoading } = useConnection()
   const rulesQuery = useConnectionAlertRules(connectionId)
   const queuesQuery = useQueues({ pageSize: 100 })
   const updateRuleMutation = useUpdateAlertRule(connectionId)
@@ -73,7 +73,7 @@ export function EditAlertRuleRoute() {
       connectionName={currentConnection?.name}
       availableQueues={(queuesQuery.data?.queues ?? []).map((queue) => queue.name)}
       rule={rule}
-      readOnly={isReadOnly}
+      readOnly={canOperate === false}
       isSaving={updateRuleMutation.isPending}
       isTesting={testRuleMutation.isPending}
       linearIntegrationConfigured={

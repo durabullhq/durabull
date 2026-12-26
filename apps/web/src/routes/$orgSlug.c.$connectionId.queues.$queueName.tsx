@@ -801,7 +801,7 @@ function QueueDetailPage() {
   const isJobsList = section === 'jobs' && tab === 'jobs'
   const scheduledTotal = scheduledJobs?.total ?? 0
   const jobsTotal = jobsData?.pages[0]?.total ?? 0
-  const hasSelection = canOperate && selectedJobs.size > 0
+  const hasSelection = canOperate === true && selectedJobs.size > 0
   const selectionHasScheduledJobs = Array.from(selectedJobs).some((id) => id.startsWith('repeat:'))
   const timezone = getTimezoneAbbreviation()
   const warnings = metrics?.warnings ?? []

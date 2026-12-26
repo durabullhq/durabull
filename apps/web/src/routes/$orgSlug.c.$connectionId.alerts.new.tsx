@@ -33,14 +33,14 @@ export function CreateAlertRuleRoute() {
   const { orgSlug, connectionId } = Route.useParams()
   const { template, from } = Route.useSearch()
   const navigate = useNavigate()
-  const { currentConnection, isReadOnly, isLoading: roleLoading } = useConnection()
+  const { currentConnection, canOperate, isLoading: roleLoading } = useConnection()
   const queuesQuery = useQueues({ pageSize: 100 })
   const createRuleMutation = useCreateAlertRule(connectionId)
   const linearIntegrationQuery = useLinearIntegration()
   const rulesQuery = useConnectionAlertRules(from ? connectionId : undefined)
   const entitlement = useEntitlement()
 
-  if (isReadOnly) {
+  if (canOperate === false) {
     return (
       <ViewOnlyPage
         title="You cannot create alert rules"

@@ -278,7 +278,7 @@ function OrgFeedCalmEmptyState({
 }: {
   orgSlug: string
   connections: Array<{ id: string; name: string }>
-  canOperate: boolean
+  canOperate: boolean | undefined
 }) {
   return (
     <EmptyState

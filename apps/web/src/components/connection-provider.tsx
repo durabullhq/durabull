@@ -15,12 +15,16 @@ interface ConnectionContextValue {
   connections: Connection[]
   currentConnection: Connection | null
   setCurrentConnection: (connection: Connection) => void
-  /** Owners and admins may add, change and delete connections. False until the role is known. */
-  canManage: boolean
-  /** May retry jobs, pause queues, edit alert rules and so on. False until the role is known. */
-  canOperate: boolean
-  /** The role is known to be a viewer's: say so, rather than only leaving controls out. */
-  isReadOnly: boolean
+  /**
+   * Owners and admins may add, change and delete connections. Undefined until
+   * the list has loaded: only `false` means the user is a member who may not.
+   */
+  canManage: boolean | undefined
+  /**
+   * May retry jobs, pause queues, edit alert rules and so on. Undefined until
+   * the list has loaded: only `false` means the user is a viewer, who may not.
+   */
+  canOperate: boolean | undefined
   isLoading: boolean
   error: Error | null
 }
@@ -69,9 +73,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     enabled: isAuthless || isAuthenticated,
   })
   const connections = data?.connections ?? NO_CONNECTIONS
-  const canManage = data?.canManage ?? false
-  const canOperate = data?.canOperate ?? false
-  const isReadOnly = data?.canOperate === false
+  const canManage = data?.canManage
+  const canOperate = data?.canOperate
 
   // Determine current connection from URL or default
   const currentConnection = useMemo(() => {
@@ -117,20 +120,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       setCurrentConnection,
       canManage,
       canOperate,
-      isReadOnly,
       isLoading,
       error,
     }),
-    [
-      connections,
-      currentConnection,
-      setCurrentConnection,
-      canManage,
-      canOperate,
-      isReadOnly,
-      isLoading,
-      error,
-    ]
+    [connections, currentConnection, setCurrentConnection, canManage, canOperate, isLoading, error]
   )
 
   return <ConnectionContext.Provider value={value}>{children}</ConnectionContext.Provider>

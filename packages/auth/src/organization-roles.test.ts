@@ -147,6 +147,83 @@ describe('organization role changes through Better Auth', () => {
     })
   }
 
+  it('does not honour a multi-role invitation stored before the check existed', async () => {
+    const db = await getDb()
+    const pendingInvite = async (email: string, role: string) => {
+      const id = `invite-${role}`
+      const [owner] = await db.select().from(user).where(eq(user.email, 'owner@example.com'))
+      await db.insert(invitation).values({
+        id,
+        organizationId,
+        email,
+        role,
+        status: 'pending',
+        expiresAt: new Date(Date.now() + 60_000),
+        inviterId: owner.id,
+      })
+      return id
+    }
+    const row = async (id: string) =>
+      (await db.select().from(invitation).where(eq(invitation.id, id)))[0]
+
+    for (const role of ['admin,owner', 'owner ']) {
+      const id = await pendingInvite('outsider@example.com', role)
+      const before = await row(id)
+
+      // Resending keeps the stored role even though the request names a harmless one.
+      const resend = await request(
+        '/organization/invite-member',
+        { email: 'Outsider@example.com', role: 'member', organizationId, resend: true },
+        'admin'
+      )
+      expect(resend.status).toBe(400)
+      expect(((await resend.json()) as { code: string }).code).toBe('invalid_invitation_role')
+      expect((await row(id)).expiresAt).toEqual(before.expiresAt)
+
+      const accept = await request(
+        '/organization/accept-invitation',
+        { invitationId: id },
+        'outsider'
+      )
+      expect(accept.status).toBe(400)
+      expect(((await accept.json()) as { code: string }).code).toBe('invalid_invitation_role')
+      expect((await row(id)).status).toBe('pending')
+      expect(await db.select().from(member)).toHaveLength(3)
+
+      // The way out that the message names.
+      const cancel = await request('/organization/cancel-invitation', { invitationId: id }, 'admin')
+      expect(cancel.status).toBe(200)
+    }
+  })
+
+  it('refuses new invitations with several roles, which nobody could accept', async () => {
+    const invite = await request(
+      '/organization/invite-member',
+      { email: 'new@example.com', role: ['admin', 'member'], organizationId },
+      'owner'
+    )
+    expect(invite.status).toBe(400)
+  })
+
+  it('still sends, resends and accepts an invitation with one role', async () => {
+    const invite = (resend?: boolean) =>
+      request(
+        '/organization/invite-member',
+        { email: 'outsider@example.com', role: 'member', organizationId, resend },
+        'admin'
+      )
+    const sent = await invite()
+    expect(sent.status).toBe(200)
+    expect((await invite(true)).status).toBe(200)
+    const { id } = (await sent.json()) as { id: string }
+    const accept = await request(
+      '/organization/accept-invitation',
+      { invitationId: id },
+      'outsider'
+    )
+    expect(accept.status).toBe(200)
+  })
+
   it('still accepts single roles and lists of roles from people allowed to grant them', async () => {
     const promote = (role: unknown, as: string) =>
       request(

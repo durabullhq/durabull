@@ -1,4 +1,5 @@
 import {
+  and,
   authSchema,
   eq,
   getDb,
@@ -19,7 +20,7 @@ import {
 } from '@durabull/mcp/auth'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
-import { APIError, createAuthMiddleware } from 'better-auth/api'
+import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api'
 import { mcp, organization } from 'better-auth/plugins'
 import { MCP_OAUTH_CONSENT_PATH } from './mcp-consent'
 import { organizationAccess } from './organization-access'
@@ -74,6 +75,9 @@ const onAPIError = {
   },
 }
 
+/** One role, as opposed to several joined by commas or a name with spaces around it. */
+const ROLE_NAME = /^[\w-]+$/
+
 /**
  * Better Auth checks "may this caller grant owner?" by comparing each submitted
  * role as a whole, then stores the text, which is later split on commas and
@@ -100,6 +104,55 @@ const rejectAmbiguousRoles = createAuthMiddleware(async (ctx) => {
       code: 'invalid_role',
     })
   }
+})
+
+/**
+ * Invitations stored before roles were checked may still say "admin,owner", and
+ * accepting one copies that text into the membership. Once stored it looks the
+ * same as an allowed list, so an invitation may only carry one role.
+ */
+function assertSingleInvitationRole(role: string) {
+  if (ROLE_NAME.test(role)) return
+  throw new APIError('BAD_REQUEST', {
+    message:
+      'This invitation holds more than one role, so it can no longer be used. Ask an organization owner or admin to cancel it and send a new one.',
+    code: 'invalid_invitation_role',
+  })
+}
+
+/** Resending keeps the stored role, whatever the request says, and runs no invitation hook. */
+const rejectAmbiguousInvitations = createAuthMiddleware(async (ctx) => {
+  if (ctx.path !== '/organization/invite-member') return
+  const { role, resend, email } = ctx.body ?? {}
+  if (Array.isArray(role)) assertSingleInvitationRole(role.join(','))
+  if (!resend || typeof email !== 'string') return
+  const session = await getSessionFromCtx(ctx)
+  if (!session) return
+  const organizationId = ctx.body.organizationId ?? session.session.activeOrganizationId
+  if (typeof organizationId !== 'string') return
+  const { invitation, member } = organizationSchema
+  const db = await getDb()
+  // Joined to the caller's membership, so outsiders learn nothing about invitations.
+  const pending = await db
+    .select({ role: invitation.role })
+    .from(invitation)
+    .innerJoin(
+      member,
+      and(eq(member.organizationId, invitation.organizationId), eq(member.userId, session.user.id))
+    )
+    .where(
+      and(
+        eq(invitation.organizationId, organizationId),
+        eq(invitation.email, email.toLowerCase()),
+        eq(invitation.status, 'pending')
+      )
+    )
+  for (const stored of pending) assertSingleInvitationRole(stored.role ?? '')
+})
+
+const beforeAuthRequest = createAuthMiddleware(async (ctx) => {
+  await rejectAmbiguousRoles(ctx)
+  await rejectAmbiguousInvitations(ctx)
 })
 
 /**
@@ -217,7 +270,7 @@ export async function createAuth(options?: CreateAuthOptions) {
     }),
     logger: customLogger,
     onAPIError,
-    hooks: { before: rejectAmbiguousRoles },
+    hooks: { before: beforeAuthRequest },
     baseURL: options?.baseURL,
     trustedOrigins: options?.trustedOrigins ?? [env.APP_BASE_URL],
     emailAndPassword: {
@@ -333,6 +386,7 @@ export async function createAuth(options?: CreateAuthOptions) {
             })
           },
           beforeAcceptInvitation: async ({ invitation, user }) => {
+            assertSingleInvitationRole(invitation.role)
             await options?.organizationPolicy?.beforeAcceptInvitation?.({
               organizationId: invitation.organizationId,
               invitationId: invitation.id,

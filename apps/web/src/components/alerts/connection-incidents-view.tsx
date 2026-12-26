@@ -317,7 +317,7 @@ function NoOpenIncidentsState({
   orgSlug: string
   connectionId: string
   hasRules: boolean
-  canOperate: boolean
+  canOperate: boolean | undefined
 }) {
   return (
     <EmptyState

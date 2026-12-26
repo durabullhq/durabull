@@ -672,6 +672,8 @@ export function AlertRuleBuilder({
             connectionId={connectionId}
             destinations={destinations}
             destinationsLoading={destinationsQuery.isLoading}
+            destinationsFailed={!destinationsQuery.data && destinationsQuery.isError}
+            canManageDestinations={destinationsQuery.data?.canManage}
             linearIntegrationConfigured={linearIntegrationConfigured}
             fieldError={fieldError}
             markTouched={markTouched}
@@ -904,6 +906,8 @@ function NotifyPanelBody({
   connectionId,
   destinations,
   destinationsLoading,
+  destinationsFailed,
+  canManageDestinations,
   linearIntegrationConfigured,
   fieldError,
   markTouched,
@@ -914,6 +918,8 @@ function NotifyPanelBody({
   connectionId: string
   destinations: AlertDestinationRecord[]
   destinationsLoading: boolean
+  destinationsFailed: boolean
+  canManageDestinations: boolean | undefined
   linearIntegrationConfigured: boolean
   fieldError: (field: AlertRuleDraftField) => string | undefined
   markTouched: (field: AlertRuleDraftField) => void
@@ -957,13 +963,16 @@ function NotifyPanelBody({
           selectedDestinationIds={selectedDestinationIds}
           onSelectedDestinationIdsChange={setSelectedDestinationIds}
           isLoading={destinationsLoading}
+          loadFailed={destinationsFailed}
+          canManage={canManageDestinations}
         />
         {fieldError('routes') ? (
           <p className="text-sm text-status-danger">{fieldError('routes')}</p>
         ) : null}
         <p className="text-xs leading-5 text-muted-foreground">
-          Destinations are shared across rules. Manage them under Alerts → Destinations; edits apply
-          to every rule that routes to them.
+          {canManageDestinations === false
+            ? 'Destinations are shared across rules. Only owners and admins can change them.'
+            : 'Destinations are shared across rules. Manage them under Alerts → Destinations; edits apply to every rule that routes to them.'}
         </p>
       </div>
 

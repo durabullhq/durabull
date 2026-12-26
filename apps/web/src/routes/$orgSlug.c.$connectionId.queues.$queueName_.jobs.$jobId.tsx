@@ -1047,7 +1047,7 @@ function LogViewer({
 }: {
   queueName: string
   jobId: string
-  canClear: boolean
+  canClear?: boolean
 }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [expandedLineNumbers, setExpandedLineNumbers] = useState<Set<number>>(new Set())

@@ -22,7 +22,7 @@ function NewScheduledJobPage() {
   const navigate = useNavigate()
   const { data: scheduledJobs } = useQueueScheduledJobs(queueName)
   const createScheduledJobMutation = useCreateScheduledJob()
-  const { isReadOnly, isLoading: roleLoading } = useConnection()
+  const { canOperate, isLoading: roleLoading } = useConnection()
 
   useEffect(() => {
     trackEvent(AnalyticsEvents.SCHEDULED_JOB_CREATED, {
@@ -67,7 +67,7 @@ function NewScheduledJobPage() {
   useAppTopBar(topBarConfig)
 
   if (roleLoading) return null
-  if (isReadOnly) {
+  if (canOperate === false) {
     return (
       <ViewOnlyPage
         title="You cannot create schedules"
