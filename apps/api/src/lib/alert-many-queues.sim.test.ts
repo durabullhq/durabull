@@ -573,11 +573,13 @@ describe('one rule for many queues', () => {
     it('one channel refuses while another is still retried, for missed schedules', async () => {
       const { id } = await destination('email')
       const working = 'working@example.test'
+      // Its own, because the sweep also retries what earlier tests left for `DEAD`.
+      const retried = 'retried@example.test'
       const simulation = await setUp(10, {
         type: 'schedule_missed',
         config: { graceMinutes: 5 },
         notificationChannels: [
-          { type: 'email', target: DEAD },
+          { type: 'email', target: retried },
           { type: 'email', target: working },
           { type: 'destination', destinationId: id },
         ],
@@ -586,7 +588,7 @@ describe('one rule for many queues', () => {
       for (const [name, queue] of queues) missesRun(queue, name)
       for (let index = 0; index < 5; index += 1) expect(await poll()).toEqual([])
       const reached: Array<{ to: string; queueName: string; summary: string }> = []
-      dead = new Set([DEAD, 'a@example.test'])
+      dead = new Set([retried, 'a@example.test'])
       for (let index = 0; index < 3; index += 1) reached.push(...(await poll()))
       const byChannel = (to: string) => reached.filter((mail) => mail.to === to)
       expect(byChannel(working)).toHaveLength(4)
@@ -612,7 +614,7 @@ describe('one rule for many queues', () => {
       // What was announced must stay, or the next schedule that goes late is not told as news.
       expect(context.announcement).toBeDefined()
 
-      dead = new Set([DEAD])
+      dead = new Set([retried])
       for (let index = 0; index < 6; index += 1) {
         const messages = await poll()
         expect(messages.length).toBeLessThanOrEqual(3)
@@ -633,8 +635,8 @@ describe('one rule for many queues', () => {
       sent = []
       await sweepLater(sweep, 24 * 60)
       reached.push(...sent)
-      expect(named(DEAD)).toEqual(all)
-      const own = byChannel(DEAD).filter((mail) => mail.summary.includes(carrier.queueName))
+      expect(named(retried)).toEqual(all)
+      const own = byChannel(retried).filter((mail) => mail.summary.includes(carrier.queueName))
       expect(own.map((mail) => mail.summary)).toEqual([cut?.summary ?? ''])
     }, 60_000)
 
