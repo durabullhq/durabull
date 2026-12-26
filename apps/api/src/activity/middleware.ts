@@ -47,7 +47,6 @@ const REFUSAL_CODES = new Set([
   'read_only_role',
   'org_admin_required',
   'billing_owner_required',
-  'not_a_member',
 ])
 
 /** The route that answered, as registered, for example `DELETE /api/connections/:id`. */
