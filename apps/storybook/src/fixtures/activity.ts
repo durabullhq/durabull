@@ -48,7 +48,6 @@ const samples: Partial<ActivityEntry>[] = [
     sourceLabel: 'Service account',
     actorId: 'demo-bot',
     actorName: 'Nightly recovery',
-    clientName: 'Nightly recovery',
     action: 'queue.paused',
     label: 'Paused queue',
     outcome: 'refused',

@@ -365,8 +365,9 @@ function Field({ id, label, children }: { id: string; label: string; children: R
 
 function EntriesTable({ entries }: { entries: ActivityEntry[] }) {
   return (
-    <Table>
-      {/* On a phone the first two columns move under the action, so nothing scrolls sideways. */}
+    // On a phone the first two columns move under the action, and the fixed layout wraps or
+    // shortens long names instead of widening the table.
+    <Table className="table-fixed md:table-auto">
       <TableHeader className="hidden md:table-header-group">
         <TableRow className="hover:bg-transparent">
           <TableHead>Time</TableHead>

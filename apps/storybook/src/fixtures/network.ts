@@ -276,7 +276,11 @@ function readFixture(path: string, url: URL): unknown {
             })),
     }
   if (path.startsWith('/connections/')) return { connection: connections[0], ...connections[0] }
-  if (path === '/team/members') return { members: list(members) }
+  if (path === '/team/members') {
+    // The person looking is always a member, also of an otherwise empty organization.
+    const [self, ...others] = members
+    return { members: [isViewer ? { ...self, role: 'viewer' } : self, ...list(others)] }
+  }
   // The entitlement lookup is a subset of the overview, so one fixture serves both.
   if (path === '/billing' || path === '/billing/entitlement') return scenarioOverview()
   if (path === '/billing/invoices') return state === 'empty' ? { invoices: [] } : billingInvoices
