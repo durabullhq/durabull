@@ -18,6 +18,7 @@ import {
 } from '@durabull/mcp/auth'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { mcp, organization } from 'better-auth/plugins'
 import { MCP_OAUTH_CONSENT_PATH } from './mcp-consent'
 
@@ -70,6 +71,25 @@ const onAPIError = {
     console.error('[Better Auth] API Error:', error)
   },
 }
+
+/**
+ * Better Auth checks "may this caller grant owner?" by comparing each submitted
+ * role as a whole, then stores the text, which is later split on commas and
+ * trimmed. So "admin,owner" or "owner " passes its check and an admin becomes an
+ * owner. Several roles must be sent as a list, one name per item, which it does
+ * check correctly.
+ */
+const rejectAmbiguousRoles = createAuthMiddleware(async (ctx) => {
+  if (!ctx.path.startsWith('/organization/')) return
+  const role: unknown = ctx.body?.role
+  if (role === undefined) return
+  const names: unknown[] = Array.isArray(role) ? role : [role]
+  if (names.every((name) => typeof name === 'string' && /^[\w-]+$/.test(name))) return
+  throw new APIError('BAD_REQUEST', {
+    message: 'Send each role as a single name, or several roles as a list.',
+    code: 'invalid_role',
+  })
+})
 
 /**
  * Data passed to the sendInvitationEmail callback by better-auth's organization plugin.
@@ -177,6 +197,7 @@ export async function createAuth(options?: CreateAuthOptions) {
     }),
     logger: customLogger,
     onAPIError,
+    hooks: { before: rejectAmbiguousRoles },
     baseURL: options?.baseURL,
     trustedOrigins: options?.trustedOrigins ?? [env.APP_BASE_URL],
     emailAndPassword: {

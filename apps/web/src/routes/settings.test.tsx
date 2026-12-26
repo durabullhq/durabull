@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  canManage: true as boolean | undefined,
   connectLinearIntegrationMutateAsync: vi.fn(),
   deleteLinearIntegrationMutateAsync: vi.fn(),
   linearIntegration: null as null | {
@@ -23,7 +24,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/hooks/use-alerts', () => ({
-  useLinearIntegration: () => ({ data: { integration: mocks.linearIntegration } }),
+  useLinearIntegration: () => ({
+    data:
+      mocks.canManage === undefined
+        ? undefined
+        : { integration: mocks.linearIntegration, canManage: mocks.canManage },
+  }),
   useConnectLinearIntegration: () => ({
     mutateAsync: mocks.connectLinearIntegrationMutateAsync,
     isPending: false,
@@ -72,6 +78,7 @@ import { IntegrationsSettingsPanel } from '@/components/settings/integrations-se
 
 describe('IntegrationsSettingsPanel', () => {
   beforeEach(() => {
+    mocks.canManage = true
     mocks.connectLinearIntegrationMutateAsync.mockReset()
     mocks.connectLinearIntegrationMutateAsync.mockResolvedValue({
       authorizationUrl: 'https://linear.app/oauth/authorize?state=test',
@@ -80,6 +87,43 @@ describe('IntegrationsSettingsPanel', () => {
     mocks.linearIntegration = null
     mocks.saveLinearIntegrationMutateAsync.mockReset()
     mocks.testLinearIntegrationMutateAsync.mockReset()
+  })
+
+  it('shows members who can connect Linear instead of a button that would be refused', () => {
+    mocks.canManage = false
+    render(<IntegrationsSettingsPanel orgSlug="acme" />)
+    expect(screen.getByText('Ask an owner or admin to connect Linear.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /connect linear/i })).not.toBeInTheDocument()
+  })
+
+  it('shows neither the button nor the note until the role is known', () => {
+    mocks.canManage = undefined
+    render(<IntegrationsSettingsPanel orgSlug="acme" />)
+    expect(screen.queryByRole('button', { name: /connect linear/i })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('admin-only-note')).not.toBeInTheDocument()
+  })
+
+  it('lets members test Linear but not change or remove it', () => {
+    mocks.canManage = false
+    mocks.linearIntegration = {
+      id: 'linear-1',
+      connected: true,
+      validationStatus: 'valid',
+      scopes: 'read issues:create',
+      linearOrganizationName: 'Acme',
+      defaultTeamId: 'INTAKE',
+      defaultProjectId: null,
+      defaultLabelIds: [],
+      defaultAssigneeId: null,
+      defaultStateId: null,
+      defaultPriority: null,
+      lastValidatedAt: null,
+    }
+    render(<IntegrationsSettingsPanel orgSlug="acme" />)
+    expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save defaults' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /default linear team/i })).toBeDisabled()
   })
 
   it('shows the Linear connect action before OAuth is configured', async () => {

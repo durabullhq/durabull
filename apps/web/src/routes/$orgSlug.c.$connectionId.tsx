@@ -18,7 +18,7 @@ function isAlertRulesPath(pathname: string): boolean {
 
 function ConnectionLayout() {
   const { orgSlug, connectionId } = Route.useParams()
-  const { connections } = useConnection()
+  const { connections, canManage } = useConnection()
   const pathname = useLocation({ select: (location) => location.pathname })
   const connection = connections.find((candidate) => candidate.id === connectionId)
 
@@ -34,6 +34,7 @@ function ConnectionLayout() {
           connectionName={connection.name}
           reason={connection.suspended ? 'paused' : 'disabled'}
           showRulesLink={!onRules}
+          canManageConnection={canManage}
         />
         {onRules ? <Outlet /> : null}
       </div>

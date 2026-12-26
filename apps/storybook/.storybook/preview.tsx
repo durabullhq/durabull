@@ -3,6 +3,7 @@ import { CatalogProvider } from '../src/catalog-provider'
 import { controlledStory } from '../src/controlled-story'
 import {
   setBillingScenario,
+  setCanManageOrganization,
   setFixtureState,
   setSlackFixture,
   setUpdateAvailable,
@@ -27,6 +28,7 @@ const preview: Preview = {
       setFixtureState(parameters.fixtureState ?? 'ready')
       setUpdateAvailable(parameters.updateAvailable === true)
       setBillingScenario(parameters.billingScenario ?? 'team')
+      setCanManageOrganization(parameters.canManageOrganization ?? true)
       setSlackFixture(parameters.slackFixture ?? 'connected')
       setSignedIn(parameters.signedIn !== false)
       setDesktop(parameters.desktop === true)

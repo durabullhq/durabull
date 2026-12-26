@@ -19,6 +19,19 @@ Typical roles surfaced in the UI:
 - Admin
 - Member
 
+| Action | Owner | Admin | Member |
+| --- | --- | --- | --- |
+| Use queues, jobs, schedulers and alert rules | Yes | Yes | Yes |
+| Send a test to an alert destination or integration | Yes | Yes | Yes |
+| Add, test, change or delete Redis connections, and see their URLs | Yes | Yes | No |
+| Add, change or delete alert destinations and webhook signing secrets | Yes | Yes | No |
+| Connect, change or disconnect Slack and Linear | Yes | Yes | No |
+| Manage service accounts | Yes | Yes | No |
+| Invite and remove members | Yes | Yes | No |
+| Manage billing | Yes | No | No |
+
+A role change takes effect on the member's next request; they do not have to sign in again.
+
 Use least privilege by default and reserve owner/admin for operational and governance responsibilities.
 
 ## Invitation email setup

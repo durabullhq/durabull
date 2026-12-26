@@ -1,6 +1,6 @@
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter } from '@tanstack/react-router'
-import { isSettledError } from './lib/api'
+import { ApiError, isSettledError } from './lib/api'
 import { isStartBuild } from './lib/start-config'
 import { marketingRewrite } from './marketing/lib/hosts'
 import { routeTree } from './routeTree.gen'
@@ -62,6 +62,13 @@ export function getRouter() {
     mutationCache: new MutationCache({
       onSuccess: (_data, _variables, _context, mutation) => {
         if (mutation.meta?.affectsPlanUsage) refreshPlanState()
+      },
+      onError: (error) => {
+        // The role changed after the page loaded: refetch it, so the controls
+        // that were just refused go away.
+        if (error instanceof ApiError && error.code === 'org_admin_required') {
+          void queryClient.invalidateQueries()
+        }
       },
     }),
     defaultOptions: {

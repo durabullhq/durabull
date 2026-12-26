@@ -145,6 +145,42 @@ describe('AlertDestinationsPage', () => {
     })
   })
 
+  it('lets members see and test destinations but not change them', async () => {
+    useAlertDestinationsMock.mockReturnValue({
+      data: { destinations: [buildDestination()], canManage: false },
+      isLoading: false,
+      isError: false,
+      refetch: refetchMock,
+    })
+    render(<AlertDestinationsPage />)
+    expect(screen.getByText('Only owners and admins can change destinations.')).toBeInTheDocument()
+    for (const name of [/add destination/i, 'Edit', 'Delete']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Test' }))
+    expect(testMutateAsyncMock).toHaveBeenCalledWith('dest-1')
+  })
+
+  it('tells members of an organization without destinations who can add one', () => {
+    useAlertDestinationsMock.mockReturnValue({
+      data: { destinations: [], canManage: false },
+      isLoading: false,
+      isError: false,
+      refetch: refetchMock,
+    })
+    render(<AlertDestinationsPage />)
+    expect(screen.getByText(/Ask an organization owner or admin to add one/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /add destination/i })).not.toBeInTheDocument()
+  })
+
+  it('keeps the add button hidden, but its space reserved, until the role is known', () => {
+    useAlertDestinationsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false })
+    render(<AlertDestinationsPage />)
+    expect(screen.queryByRole('button', { name: /add destination/i })).not.toBeInTheDocument()
+    expect(screen.getByText('Add destination').closest('[inert]')).toHaveClass('invisible')
+    expect(screen.queryByTestId('admin-only-note')).not.toBeInTheDocument()
+  })
+
   it('lists destinations with type, target, secret hint, and usage', () => {
     useAlertDestinationsMock.mockReturnValue({
       data: {

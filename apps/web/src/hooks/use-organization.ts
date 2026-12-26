@@ -330,8 +330,9 @@ export function useSetActiveOrganization() {
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: organizationKeys.active })
-      // Also invalidate connections since they're scoped to organization
-      queryClient.invalidateQueries({ queryKey: ['connections'] })
+      // Connections, and whether the user may change them, belong to the
+      // organization: drop the previous one's instead of showing them meanwhile.
+      queryClient.resetQueries({ queryKey: ['connections'] })
 
       // Track organization switch and identify in PostHog
       if (data) {
