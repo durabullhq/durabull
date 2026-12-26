@@ -6,6 +6,7 @@ import { AlertCircle, Layers, Loader2, Radar } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
+import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PageTitle } from '@/components/page-title'
 import { QueueTable } from '@/components/queue-table'
@@ -80,7 +81,7 @@ export const Route = createFileRoute('/$orgSlug/c/$connectionId/')({
 })
 
 function Dashboard() {
-  const routeParams = useParams({ strict: false }) as { connectionId?: string }
+  const routeParams = useParams({ strict: false }) as { orgSlug?: string; connectionId?: string }
   const connectionId = routeParams.connectionId ?? ''
   const { page, q, status, sortBy, sortOrder } = Route.useSearch()
   const navigate = useNavigate()
@@ -403,6 +404,16 @@ function Dashboard() {
           title="Jobs that failed to process"
         />
       </MetricStrip>
+
+      <SuggestedAlerts
+        key={connectionId}
+        orgSlug={routeParams.orgSlug ?? ''}
+        connectionId={connectionId}
+        placement="queues"
+        // Placeholder data belongs to the previous page or connection.
+        ready={!isLoading && !isPlaceholderData && !hasNoQueues && !discoveryRunning}
+        className="shrink-0"
+      />
 
       {isLoading ? (
         <Panel aria-busy="true">

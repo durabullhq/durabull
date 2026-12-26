@@ -47,6 +47,9 @@ vi.mock('@/components/alerts/alerts-view-switcher', () => ({
   AlertsHeader: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }))
 
+// Covered by its own tests; it has its own queries.
+vi.mock('@/components/alerts/suggested-alerts', () => ({ SuggestedAlerts: () => null }))
+
 vi.mock('@/components/app-top-bar', () => ({
   useAppTopBar: vi.fn(),
 }))

@@ -14,7 +14,7 @@ import {
   redisDiscoveredQueueRepository,
 } from '@durabull/dal'
 import { zValidator } from '@hono/zod-validator'
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import {
   assertCapacity,
@@ -155,6 +155,8 @@ const createRuleSchema = z.object({
   notificationChannels: z.array(notificationChannelSchema).max(10).default([]),
   cooldownMinutes: z.number().int().min(1).max(1440).default(30),
   enabled: z.boolean().default(true),
+  /** Return the rule that already watches the same thing instead of adding a second one. */
+  onlyIfMissing: z.boolean().optional().default(false),
 })
 
 const updateRuleSchema = z.object({
@@ -200,7 +202,68 @@ function redisHealthMetric(config: unknown): string | null {
   return parsed.success ? parsed.data.metric : null
 }
 
+/** Same condition type on the same queues. Thresholds and channels may differ. */
+function watchesTheSame(
+  rule: AlertRuleRow,
+  input: Pick<AlertRuleRow, 'type' | 'queueName' | 'queueFilterMode' | 'config'> & {
+    filterQueueNames: string[]
+  }
+): boolean {
+  if (rule.type !== input.type) return false
+  if (rule.type === 'redis_health') {
+    return redisHealthMetric(rule.config) === redisHealthMetric(input.config)
+  }
+  const names = (list: string[] | null) => JSON.stringify([...new Set(list ?? [])].sort())
+  return (
+    (rule.queueName ?? null) === (input.queueName ?? null) &&
+    (rule.queueFilterMode ?? null) === (input.queueFilterMode ?? null) &&
+    names(rule.filterQueueNames) === names(input.filterQueueNames)
+  )
+}
+
+const SCHEDULE_CHECK_MAX_QUEUES = 500
+const SCHEDULE_CHECK_TIMEOUT_MS = 3_000
+
+/**
+ * Whether any discovered queue has a job scheduler: one ZCARD per queue in a
+ * single pipeline, no key scan. "No" when Redis does not answer in time, because
+ * the answer only decides whether one more suggestion is worth showing.
+ */
+async function connectionHasSchedules(c: Context): Promise<boolean> {
+  const connectionId = c.get('connectionId')
+  const queues = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
+    offset: 0,
+    limit: SCHEDULE_CHECK_MAX_QUEUES,
+  })
+  if (queues.length === 0) return false
+  const prefix = c.get('connectionPrefix') || 'bull'
+  const read = async () => {
+    const redis = await getRedis(
+      connectionId,
+      c.get('connectionUrl'),
+      c.get('connectionName'),
+      getConnectionRedisOptions(c)
+    )
+    const pipeline = redis.pipeline()
+    for (const queue of queues) pipeline.zcard(`${prefix}:${queue.name}:repeat`)
+    const replies = (await pipeline.exec()) ?? []
+    return replies.some(([error, count]) => !error && Number(count) > 0)
+  }
+  try {
+    return await withTimeout(read(), SCHEDULE_CHECK_TIMEOUT_MS)
+  } catch {
+    return false
+  }
+}
+
 const app = new Hono()
+  // What the suggested alerts need to know about the connection. Read once, when they are shown.
+  .get('/suggestions', async (c) => {
+    if (!c.get('organizationId')) {
+      return c.json({ error: 'Organization is required' }, 403)
+    }
+    return c.json({ hasSchedules: await connectionHasSchedules(c) })
+  })
   .get('/rules', async (c) => {
     const connectionId = c.get('connectionId')
     const organizationId = c.get('organizationId')
@@ -242,7 +305,7 @@ const app = new Hono()
     })
   })
   .post('/rules', zValidator('json', createRuleSchema), async (c) => {
-    const body = c.req.valid('json')
+    const { onlyIfMissing, ...body } = c.req.valid('json')
     const connectionId = c.get('connectionId')
     const organizationId = c.get('organizationId')
     if (!organizationId) {
@@ -261,23 +324,38 @@ const app = new Hono()
       return c.json({ error: channelError }, 400)
     }
 
+    const ruleInput = {
+      ...(body.type === 'redis_health'
+        ? { ...body, queueName: null, queueFilterMode: null, filterQueueNames: [] }
+        : body),
+      connectionId,
+      organizationId,
+    }
+    const isSame = (rule: AlertRuleRow) => watchesTheSame(rule, ruleInput)
+    if (onlyIfMissing) {
+      // Before the limits: a rule that is already there needs no room, so a retry
+      // succeeds on a full plan. The create below repeats the check under a lock.
+      const rules = await alertRuleRepository.findByConnection(connectionId, organizationId)
+      const existing = rules.find(isSame)
+      if (existing) {
+        const suspended = await isResourceSuspended('alert_rule', existing.id)
+        return c.json({ rule: serializeAlertRule(existing, suspended), created: false }, 200)
+      }
+    }
+
     const count = await alertRuleRepository.countByConnection(connectionId, organizationId)
     if (count >= 50) {
       return c.json({ error: 'Maximum of 50 alert rules per connection' }, 400)
     }
     if (body.enabled) await assertCapacity(organizationId, 'alerts.enabled')
 
-    const ruleInput =
-      body.type === 'redis_health'
-        ? { ...body, queueName: null, queueFilterMode: null, filterQueueNames: [] }
-        : body
-    const rule = await alertRuleRepository.create({
-      ...ruleInput,
-      connectionId,
-      organizationId,
-    })
+    if (onlyIfMissing) {
+      const { rule, created } = await alertRuleRepository.createIfMissing(ruleInput, isSame)
+      return c.json({ rule: serializeAlertRule(rule), created }, created ? 201 : 200)
+    }
+    const rule = await alertRuleRepository.create(ruleInput)
 
-    return c.json({ rule: serializeAlertRule(rule) }, 201)
+    return c.json({ rule: serializeAlertRule(rule), created: true }, 201)
   })
   .patch('/rules/:ruleId', zValidator('json', updateRuleSchema), async (c) => {
     const { ruleId } = c.req.param()

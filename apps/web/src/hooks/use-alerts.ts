@@ -17,6 +17,10 @@ type ConnectionAlertEventsResponse = InferResponseType<
   200
 >
 type CreateAlertRuleResponse = InferResponseType<ConnectionAlertsEndpoint['rules']['$post'], 201>
+type SuggestedAlertFactsResponse = InferResponseType<
+  ConnectionAlertsEndpoint['suggestions']['$get'],
+  200
+>
 type UpdateAlertRuleResponse = InferResponseType<
   ConnectionAlertsEndpoint['rules'][':ruleId']['$patch'],
   200
@@ -320,6 +324,8 @@ export interface AlertRuleMutationInput {
   notificationChannels: AlertNotificationChannel[]
   cooldownMinutes: number
   enabled: boolean
+  /** Create only: keep the rule that already watches the same thing instead of adding a second. */
+  onlyIfMissing?: boolean
 }
 
 export interface AlertEventFilterOptions {
@@ -348,6 +354,8 @@ export const alertKeys = {
       : (['alerts', 'destinations', organizationId ?? 'unknown'] as const),
   connectionRules: (connectionId: string) =>
     ['alerts', 'connection', connectionId, 'rules'] as const,
+  // Outside ['alerts', 'connection', id], so that creating a rule does not ask Redis again.
+  suggestions: (connectionId: string) => ['alerts', 'suggestions', connectionId] as const,
   connectionEvents: (connectionId: string, filters: AlertEventFilterOptions = {}) =>
     ['alerts', 'connection', connectionId, 'events', filters] as const,
 }
@@ -697,6 +705,21 @@ export function useConnectionAlertRules(connectionId: string | undefined) {
   })
 }
 
+/** What the suggested alerts need to know about the connection. Asked once, never polled. */
+export function useSuggestedAlertFacts(connectionId: string) {
+  return useQuery({
+    queryKey: alertKeys.suggestions(connectionId),
+    queryFn: async () => {
+      const res = await api.c[':connectionId'].alerts.suggestions.$get({ param: { connectionId } })
+      return handleRes<SuggestedAlertFactsResponse>(res)
+    },
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    // It only decides whether one more alert is suggested; not worth waiting for retries.
+    retry: false,
+  })
+}
+
 export function useConnectionAlertEvents(
   connectionId: string | undefined,
   filters: AlertEventFilterOptions = {}
@@ -749,7 +772,7 @@ export function useCreateAlertRule(connectionId: string | undefined) {
         json: input,
       })
       const data = await handleRes<CreateAlertRuleResponse>(res)
-      return { rule: normalizeAlertRule(data.rule) }
+      return { rule: normalizeAlertRule(data.rule), created: data.created !== false }
     },
     onSuccess: () => invalidateAlertQueries(queryClient, connectionId),
   })

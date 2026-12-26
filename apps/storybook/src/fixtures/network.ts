@@ -20,7 +20,14 @@ import {
 } from './data'
 import { jobDependenciesFixture } from './job-dependencies'
 
-export type FixtureState = 'ready' | 'empty' | 'empty-connections' | 'loading' | 'error'
+export type FixtureState =
+  | 'ready'
+  | 'empty'
+  | 'empty-connections'
+  | 'no-alerts'
+  | 'no-alerts-no-recipient'
+  | 'loading'
+  | 'error'
 let state: FixtureState = 'ready'
 let updateAvailable = false
 const flowControlLimits = {
@@ -42,9 +49,14 @@ export function setUpdateAvailable(value: boolean) {
 }
 /**
  * Plan states for billing UI previews: paused resources on Free, a failed
- * renewal still in its grace period, and Free with its limits reached.
+ * renewal still in its grace period, and Free with its limits reached or not.
  */
-export type BillingScenarioFixture = 'team' | 'paused' | 'payment-failed' | 'free-at-limit'
+export type BillingScenarioFixture =
+  | 'team'
+  | 'paused'
+  | 'payment-failed'
+  | 'free-at-limit'
+  | 'free-with-room'
 let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
   billingScenario = value
@@ -110,6 +122,17 @@ function scenarioOverview() {
           'members.reserved': 1,
           'alerts.enabled': 3,
           'alerts.destinations': 1,
+          'service_accounts.enabled': 0,
+        },
+      }
+    case 'free-with-room':
+      return {
+        ...free,
+        usage: {
+          'connections.enabled': 1,
+          'members.reserved': 1,
+          'alerts.enabled': 1,
+          'alerts.destinations': 0,
           'service_accounts.enabled': 0,
         },
       }
@@ -200,6 +223,7 @@ export const appConfig = {
     distribution: 'unknown',
   },
   billing: { enabled: true },
+  email: { enabled: true },
   version: {
     version: 'storybook',
     buildId: 'public-preview',
@@ -219,7 +243,7 @@ function readFixture(path: string, url: URL): unknown {
             reason: updateAvailable ? 'build_mismatch' : 'up_to_date',
           },
         }
-      : appConfig
+      : { ...appConfig, email: { enabled: state !== 'no-alerts-no-recipient' } }
   if (path.startsWith('/mcp/oauth-consent/'))
     return {
       clientId: 'demo-assistant',
@@ -282,13 +306,16 @@ function readFixture(path: string, url: URL): unknown {
       firingCount: 2,
       acknowledgedCount: 0,
     }
-  if (path.endsWith('/alerts/destinations')) return { destinations: list(destinations) }
+  if (path.endsWith('/alerts/destinations'))
+    return { destinations: state === 'no-alerts-no-recipient' ? [] : list(destinations) }
   if (path.startsWith('/integrations/slack')) return slackFixtureResponse(path)
   if (path.includes('/integrations/linear'))
     return { integration: null, teams: [], projects: [], states: [], priorities: [] }
   if (path.endsWith('/alerts/events'))
     return { events: list([event]), total: state === 'empty' ? 0 : 1, hasMore: false }
-  if (path.endsWith('/alerts/rules')) return { rules: list([rule]) }
+  if (path.endsWith('/alerts/suggestions')) return { hasSchedules: true }
+  if (path.endsWith('/alerts/rules'))
+    return { rules: state.startsWith('no-alerts') ? [] : list([rule]) }
   if (path.includes('/alerts/rules/')) return { rule }
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))

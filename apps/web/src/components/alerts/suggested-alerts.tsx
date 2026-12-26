@@ -1,0 +1,557 @@
+import { trackEvent } from '@durabull/analytics/browser'
+import { AnalyticsEvents } from '@durabull/analytics/events'
+import { featureForDeliveryType, requiredPlanForLimit } from '@durabull/api-client/billing'
+import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { BellOff, BellRing, Check, Loader2 } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import {
+  createDestinationNotificationRouteDraft,
+  createNotificationRouteDraft,
+  type NotificationRouteDraft,
+  serializeAlertRuleDraft,
+} from '@/components/alerts/alert-rule-form'
+import { LimitReachedNote, UpgradeNextStep } from '@/components/billing/plan-access'
+import { useConnection } from '@/components/connection-provider'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
+import {
+  useAlertDestinations,
+  useConnectionAlertRules,
+  useCreateAlertRule,
+  useSuggestedAlertFacts,
+} from '@/hooks/use-alerts'
+import { useAppConfig } from '@/hooks/use-app-config'
+import { useAuth } from '@/hooks/use-auth'
+import { useEntitlement } from '@/hooks/use-entitlement'
+import type { ListQueuesResponse } from '@/hooks/use-queues'
+import { isPlanDenial } from '@/lib/api'
+import { isUsableConnection } from '@/lib/connection-usable'
+import {
+  areSuggestedAlertsDismissed,
+  buildSuggestedAlerts,
+  busiestQueueWaiting,
+  type SuggestedAlert,
+  setSuggestedAlertsDismissed,
+} from '@/lib/suggested-alerts'
+import { cn } from '@/lib/utils'
+
+const TITLE = 'Suggested alerts'
+const INTRO =
+  'This connection has no alert rules yet. Turn on the ones you want; you can change them later.'
+
+interface SuggestedAlertsProps {
+  orgSlug: string
+  connectionId: string
+  /** `queues` is one line that opens a dialog; the alert pages show the choices in place. */
+  placement: 'queues' | 'incidents' | 'rules'
+  /** Set once the connection's queues are known. The offer then stays, whatever reloads. */
+  ready?: boolean
+  className?: string
+}
+
+/**
+ * Offers a few alert rules for a connection that has none. Nothing is created
+ * until the user confirms. Mount it with the connection id as its key.
+ */
+export function SuggestedAlerts({
+  orgSlug,
+  connectionId,
+  placement,
+  ready = true,
+  className,
+}: SuggestedAlertsProps) {
+  const connection = useConnection()
+  const { capacity, isLoading: planLoading } = useEntitlement()
+  const [dismissed, setDismissed] = useState(() => areSuggestedAlertsDismissed(connectionId))
+  const [wasReady, setWasReady] = useState(ready)
+  // Once the user has started, the offer stays although the first created rule ends "no rules".
+  const [engaged, setEngaged] = useState(false)
+  const [isRunning, setIsRunning] = useState(false)
+  // Not offered again before the reloaded rule list shows what was just created.
+  const [finished, setFinished] = useState(false)
+  const titleId = useId()
+
+  if (ready && !wasReady) setWasReady(true)
+
+  const thisConnection = connection.connections.find((candidate) => candidate.id === connectionId)
+  const mayCreate =
+    thisConnection !== undefined &&
+    isUsableConnection(thisConnection) &&
+    // Provided once roles that may only look exist; undefined means there are none.
+    (connection as { canOperate?: boolean }).canOperate !== false
+  const wanted = mayCreate && wasReady && (!dismissed || placement === 'rules')
+  const rulesQuery = useConnectionAlertRules(wanted ? connectionId : undefined)
+  const hasNoRules = wanted && rulesQuery.data?.rules.length === 0
+  // A full plan is explained where alerts are managed, not on top of the queues.
+  const isFull = placement === 'queues' && capacity('alerts.enabled').remaining === 0
+  const offered = !finished && (engaged || (hasNoRules && !dismissed && !planLoading && !isFull))
+
+  const reported = useRef(false)
+  useEffect(() => {
+    if (!offered || reported.current) return
+    reported.current = true
+    trackEvent(AnalyticsEvents.SUGGESTED_ALERTS_SHOWN, { page: placement })
+  }, [offered, placement])
+
+  const dismiss = () => {
+    setSuggestedAlertsDismissed(connectionId, true)
+    setDismissed(true)
+    setEngaged(false)
+    trackEvent(AnalyticsEvents.SUGGESTED_ALERTS_DISMISSED, { page: placement })
+  }
+
+  if (!offered) {
+    if (placement !== 'rules' || !hasNoRules || !dismissed) return null
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        className={className}
+        onClick={() => {
+          setSuggestedAlertsDismissed(connectionId, false)
+          setDismissed(false)
+        }}
+      >
+        <BellRing className="h-3.5 w-3.5" aria-hidden />
+        Show suggested alerts
+      </Button>
+    )
+  }
+
+  const form = (
+    <SuggestedAlertsForm
+      orgSlug={orgSlug}
+      connectionId={connectionId}
+      placement={placement}
+      onRunningChange={(running) => {
+        if (running) setEngaged(true)
+        setIsRunning(running)
+      }}
+      onNotNow={dismiss}
+      onFinished={() => setFinished(true)}
+    />
+  )
+
+  if (placement !== 'queues') {
+    return (
+      <section
+        aria-labelledby={titleId}
+        className={cn('rounded-lg border bg-card px-4 py-4 sm:px-5', className)}
+      >
+        <h2 id={titleId} className="text-sm font-semibold tracking-tight">
+          {TITLE}
+        </h2>
+        <p className="mb-4 mt-0.5 text-[13px] leading-5 text-muted-foreground">{INTRO}</p>
+        {form}
+      </section>
+    )
+  }
+
+  return (
+    <SuggestedAlertsBanner className={className} onOpen={() => setEngaged(true)} onNotNow={dismiss}>
+      <Dialog
+        open={engaged}
+        onOpenChange={(open) => {
+          // Closing half way would hide which alerts were turned on.
+          if (open || isRunning) return
+          // Some were turned on: the offer is over. Otherwise it waits on the page.
+          if (hasNoRules) setEngaged(false)
+          else setFinished(true)
+        }}
+      >
+        <DialogContent className="sm:max-w-[560px]">
+          <DialogHeader className="text-left">
+            <DialogTitle>{TITLE}</DialogTitle>
+            <DialogDescription>{INTRO}</DialogDescription>
+          </DialogHeader>
+          {form}
+        </DialogContent>
+      </Dialog>
+    </SuggestedAlertsBanner>
+  )
+}
+
+function SuggestedAlertsBanner({
+  className,
+  onOpen,
+  onNotNow,
+  children,
+}: {
+  className?: string
+  onOpen: () => void
+  onNotNow: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <section
+      aria-label={TITLE}
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-card px-4 py-2.5',
+        className
+      )}
+    >
+      <p className="flex min-w-0 flex-1 basis-72 items-start gap-2 text-[13px] leading-5">
+        <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span>
+          <span className="font-medium">Nothing watches these queues yet.</span>{' '}
+          <span className="text-muted-foreground">
+            Get a message when jobs fail, workers are gone or a backlog builds up.
+          </span>
+        </span>
+      </p>
+      <div className="flex items-center gap-2">
+        <Button type="button" variant="ghost" size="xs" onClick={onNotNow}>
+          Not now
+        </Button>
+        <Button type="button" size="xs" onClick={onOpen}>
+          Choose alerts
+        </Button>
+      </div>
+      {children}
+    </section>
+  )
+}
+
+interface Recipient {
+  value: string
+  label: string
+  /** Coarse kind for analytics; never the address. */
+  kind: string
+  routes: NotificationRouteDraft[]
+}
+
+const NOBODY: Recipient = {
+  value: 'none',
+  label: 'Nobody, only show them in Durabull',
+  kind: 'none',
+  routes: [],
+}
+
+/** Who can be told, best choice first: what other rules use most, then the user's own email. */
+function useRecipients(): { recipients: Recipient[]; isLoading: boolean } {
+  const { config, isLoading: configLoading } = useAppConfig()
+  const canEmail = config.email?.enabled === true
+  const { user } = useAuth()
+  const { can, isPaused } = useEntitlement()
+  const destinationsQuery = useAlertDestinations()
+
+  const saved = (destinationsQuery.data?.destinations ?? [])
+    .filter((destination) => {
+      const feature = featureForDeliveryType(destination.type)
+      return (
+        destination.enabled &&
+        !isPaused('alert_destination', destination.id) &&
+        (feature === null || can(feature)) &&
+        (destination.type !== 'email' || canEmail)
+      )
+    })
+    .sort((a, b) => b.inUseByRuleCount - a.inUseByRuleCount)
+    .map((destination) => ({
+      value: destination.id,
+      label: destination.name,
+      kind: destination.type,
+      routes: [createDestinationNotificationRouteDraft(1, destination.id)],
+    }))
+
+  // The local user of an install without accounts has no real address.
+  const ownEmail = canEmail && !config.authless ? user?.email : undefined
+  const own = ownEmail
+    ? [
+        {
+          value: 'me',
+          label: `Email to ${ownEmail}`,
+          kind: 'own_email',
+          routes: [createNotificationRouteDraft(1, ownEmail)],
+        },
+      ]
+    : []
+
+  return {
+    recipients: [...saved, ...own, NOBODY],
+    isLoading: configLoading || destinationsQuery.isLoading,
+  }
+}
+
+type Outcome = { status: 'on' } | { status: 'failed'; message: string }
+
+function SuggestedAlertsForm({
+  orgSlug,
+  connectionId,
+  placement,
+  onRunningChange,
+  onNotNow,
+  onFinished,
+}: {
+  orgSlug: string
+  connectionId: string
+  placement: SuggestedAlertsProps['placement']
+  onRunningChange: (running: boolean) => void
+  onNotNow: () => void
+  onFinished: () => void
+}) {
+  const queryClient = useQueryClient()
+  const factsQuery = useSuggestedAlertFacts(connectionId)
+  const { recipients, isLoading: recipientsLoading } = useRecipients()
+  const entitlement = useEntitlement()
+  const createRule = useCreateAlertRule(connectionId)
+  const formId = useId()
+
+  // Read once: the numbers must not change between reading and confirming them.
+  const [busiestWaiting] = useState(() => {
+    const newest = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['queues', connectionId] })
+      .filter((query) => (query.state.data as ListQueuesResponse | undefined)?.totalJobCounts)
+      .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]
+    return newest ? busiestQueueWaiting(newest.state.data as ListQueuesResponse) : undefined
+  })
+  const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
+  const [recipientValue, setRecipientValue] = useState<string | null>(null)
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<string, Outcome>>(new Map())
+  const [isRunning, setIsRunning] = useState(false)
+  // State is too slow for a double click: both clicks see the render from before the first.
+  const runningRef = useRef(false)
+
+  if (factsQuery.isLoading || recipientsLoading || entitlement.isLoading) {
+    return (
+      <output className="block space-y-3" aria-label="Loading suggested alerts">
+        {[1, 2, 3].map((row) => (
+          <Skeleton key={row} className="h-12 w-full" />
+        ))}
+      </output>
+    )
+  }
+
+  const suggestions = buildSuggestedAlerts({
+    hasSchedules: factsQuery.data?.hasSchedules === true,
+    busiestWaiting,
+  })
+  const isOn = (key: string) => outcomes.get(key)?.status === 'on'
+  const open = suggestions.filter((suggestion) => !isOn(suggestion.key))
+  const { remaining, used } = entitlement.capacity('alerts.enabled')
+  const room = remaining === null ? open.length : Math.max(0, remaining)
+  const selected = open
+    .filter((suggestion) => chosen === null || chosen.has(suggestion.key))
+    .slice(0, room)
+  const isSelected = (key: string) => selected.some((suggestion) => suggestion.key === key)
+  const recipient =
+    recipients.find((candidate) => candidate.value === recipientValue) ?? recipients[0] ?? NOBODY
+  const onCount = suggestions.length - open.length
+  const failedCount = [...outcomes.values()].filter((item) => item.status === 'failed').length
+
+  const toggle = (key: string) => {
+    const next = new Set(selected.map((suggestion) => suggestion.key as string))
+    if (!next.delete(key)) next.add(key)
+    setChosen(next)
+  }
+
+  async function turnOn(batch: SuggestedAlert[]) {
+    if (runningRef.current || batch.length === 0) return
+    runningRef.current = true
+    setIsRunning(true)
+    onRunningChange(true)
+    // Only this batch is tried again if some of it fails.
+    setChosen(new Set(batch.map((suggestion) => suggestion.key)))
+
+    const results = new Map([...outcomes].filter(([, outcome]) => outcome.status === 'on'))
+    let created = 0
+    let planDenied: string | null = null
+    for (const suggestion of batch) {
+      if (planDenied !== null) {
+        results.set(suggestion.key, { status: 'failed', message: planDenied })
+        continue
+      }
+      try {
+        const result = await createRule.mutateAsync({
+          ...serializeAlertRuleDraft({
+            ...suggestion.draft,
+            notificationRoutes: recipient.routes,
+          }),
+          onlyIfMissing: true,
+        })
+        if (result.created) created += 1
+        results.set(suggestion.key, { status: 'on' })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Something went wrong.'
+        results.set(suggestion.key, { status: 'failed', message })
+        // The rest would be refused for the same reason.
+        if (isPlanDenial(error)) planDenied = message
+      }
+      setOutcomes(new Map(results))
+    }
+
+    setOutcomes(new Map(results))
+    runningRef.current = false
+    setIsRunning(false)
+    onRunningChange(false)
+    const allOn = batch.every((suggestion) => results.get(suggestion.key)?.status === 'on')
+    trackEvent(AnalyticsEvents.SUGGESTED_ALERTS_ENABLED, {
+      page: placement,
+      success: allOn,
+      alert_rule_count: created,
+      alert_channel: recipient.kind,
+    })
+    if (!allOn) return
+
+    const total = results.size
+    toast.success(total === 1 ? '1 alert is on' : `${total} alerts are on`, {
+      description:
+        recipient === NOBODY
+          ? 'Incidents appear on the Alerts page.'
+          : `Messages go to: ${recipient.label}.`,
+    })
+    onFinished()
+  }
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void turnOn(selected)
+      }}
+    >
+      {room === 0 && open.length > 0 ? (
+        <LimitReachedNote limit="alerts.enabled" />
+      ) : room < open.length ? (
+        <p className="rounded-lg border bg-muted/40 px-3 py-2 text-[13px] leading-5 text-muted-foreground">
+          <span className="font-medium text-foreground">
+            Your plan has room for {room} more alert {room === 1 ? 'rule' : 'rules'}.
+          </span>{' '}
+          Clear one to pick another.{' '}
+          <UpgradeNextStep plan={requiredPlanForLimit('alerts.enabled', used + open.length)} />
+        </p>
+      ) : null}
+
+      <fieldset className="divide-y rounded-lg border" disabled={isRunning}>
+        <legend className="sr-only">Alerts to turn on</legend>
+        {suggestions.map((suggestion) => {
+          const outcome = outcomes.get(suggestion.key)
+          const inputId = `${formId}-${suggestion.key}`
+          const on = outcome?.status === 'on'
+          const checked = on || isSelected(suggestion.key)
+          return (
+            <div key={suggestion.key} className="flex items-start gap-3 px-3 py-2.5">
+              {on ? (
+                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden />
+              ) : (
+                <input
+                  id={inputId}
+                  type="checkbox"
+                  className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-foreground"
+                  checked={checked}
+                  disabled={!checked && selected.length >= room}
+                  onChange={() => toggle(suggestion.key)}
+                  aria-describedby={`${inputId}-about`}
+                />
+              )}
+              <div className="min-w-0 text-[13px] leading-5">
+                {on ? (
+                  <p className="font-medium">
+                    {suggestion.draft.name}{' '}
+                    <span className="font-normal text-status-success">is on</span>
+                  </p>
+                ) : (
+                  <label htmlFor={inputId} className="block cursor-pointer font-medium">
+                    {suggestion.draft.name}
+                  </label>
+                )}
+                <div id={`${inputId}-about`}>
+                  <p>{suggestion.condition}</p>
+                  <p className="text-xs leading-5 text-muted-foreground">{suggestion.reason}</p>
+                  {outcome?.status === 'failed' ? (
+                    <p className="break-words text-status-danger">
+                      Not turned on: {outcome.message}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </fieldset>
+
+      <div className="space-y-1.5" hidden={room === 0}>
+        {recipients.length > 1 ? (
+          <>
+            <Label htmlFor={`${formId}-to`} className="text-[13px]">
+              Send messages to
+            </Label>
+            <Select
+              id={`${formId}-to`}
+              value={recipient.value}
+              disabled={isRunning}
+              onChange={(event) => setRecipientValue(event.target.value)}
+            >
+              {recipients.map((candidate) => (
+                <option key={candidate.value} value={candidate.value}>
+                  {candidate.label}
+                </option>
+              ))}
+            </Select>
+          </>
+        ) : null}
+        {recipient === NOBODY ? (
+          <p className="flex items-start gap-2 text-[13px] leading-5">
+            <BellOff className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden />
+            <span>
+              Incidents will only appear on the Alerts page.{' '}
+              <Link
+                to="/$orgSlug/c/$connectionId/alerts/destinations"
+                params={{ orgSlug, connectionId }}
+                className="font-medium underline decoration-border-strong underline-offset-4 hover:decoration-foreground"
+              >
+                Set up a destination
+              </Link>{' '}
+              first to get messages.
+            </span>
+          </p>
+        ) : (
+          <p className="text-xs leading-5 text-muted-foreground">
+            After an alert for a queue, the same alert stays quiet for that queue for{' '}
+            {suggestions[0].draft.cooldownMinutes} minutes.
+          </p>
+        )}
+      </div>
+
+      <output className="block text-[13px] leading-5 empty:sr-only">
+        {!isRunning && failedCount > 0
+          ? `${onCount} of ${onCount + failedCount} alerts are on.${room > 0 ? ' You can try the rest again.' : ''}`
+          : null}
+      </output>
+
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isRunning}
+          onClick={onCount > 0 ? onFinished : onNotNow}
+        >
+          {onCount > 0 ? 'Close' : 'Not now'}
+        </Button>
+        {room > 0 ? (
+          <Button type="submit" disabled={isRunning || selected.length === 0}>
+            {isRunning ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+            {isRunning
+              ? 'Turning on…'
+              : failedCount > 0
+                ? 'Try again'
+                : `Turn on ${selected.length} ${selected.length === 1 ? 'alert' : 'alerts'}`}
+          </Button>
+        ) : null}
+      </div>
+    </form>
+  )
+}

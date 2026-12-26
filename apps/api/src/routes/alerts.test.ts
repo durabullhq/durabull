@@ -1685,4 +1685,135 @@ describe('alerts routes', () => {
     expect(body.events).toHaveLength(1)
     expect(body.events[0]?.id).toBe(eventA.id)
   })
+
+  describe('suggested alerts', () => {
+    const suggestion = {
+      name: 'Failure spike',
+      type: 'failure_threshold',
+      queueName: null,
+      queueFilterMode: 'exclude',
+      filterQueueNames: [],
+      config: { count: 5, windowMinutes: 5 },
+      onlyIfMissing: true,
+    }
+
+    async function postRule(body: Record<string, unknown>) {
+      const app = await createAlertsRouteApp()
+      const response = await app.request('/rules', jsonRequest(body))
+      const json = (await response.json()) as { rule: { id: string }; created: boolean }
+      return { status: response.status, ...json }
+    }
+
+    it('keeps the rule that already watches the same thing', async () => {
+      const first = await postRule(suggestion)
+      expect(first).toMatchObject({ status: 201, created: true })
+
+      // Edited meanwhile: another name and threshold still watch the same queues.
+      const again = await postRule({
+        ...suggestion,
+        name: 'Renamed',
+        config: { count: 50, windowMinutes: 10 },
+      })
+      expect(again).toMatchObject({ status: 200, created: false, rule: { id: first.rule.id } })
+      expect(await alertRuleRepository.countByConnection(TEST_CONNECTION_ID, TEST_ORG_ID)).toBe(1)
+    })
+
+    it('adds a rule of another type, for other queues or for another Redis metric', async () => {
+      await postRule(suggestion)
+      const redisHealth = { ...suggestion, type: 'redis_health' }
+      for (const other of [
+        { ...suggestion, type: 'backlog', config: { minWaiting: 1000, backlogMinutes: 10 } },
+        { ...suggestion, filterQueueNames: ['email-send'] },
+        { ...suggestion, queueFilterMode: 'include', filterQueueNames: ['email-send'] },
+        { ...redisHealth, config: { metric: 'memory_usage_percent', threshold: 80 } },
+        { ...redisHealth, config: { metric: 'blocked_clients', threshold: 80 } },
+      ]) {
+        expect(await postRule(other)).toMatchObject({ status: 201, created: true })
+      }
+    })
+
+    it('creates one rule when two requests arrive together', async () => {
+      const results = await Promise.all([1, 2, 3, 4].map(() => postRule(suggestion)))
+      expect(results.filter((result) => result.created)).toHaveLength(1)
+      expect(new Set(results.map((result) => result.rule.id)).size).toBe(1)
+    })
+
+    it('still adds a second rule when the caller did not ask for only one', async () => {
+      const { onlyIfMissing: _, ...plain } = suggestion
+      expect(await postRule(plain)).toMatchObject({ status: 201, created: true })
+      expect(await postRule(plain)).toMatchObject({ status: 201, created: true })
+    })
+
+    it('answers a retry although there is no room for another rule', async () => {
+      const first = await postRule(suggestion)
+      for (let index = 1; index < 50; index += 1) {
+        await alertRuleRepository.create({
+          organizationId: TEST_ORG_ID,
+          connectionId: TEST_CONNECTION_ID,
+          queueName: `queue-${index}`,
+          name: `Rule ${index}`,
+          type: 'failure_threshold',
+          config: { count: 5, windowMinutes: 5 },
+        })
+      }
+      expect(await postRule(suggestion)).toMatchObject({ status: 200, rule: { id: first.rule.id } })
+      const other = {
+        ...suggestion,
+        type: 'backlog',
+        config: { minWaiting: 1000, backlogMinutes: 10 },
+      }
+      expect((await postRule(other)).status).toBe(400)
+    })
+
+    function mockScheduleCounts(reply: () => Promise<Array<[Error | null, unknown]>>) {
+      const asked: string[] = []
+      mock.module('../lib/redis', () => ({
+        ...realRedisModule,
+        getRedis: async () => ({
+          pipeline: () => ({ zcard: (key: string) => asked.push(key), exec: reply }),
+        }),
+      }))
+      return asked
+    }
+
+    async function getSuggestions() {
+      const app = await createAlertsRouteApp()
+      const response = await app.request('/suggestions')
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+
+    it('says whether any discovered queue has a schedule, with one count per queue', async () => {
+      for (const name of ['a-first', 'b-second']) await seedDiscoveredQueue(name)
+      let counts: Array<[Error | null, unknown]> = [
+        [null, 0],
+        [null, 2],
+      ]
+      const asked = mockScheduleCounts(async () => counts)
+      expect(await getSuggestions()).toEqual({ hasSchedules: true })
+      expect(asked.sort()).toEqual(['bull:a-first:repeat', 'bull:b-second:repeat'])
+
+      counts = [
+        [null, 0],
+        [new Error('WRONGTYPE'), null],
+      ]
+      expect(await getSuggestions()).toEqual({ hasSchedules: false })
+    })
+
+    it('does not ask Redis without queues', async () => {
+      const asked = mockScheduleCounts(async () => [])
+      expect(await getSuggestions()).toEqual({ hasSchedules: false })
+      expect(asked).toEqual([])
+    })
+
+    it('answers without schedules when Redis fails or hangs', async () => {
+      await seedDiscoveredQueue('a-first')
+      mockScheduleCounts(async () => {
+        throw new Error('ECONNREFUSED redis://:secret@host')
+      })
+      expect(await getSuggestions()).toEqual({ hasSchedules: false })
+      mockScheduleCounts(() => new Promise(() => {}))
+      expect(await getSuggestions()).toEqual({ hasSchedules: false })
+    })
+  })
 })

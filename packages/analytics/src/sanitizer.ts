@@ -76,6 +76,8 @@ const ALLOWED_PROPERTY_KEYS = new Set([
   '$mcp_llm_model_source',
   '$mcp_listed_tool_names',
   'action',
+  'alert_channel',
+  'alert_rule_count',
   'api_build_id',
   'api_version',
   'app_build_id',

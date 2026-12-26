@@ -345,6 +345,7 @@ These paths are relative to `/api/c/:connectionId`:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET`, `POST` | `/alerts/rules` | List or create rules |
+| `GET` | `/alerts/suggestions` | Facts behind the suggested alerts: whether a queue has a schedule |
 | `PATCH`, `DELETE` | `/alerts/rules/:ruleId` | Update or delete a rule |
 | `POST`, `DELETE` | `/alerts/rules/:ruleId/snooze` | Snooze or unsnooze a rule |
 | `POST` | `/alerts/rules/:ruleId/test` | Evaluate a rule without creating an incident |
@@ -354,6 +355,11 @@ These paths are relative to `/api/c/:connectionId`:
 | `POST`, `DELETE` | `/alerts/events/:eventId/acknowledge` | Acknowledge or clear acknowledgement |
 | `POST` | `/alerts/events/:eventId/deliveries/:deliveryId/retry` | Retry a failed delivery |
 | `POST` | `/alerts/webhooks/test` | Send a test to a custom webhook |
+
+Creating a rule returns `201` with `{ "rule": …, "created": true }`. With `"onlyIfMissing": true` in the
+body, a connection that already has a rule of the same type for the same queues (for Redis health: the
+same metric) keeps it: the response is `200` with that rule and `"created": false`. Its threshold and
+channels are not changed.
 
 Snooze requests use `{ "minutes": N }` with `1`–`10080` minutes. Rules support job failures,
 queue thresholds, failure rates, stalled queues, missing workers, backlogs, missed schedules, and Redis

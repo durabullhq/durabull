@@ -1,5 +1,6 @@
 import { isAllowedPosthogHostname } from '@durabull/analytics/server'
 import { getDatabaseMode, shouldUseEnvConnections } from '@durabull/dal'
+import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -179,6 +180,8 @@ function getAppConfig() {
     billing: {
       enabled: getBillingConfig().enabled,
     },
+    // Whether alert emails can be sent, so the app does not offer one that never arrives.
+    email: { enabled: isEmailConfigured() },
   }
 }
 

@@ -14,3 +14,4 @@ export const Default: Story = {}
 export const Empty: Story = { parameters: { fixtureState: 'empty' } }
 export const Loading: Story = { parameters: { fixtureState: 'loading' } }
 export const Unavailable: Story = { parameters: { fixtureState: 'error' } }
+export const QueuesWithoutAlerts: Story = { parameters: { fixtureState: 'no-alerts' } }
