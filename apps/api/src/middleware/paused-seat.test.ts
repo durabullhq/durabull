@@ -30,15 +30,15 @@ const app = new Hono()
   .all('/api/auth/*', async (c) => (await getAuth()).handler(c.req.raw))
 
 /** Send a request as the paused admin of org-a, through the guard to the real Better Auth. */
-async function post(action: string, body: unknown) {
+async function post(action: string, body: unknown, contentType = 'application/json') {
   const response = await app.request(`http://localhost:3000/api/auth/${action}`, {
     method: 'POST',
     headers: {
-      'content-type': 'application/json',
+      'content-type': contentType,
       origin: 'http://localhost:3000',
       cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
     },
-    body: JSON.stringify(body),
+    body: typeof body === 'string' ? body : JSON.stringify(body),
   })
   // Keep cookies like a browser: one of them carries the active organization.
   for (const header of response.headers.getSetCookie()) {
@@ -128,6 +128,48 @@ describe('a member whose seat is paused', () => {
     expect(response.status).toBe(403)
     expect(await response.json()).toMatchObject({ code: 'member_suspended' })
     expect(await organizationName('org-a')).toBe('A')
+  })
+
+  it('cannot use a stale cookie to hide which organization is active', async () => {
+    await post('organization/set-active', { organizationId: 'org-b' })
+    const stale = new Map(cookies)
+    await post('organization/set-active', { organizationId: 'org-a' })
+    for (const [name, value] of stale) cookies.set(name, value)
+
+    const response = await post('organization/update?disableCookieCache=true', {
+      data: { name: 'Changed' },
+    })
+
+    expect(response.status).toBe(403)
+    expect(await organizationName('org-a')).toBe('A')
+  })
+
+  it.each([
+    [
+      'application/x-www-form-urlencoded+application/json',
+      'organizationId=org-a&memberIdOrEmail=m-other',
+    ],
+    [
+      'multipart/form-data+application/json; boundary=X',
+      '--X\r\nContent-Disposition: form-data; name="organizationId"\r\n\r\norg-a\r\n--X\r\nContent-Disposition: form-data; name="memberIdOrEmail"\r\n\r\nm-other\r\n--X--\r\n',
+    ],
+  ])('cannot remove a member with a form sent as %s', async (contentType, body) => {
+    const db = await getDb()
+    await db.delete(user).where(eq(user.id, 'user-other'))
+    await db.insert(user).values({ id: 'user-other', name: 'Bo', email: 'bo@example.test' })
+    await db.insert(member).values({
+      id: 'm-other',
+      organizationId: 'org-a',
+      userId: 'user-other',
+      role: 'member',
+      createdAt: new Date(),
+    })
+    await post('organization/set-active', { organizationId: 'org-b' })
+
+    const response = await post('organization/remove-member', body, contentType)
+
+    expect(await db.select().from(member).where(eq(member.id, 'm-other'))).toHaveLength(1)
+    expect(response.status).toBe(415)
   })
 
   it('cannot cancel an invitation while another organization is active or named', async () => {

@@ -1,4 +1,4 @@
-import { eq, getDb, invitation } from '@durabull/dal'
+import { billingRepository, eq, getDb, invitation } from '@durabull/dal'
 import { createMiddleware } from 'hono/factory'
 import { shouldCheckStoredBillingProtections } from '../billing/config'
 import { isMemberSuspended } from '../billing/entitlements'
@@ -40,6 +40,24 @@ async function organizationOfInvitation(invitationId: unknown): Promise<string |
   return row?.organizationId
 }
 
+/** Whether the caller's seat is paused in the organization Better Auth is going to change. */
+async function isPausedFor(
+  action: string,
+  body: { organizationId?: unknown; invitationId?: unknown } | null,
+  userId: string
+): Promise<boolean> {
+  if (action === 'cancel-invitation') {
+    const organizationId = await organizationOfInvitation(body?.invitationId)
+    return organizationId !== undefined && isMemberSuspended(organizationId, userId)
+  }
+  if (typeof body?.organizationId === 'string' && body.organizationId) {
+    return isMemberSuspended(body.organizationId, userId)
+  }
+  // Without a name (or with an empty one) Better Auth takes the active organization. The caller
+  // can have an old cookie or a second request change which one that is, so any paused seat counts.
+  return billingRepository.isMemberSuspendedAnywhere(userId)
+}
+
 /**
  * Suspended members keep their session but must not act on the organization
  * through Better Auth's own endpoints (invite, change roles, remove members),
@@ -51,6 +69,12 @@ export const suspendedMemberAuthGuard = createMiddleware(async (c, next) => {
   const action = c.req.path.split('/organization/')[1]
   if (!action || !isDeniedWhileSuspended(c.req.method, action)) return next()
 
+  // Better Auth also reads forms whose type ends in "json"; this check only reads JSON.
+  const contentType = c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase()
+  if (contentType !== 'application/json') {
+    return c.json({ error: 'Unsupported Media Type', message: 'Send this request as JSON.' }, 415)
+  }
+
   const auth = await getAuth()
   const session = await auth.api.getSession({ headers: c.req.raw.headers })
   if (!session) return next()
@@ -59,18 +83,8 @@ export const suspendedMemberAuthGuard = createMiddleware(async (c, next) => {
   try {
     body = (await c.req.raw.clone().json()) as Body
   } catch {
-    // No JSON body: Better Auth falls back to the active organization too.
+    // Better Auth refuses a body that is not valid JSON.
   }
-  const { activeOrganizationId } = session.session as { activeOrganizationId?: string | null }
-  const organizationId =
-    action === 'cancel-invitation'
-      ? await organizationOfInvitation(body?.invitationId)
-      : // Like Better Auth, take an empty id as none given.
-        typeof body?.organizationId === 'string' && body.organizationId
-        ? body.organizationId
-        : activeOrganizationId
-  if (organizationId && (await isMemberSuspended(organizationId, session.user.id))) {
-    return c.json(MEMBER_SUSPENDED_BODY, 403)
-  }
+  if (await isPausedFor(action, body, session.user.id)) return c.json(MEMBER_SUSPENDED_BODY, 403)
   return next()
 })
