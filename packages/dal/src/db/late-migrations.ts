@@ -7,9 +7,10 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
  * without a word. This finds those and applies them.
  *
  * Only migrations dated after this one are considered. Earlier history is settled, and some old
- * databases recorded it with other times or hashes, so it must never look unapplied here.
+ * databases recorded it with other times or hashes, so it must never look unapplied here. The first
+ * one it covers is `background_lease`, which reached main after a migration with a later date.
  */
-export const LATE_MIGRATIONS_SINCE = Date.UTC(2026, 10, 18, 12, 0, 0)
+export const LATE_MIGRATIONS_SINCE = Date.UTC(2026, 10, 12, 14, 0, 0)
 
 interface MigrationSession {
   execute: (query: SQL) => PromiseLike<unknown>

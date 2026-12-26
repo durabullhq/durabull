@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
@@ -37,7 +37,7 @@ async function recorded(): Promise<number> {
 beforeEach(async () => {
   folder = await mkdtemp(join(tmpdir(), 'late-migrations-'))
   client = new PGlite()
-  await addMigration('20261118120000_base', 'CREATE TABLE base (id int);')
+  await addMigration('20261112140000_base', 'CREATE TABLE base (id int);')
 })
 
 afterEach(async () => {
@@ -74,6 +74,14 @@ describe('migrations merged out of order', () => {
     expect(await start()).toBe(0)
   })
 
+  it('repairs the job ownership table that some installs from source never got', async () => {
+    await addMigration('20261124120000_later', 'CREATE TABLE later (id int);')
+    await start()
+    await addMigration('20261118120000_background_lease', 'CREATE TABLE background_lease (id int);')
+    expect(await start()).toBe(1)
+    expect(await tables()).toEqual(['background_lease', 'base', 'later'])
+  })
+
   it('leaves nothing to do on a new database', async () => {
     await addMigration('20261119120000_first', 'CREATE TABLE first (id int);')
     await addMigration('20261121120000_second', 'CREATE TABLE second (id int);')
@@ -107,6 +115,53 @@ describe('migrations merged out of order', () => {
     expect(await tables()).toEqual(['base', 'broken', 'first', 'last'])
   })
 })
+
+it('runs when the application opens its database', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'late-migrations-app-'))
+  const migrations = join(root, 'migrations')
+  // The application reads the folder's name once, so each start needs a process of its own.
+  const startApplication = async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        '--eval',
+        `const { closeDb, getDb } = await import(${JSON.stringify(join(import.meta.dir, 'client.ts'))})
+         await getDb()
+         await closeDb()`,
+      ],
+      {
+        env: {
+          ...process.env,
+          DATABASE_URL: '',
+          DURABULL_MIGRATIONS_DIR: migrations,
+          DURABULL_PGLITE_DIR: join(root, 'data'),
+        },
+        stdout: 'ignore',
+        stderr: 'pipe',
+      }
+    )
+    const [errors, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
+    expect({ exitCode, errors: exitCode === 0 ? '' : errors }).toEqual({ exitCode: 0, errors: '' })
+  }
+  try {
+    await cp(join(import.meta.dir, 'migrations'), migrations, { recursive: true })
+    await startApplication()
+
+    await mkdir(join(migrations, '20261119000001_merged_late'))
+    await Bun.write(
+      join(migrations, '20261119000001_merged_late', 'migration.sql'),
+      'CREATE TABLE merged_late (id int);'
+    )
+    await startApplication()
+
+    const database = new PGlite({ dataDir: join(root, 'data') })
+    const { rows } = await database.query("SELECT to_regclass('merged_late') IS NOT NULL AS found")
+    await database.close()
+    expect(rows).toEqual([{ found: true }])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 60_000)
 
 it('gives every migration a date of its own, because the date is what identifies it', async () => {
   const names = (await readdir(join(import.meta.dir, 'migrations'))).filter((n) =>
