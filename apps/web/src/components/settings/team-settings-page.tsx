@@ -1,10 +1,16 @@
 import { trackEvent } from '@durabull/analytics/browser'
 import { AnalyticsEvents, AnalyticsProperties, DialogType } from '@durabull/analytics/events'
+import { PLANS, type PlanCode } from '@durabull/api-client/billing'
 import { isOwnerOrAdminRole, isOwnerRole } from '@durabull/utils/roles'
 import { Loader2, MoreHorizontal, Search, UserPlus, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { CapacityCount, PausedBadge } from '@/components/billing/plan-access'
+import {
+  CapacityCount,
+  FeaturePlanBadge,
+  FeatureUpgradeNote,
+  PausedBadge,
+} from '@/components/billing/plan-access'
 import {
   LocalInstallNotice,
   SettingsPage,
@@ -59,33 +65,21 @@ import {
   useUpdateMemberRole,
 } from '@/hooks/use-organization'
 import { isPlanDenial } from '@/lib/api'
-import { limitDenial } from '@/lib/billing'
-
-const roles: { value: MemberRole; label: string; description: string }[] = [
-  {
-    value: MEMBER_ROLES.OWNER,
-    label: 'Owner',
-    description: 'Full access including billing and danger zone',
-  },
-  {
-    value: MEMBER_ROLES.ADMIN,
-    label: 'Admin',
-    description: 'Can manage members and settings',
-  },
-  {
-    value: MEMBER_ROLES.MEMBER,
-    label: 'Member',
-    description: 'Can view and use resources',
-  },
-]
-
-const assignableRoles = roles.filter((role) => role.value !== MEMBER_ROLES.OWNER)
+import { limitDenial, requestUpgrade } from '@/lib/billing'
+import { ASSIGNABLE_ROLES, MEMBER_ROLE_INFO, memberRoleInfo } from '@/lib/member-roles'
 
 /** Members beyond this count get a search box above the table. */
 const MEMBER_SEARCH_THRESHOLD = 8
 
-function getRoleConfig(role: MemberRole) {
-  return roles.find((r) => r.value === role) ?? roles[2]
+/** Marks the viewer role in a list of options when the plan does not include it. */
+function RoleOptions({ viewerPlan }: { viewerPlan: PlanCode | null }) {
+  return ASSIGNABLE_ROLES.map((role) => (
+    <option key={role.value} value={role.value} title={role.description}>
+      {role.value === MEMBER_ROLES.VIEWER && viewerPlan
+        ? `${role.label} (${PLANS[viewerPlan].name})`
+        : role.label}
+    </option>
+  ))
 }
 
 function formatDate(value: string | Date | null | undefined) {
@@ -363,6 +357,26 @@ export function TeamSettingsPage() {
         </>
       ) : null}
 
+      <SectionHeader title="What each role can do" className="pt-2" />
+      <Panel>
+        <dl className="divide-y text-[13px]">
+          {MEMBER_ROLE_INFO.map((role) => (
+            <div
+              key={role.value}
+              className="flex flex-col gap-x-4 gap-y-0.5 px-4 py-2.5 sm:flex-row"
+            >
+              <dt className="flex shrink-0 items-center gap-2 font-medium sm:w-32">
+                {role.label}
+                {role.value === MEMBER_ROLES.VIEWER ? (
+                  <FeaturePlanBadge feature="members.viewer_role" />
+                ) : null}
+              </dt>
+              <dd className="text-muted-foreground">{role.description}.</dd>
+            </div>
+          ))}
+        </dl>
+      </Panel>
+
       {/* Invite Dialog */}
       <InviteDialog
         open={inviteDialogOpen}
@@ -421,16 +435,30 @@ function MemberRow({
   canManage: boolean
   onRemove: () => void
 }) {
-  const roleConfig = getRoleConfig(member.role)
+  const roleConfig = memberRoleInfo(member.role)
   const updateRoleMutation = useUpdateMemberRole()
   // Paused by the plan's member limit: still a member, but without access.
-  const seatPaused = useEntitlement().isPaused('member', member.id)
+  const entitlement = useEntitlement()
+  const seatPaused = entitlement.isPaused('member', member.id)
+  const viewerPlan = entitlement.feature('members.viewer_role').requiredPlan
 
   const handleRoleChange = async (newRole: MemberRole) => {
-    if (newRole !== member.role) {
+    if (newRole === member.role) return
+    if (newRole === MEMBER_ROLES.VIEWER && viewerPlan) {
+      requestUpgrade('members.viewer_role')
+      return
+    }
+    try {
       await updateRoleMutation.mutateAsync({
         memberId: member.id,
         role: newRole,
+        oldRole: member.role,
+      })
+    } catch (error) {
+      // The upgrade prompt already explains a plan denial.
+      if (isPlanDenial(error)) return
+      toast.error('Could not change the role', {
+        description: error instanceof Error ? error.message : undefined,
       })
     }
   }
@@ -455,7 +483,7 @@ function MemberRow({
 
       <TableCell>
         {canManage ? (
-          <div className="w-28">
+          <div className="w-36">
             <Select
               value={member.role}
               onChange={(event) => handleRoleChange(event.target.value as MemberRole)}
@@ -463,11 +491,7 @@ function MemberRow({
               aria-label={`Role for ${member.user.name}`}
               className="h-7"
             >
-              {assignableRoles.map((role) => (
-                <option key={role.value} value={role.value} title={role.description}>
-                  {role.label}
-                </option>
-              ))}
+              <RoleOptions viewerPlan={viewerPlan} />
             </Select>
           </div>
         ) : (
@@ -524,7 +548,7 @@ function InvitationRow({
   organizationId: string
   onCancel: () => void
 }) {
-  const roleConfig = getRoleConfig(invitation.role)
+  const roleConfig = memberRoleInfo(invitation.role)
   const resendMutation = useResendInvitation()
 
   const invitationPaused = useEntitlement().isPaused('invitation', invitation.id)
@@ -640,7 +664,9 @@ function InviteDialog({
     }
   }
 
-  const selectedRole = getRoleConfig(role)
+  const selectedRole = memberRoleInfo(role)
+  const viewerPlan = useEntitlement().feature('members.viewer_role').requiredPlan
+  const roleNeedsUpgrade = role === MEMBER_ROLES.VIEWER && viewerPlan !== null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -674,13 +700,10 @@ function InviteDialog({
               value={role}
               onChange={(event) => setRole(event.target.value as MemberRole)}
             >
-              {assignableRoles.map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
+              <RoleOptions viewerPlan={viewerPlan} />
             </Select>
             <p className="text-xs text-muted-foreground">{selectedRole.description}.</p>
+            {roleNeedsUpgrade ? <FeatureUpgradeNote feature="members.viewer_role" /> : null}
           </div>
 
           <MutationError error={inviteMutation.error} />
@@ -689,7 +712,7 @@ function InviteDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isLoading || !email}>
+            <Button type="submit" disabled={isLoading || !email || roleNeedsUpgrade}>
               {isLoading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
               {isLoading ? 'Sending…' : 'Send invitation'}
             </Button>
@@ -795,7 +818,7 @@ function CancelInvitationDialog({
         <div className="rounded-md border bg-muted/40 px-3 py-2">
           <p className="truncate text-[13px] font-medium">{invitation.email}</p>
           <p className="text-xs text-muted-foreground">
-            Invited as {getRoleConfig(invitation.role).label}
+            Invited as {memberRoleInfo(invitation.role).label}
           </p>
         </div>
 

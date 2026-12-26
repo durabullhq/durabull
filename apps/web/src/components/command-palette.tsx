@@ -111,7 +111,7 @@ export function CommandPaletteProvider({
 
 function PaletteBody({ orgSlug, onClose }: { orgSlug: string | undefined; onClose: () => void }) {
   const navigate = useNavigate()
-  const { connections, currentConnection, setCurrentConnection } = useConnection()
+  const { connections, currentConnection, setCurrentConnection, canOperate } = useConnection()
   const { setTheme } = useTheme()
   const { data: queuesData } = useQueues(PALETTE_QUEUE_OPTIONS)
   const params = useParams({ strict: false }) as { connectionId?: string }
@@ -218,7 +218,7 @@ function PaletteBody({ orgSlug, onClose }: { orgSlug: string | undefined; onClos
       })
     }
 
-    if (base) {
+    if (base && canOperate) {
       result.push({
         id: 'action-new-rule',
         group: 'Actions',
@@ -252,6 +252,7 @@ function PaletteBody({ orgSlug, onClose }: { orgSlug: string | undefined; onClos
     )
     return result
   }, [
+    canOperate,
     connectionId,
     connections,
     currentConnection?.id,

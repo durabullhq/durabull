@@ -1,4 +1,4 @@
-import { BILLING_CATALOG_VERSION, PLANS, type PurchasablePlanCode } from '@durabull/billing'
+import { PLANS, type PurchasablePlanCode, STRIPE_CATALOG_VERSION } from '@durabull/billing'
 import Stripe from 'stripe'
 import { STRIPE_API_VERSION } from './gateway'
 import { STRIPE_WEBHOOK_EVENTS } from './webhooks'
@@ -62,7 +62,7 @@ export async function setupStripeCatalog(options: {
         ? PLANS[entry.plan].monthlyPriceUsd
         : PLANS[entry.plan].annualPriceUsd
     if (amount === null) continue
-    const lookupKey = `durabull_${entry.plan}_${entry.interval}_${BILLING_CATALOG_VERSION}`
+    const lookupKey = `durabull_${entry.plan}_${entry.interval}_${STRIPE_CATALOG_VERSION}`
     const existing = await stripe.prices.list({ lookup_keys: [lookupKey], active: true, limit: 1 })
     const price =
       existing.data[0] ??
@@ -73,7 +73,7 @@ export async function setupStripeCatalog(options: {
         recurring: { interval: entry.interval },
         lookup_key: lookupKey,
         tax_behavior: 'exclusive',
-        metadata: { durabull_plan: entry.plan, catalog_version: BILLING_CATALOG_VERSION },
+        metadata: { durabull_plan: entry.plan, catalog_version: STRIPE_CATALOG_VERSION },
       }))
     env[entry.env] = price.id
   }
@@ -105,7 +105,7 @@ export async function setupStripeCatalog(options: {
   } satisfies Stripe.BillingPortal.ConfigurationCreateParams['features']
   const configurations = await stripe.billingPortal.configurations.list({ limit: 100 })
   const existingPortal = configurations.data.find(
-    (configuration) => configuration.metadata?.durabull === BILLING_CATALOG_VERSION
+    (configuration) => configuration.metadata?.durabull === STRIPE_CATALOG_VERSION
   )
   const portal = existingPortal
     ? await stripe.billingPortal.configurations.update(existingPortal.id, {
@@ -118,13 +118,13 @@ export async function setupStripeCatalog(options: {
           terms_of_service_url: 'https://durabull.io/terms',
         },
         features: portalFeatures,
-        metadata: { durabull: BILLING_CATALOG_VERSION },
+        metadata: { durabull: STRIPE_CATALOG_VERSION },
       })
   env.STRIPE_PORTAL_CONFIGURATION_ID = portal.id
 
   // Self-serve Checkout starts card-only (cards and card wallets) until the
   // asynchronous lifecycle of other payment methods has been tested.
-  const pmcName = `Durabull Cloud cards ${BILLING_CATALOG_VERSION}`
+  const pmcName = `Durabull Cloud cards ${STRIPE_CATALOG_VERSION}`
   const pmcs = await stripe.paymentMethodConfigurations.list({ limit: 100 })
   const pmc =
     pmcs.data.find((configuration) => configuration.name === pmcName) ??

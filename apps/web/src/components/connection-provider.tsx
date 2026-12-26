@@ -17,6 +17,10 @@ interface ConnectionContextValue {
   setCurrentConnection: (connection: Connection) => void
   /** Owners and admins may add, change and delete connections. False until the role is known. */
   canManage: boolean
+  /** May retry jobs, pause queues, edit alert rules and so on. False until the role is known. */
+  canOperate: boolean
+  /** The role is known to be a viewer's: say so, rather than only leaving controls out. */
+  isReadOnly: boolean
   isLoading: boolean
   error: Error | null
 }
@@ -26,7 +30,11 @@ const ConnectionContext = createContext<ConnectionContextValue | null>(null)
 // Query key for connections
 export const connectionsQueryKey = ['connections'] as const
 
-async function fetchConnections(): Promise<{ connections: Connection[]; canManage: boolean }> {
+async function fetchConnections(): Promise<{
+  connections: Connection[]
+  canManage: boolean
+  canOperate: boolean
+}> {
   const res = await api.connections.$get()
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string }
@@ -34,8 +42,12 @@ async function fetchConnections(): Promise<{ connections: Connection[]; canManag
     throw new ApiError(data.message || data.error || `API error: ${res.status}`, res.status, data)
   }
   const data = await res.json()
-  // A server from before the field was added sends none, and still checks every change itself.
-  return { connections: data.connections, canManage: data.canManage !== false }
+  // A server from before a field was added sends none, and still checks every change itself.
+  return {
+    connections: data.connections,
+    canManage: data.canManage !== false,
+    canOperate: data.canOperate !== false,
+  }
 }
 
 const NO_CONNECTIONS: Connection[] = []
@@ -58,6 +70,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   })
   const connections = data?.connections ?? NO_CONNECTIONS
   const canManage = data?.canManage ?? false
+  const canOperate = data?.canOperate ?? false
+  const isReadOnly = data?.canOperate === false
 
   // Determine current connection from URL or default
   const currentConnection = useMemo(() => {
@@ -102,10 +116,21 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       currentConnection,
       setCurrentConnection,
       canManage,
+      canOperate,
+      isReadOnly,
       isLoading,
       error,
     }),
-    [connections, currentConnection, setCurrentConnection, canManage, isLoading, error]
+    [
+      connections,
+      currentConnection,
+      setCurrentConnection,
+      canManage,
+      canOperate,
+      isReadOnly,
+      isLoading,
+      error,
+    ]
   )
 
   return <ConnectionContext.Provider value={value}>{children}</ConnectionContext.Provider>

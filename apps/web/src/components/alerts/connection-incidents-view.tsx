@@ -19,6 +19,7 @@ import {
   STATUS_FILTER_OPTIONS,
 } from '@/components/alerts/incident-status-filter'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,6 +48,7 @@ export function ConnectionIncidentsView({
   queue?: string
   onStatusChange: (status: IncidentStatusFilter) => void
 }) {
+  const { canOperate } = useConnection()
   const [resolvingEventId, setResolvingEventId] = useState<string | null>(null)
   const [acknowledgingEventId, setAcknowledgingEventId] = useState<string | null>(null)
   const [bulkResolveOpen, setBulkResolveOpen] = useState(false)
@@ -101,16 +103,16 @@ export function ConnectionIncidentsView({
   const topBarConfig = useMemo(
     () => ({
       left: <PageTitle title="Alerts" />,
-      actions: (
+      actions: canOperate ? (
         <Button asChild size="xs">
           <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
             <Plus className="h-3.5 w-3.5" />
             New rule
           </Link>
         </Button>
-      ),
+      ) : undefined,
     }),
-    [connectionId, orgSlug]
+    [canOperate, connectionId, orgSlug]
   )
 
   useAppTopBar(topBarConfig)
@@ -181,7 +183,7 @@ export function ConnectionIncidentsView({
           </span>
           <Button asChild variant="outline" size="xs">
             <Link to="/$orgSlug/c/$connectionId/alerts/rules" params={{ orgSlug, connectionId }}>
-              Add a destination
+              {canOperate ? 'Add a destination' : 'View rules'}
             </Link>
           </Button>
         </div>
@@ -234,7 +236,7 @@ export function ConnectionIncidentsView({
                 {queue}
               </Badge>
             ) : null}
-            {openCount > 0 ? (
+            {canOperate && openCount > 0 ? (
               <Button
                 type="button"
                 size="xs"
@@ -276,6 +278,7 @@ export function ConnectionIncidentsView({
             orgSlug={orgSlug}
             connectionId={connectionId}
             hasRules={rulesQuery.isLoading || rules.length > 0}
+            canOperate={canOperate}
           />
         ) : (
           <AlertEventsTable
@@ -284,20 +287,23 @@ export function ConnectionIncidentsView({
             emptyTitle="No incidents match this filter"
             emptyCopy="As alert rules evaluate in the background, firing and resolved incidents will appear here with queue-level context."
             getRuleName={(event) => ruleNameById.get(event.alertRuleId)}
-            onResolve={(event) => handleResolveEvent(event.id)}
+            onResolve={canOperate ? (event) => handleResolveEvent(event.id) : undefined}
             resolvingEventId={resolvingEventId}
-            onAcknowledge={(eventId) => handleAcknowledgeEvent(eventId)}
+            onAcknowledge={canOperate ? (eventId) => handleAcknowledgeEvent(eventId) : undefined}
+            canRetryDelivery={canOperate}
             acknowledgingEventId={acknowledgingEventId}
           />
         )}
       </Panel>
 
-      <BulkResolveDialog
-        key={bulkResolveOpenCount}
-        connectionId={connectionId}
-        open={bulkResolveOpen}
-        onOpenChange={setBulkResolveOpen}
-      />
+      {canOperate ? (
+        <BulkResolveDialog
+          key={bulkResolveOpenCount}
+          connectionId={connectionId}
+          open={bulkResolveOpen}
+          onOpenChange={setBulkResolveOpen}
+        />
+      ) : null}
     </div>
   )
 }
@@ -306,10 +312,12 @@ function NoOpenIncidentsState({
   orgSlug,
   connectionId,
   hasRules,
+  canOperate,
 }: {
   orgSlug: string
   connectionId: string
   hasRules: boolean
+  canOperate: boolean
 }) {
   return (
     <EmptyState
@@ -330,11 +338,13 @@ function NoOpenIncidentsState({
               View rules
             </Link>
           </Button>
-          <Button asChild size="sm">
-            <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
-              Create rule
-            </Link>
-          </Button>
+          {canOperate ? (
+            <Button asChild size="sm">
+              <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
+                Create rule
+              </Link>
+            </Button>
+          ) : null}
         </>
       }
     />

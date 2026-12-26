@@ -43,6 +43,8 @@ interface AlertEventsTableProps {
   onResolve?: (event: AlertEventRecord) => void
   resolvingEventId?: string | null
   onAcknowledge?: (eventId: string) => void
+  /** Whether a failed delivery can be sent again from the details. */
+  canRetryDelivery?: boolean
   acknowledgingEventId?: string | null
 }
 
@@ -66,6 +68,7 @@ export function AlertEventsTable({
   resolvingEventId,
   onAcknowledge,
   acknowledgingEventId,
+  canRetryDelivery = false,
 }: AlertEventsTableProps) {
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
 
@@ -81,6 +84,7 @@ export function AlertEventsTable({
         <AlertEventDetailsDialog
           event={selectedEvent}
           open={selectedEvent !== null}
+          canRetryDelivery={canRetryDelivery}
           onOpenChange={(open) => {
             if (!open) setSelectedEventId(null)
           }}

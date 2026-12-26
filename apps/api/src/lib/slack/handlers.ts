@@ -50,7 +50,12 @@ import {
   slackInline,
   slackLink,
 } from './format'
-import { isMemberDenial, resolveSlackActor, resolveSlackUserOrganizations } from './identity'
+import {
+  isMemberDenial,
+  mayUseSlackActions,
+  resolveSlackActor,
+  resolveSlackUserOrganizations,
+} from './identity'
 import {
   findJob,
   findQueueConnections,
@@ -351,11 +356,11 @@ async function runCommandForMember(
       case 'alerts': {
         const perOrg = allowed.length > 1 ? 5 : 10
         const blocks: unknown[] = []
-        for (const { installation } of allowed) {
+        for (const { installation, member } of allowed) {
           const { incidents, totalOpen } = await loadOpenIncidents(installation, perOrg)
           blocks.push(
             ...incidentListBlocks(installation.organizationName, incidents, {
-              actionsEnabled: installation.actionsEnabled,
+              actionsEnabled: mayUseSlackActions(installation, member),
               totalOpen,
               alertsUrl: `${appBaseUrl()}/${encodeURIComponent(installation.organizationSlug)}/alerts`,
             })
@@ -376,7 +381,7 @@ async function runCommandForMember(
         const blocks: unknown[] = []
         let lookups = 0
         let failedLookups = 0
-        for (const { installation } of allowed) {
+        for (const { installation, member } of allowed) {
           const connections = await findQueueConnections(
             installation.organizationId,
             queueName,
@@ -387,7 +392,11 @@ async function runCommandForMember(
             try {
               const overview = await getQueueOverview(connection, queueName)
               blocks.push(
-                ...queueBlocks(installation.organizationSlug, overview, installation.actionsEnabled)
+                ...queueBlocks(
+                  installation.organizationSlug,
+                  overview,
+                  mayUseSlackActions(installation, member)
+                )
               )
             } catch (error) {
               failedLookups++
@@ -990,7 +999,7 @@ export async function publishHomeTab(
   if (!tokenInstallation) return
 
   const orgs = await Promise.all(
-    allowed.map(async ({ installation }) => {
+    allowed.map(async ({ installation, member }) => {
       const [status, open] = await Promise.all([
         loadOrganizationStatus(installation),
         loadOpenIncidents(installation, 5),
@@ -999,7 +1008,7 @@ export async function publishHomeTab(
         status,
         incidents: open.incidents,
         totalOpen: open.totalOpen,
-        actionsEnabled: installation.actionsEnabled,
+        actionsEnabled: mayUseSlackActions(installation, member),
       }
     })
   )

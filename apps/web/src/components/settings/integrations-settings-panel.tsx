@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { FeatureUpgradeNote } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { useConnection } from '@/components/connection-provider'
 import { AdminActions, SettingsPage } from '@/components/settings/settings-layout'
 import {
   SlackIntegrationCard,
@@ -31,6 +32,7 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
   const saveLinearIntegration = useSaveLinearIntegration()
   const deleteLinearIntegration = useDeleteLinearIntegration()
   const testLinearIntegration = useTestLinearIntegration()
+  const { canOperate } = useConnection()
   const [linearTeamId, setLinearTeamId] = useState('')
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const linearIntegration = linearIntegrationQuery.data?.integration ?? null
@@ -109,27 +111,29 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
             </AdminActions>
           ) : (
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={async () => {
-                  try {
-                    const result = await testLinearIntegration.mutateAsync()
-                    toast.success('Linear connection verified', {
-                      description: result.organizationName,
-                    })
-                  } catch (error) {
-                    console.error('Failed to test Linear connection:', error)
-                    toast.error('Failed to test Linear connection', {
-                      description: getErrorMessage(error, 'Please try again.'),
-                    })
-                  }
-                }}
-                disabled={testLinearIntegration.isPending}
-              >
-                {testLinearIntegration.isPending ? 'Testing…' : 'Test connection'}
-              </Button>
+              {canOperate ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={async () => {
+                    try {
+                      const result = await testLinearIntegration.mutateAsync()
+                      toast.success('Linear connection verified', {
+                        description: result.organizationName,
+                      })
+                    } catch (error) {
+                      console.error('Failed to test Linear connection:', error)
+                      toast.error('Failed to test Linear connection', {
+                        description: getErrorMessage(error, 'Please try again.'),
+                      })
+                    }
+                  }}
+                  disabled={testLinearIntegration.isPending}
+                >
+                  {testLinearIntegration.isPending ? 'Testing…' : 'Test connection'}
+                </Button>
+              ) : null}
               {canManageLinear ? (
                 <Button
                   type="button"

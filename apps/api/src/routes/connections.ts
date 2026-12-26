@@ -20,7 +20,7 @@ import { resetQueueDiscoveryState } from '../lib/queue-discovery'
 import { assertHostnameResolves, closeRedisConnection } from '../lib/redis'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
-import { isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
+import { canOperate, isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 import { connectionTestRateLimiter } from '../middleware/rate-limit'
 
 const CONNECTION_TEST_TIMEOUT_MS = 15_000
@@ -49,10 +49,11 @@ const app = new Hono()
   // List all available Redis connections for the organization
   .get('/', async (c) => {
     const organizationId = c.get('organizationId')!
-    const [dbConnections, suspended, canManage] = await Promise.all([
+    const [dbConnections, suspended, canManage, mayOperate] = await Promise.all([
       redisConnectionRepository.findAll(organizationId),
       suspendedResourceIds(organizationId, 'connection'),
       isOrgAdmin(c),
+      canOperate(c),
     ])
 
     // Map database connections to API response format
@@ -69,7 +70,7 @@ const app = new Hono()
     }))
 
     // Travels with the list so the UI knows what to offer as soon as it can show anything.
-    return c.json({ connections, canManage })
+    return c.json({ connections, canManage, canOperate: mayOperate })
   })
 
   // Get a single connection by ID (includes sensitive URL for org admins/owners only)

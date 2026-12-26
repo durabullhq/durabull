@@ -29,6 +29,7 @@ import {
   mcpRateLimiter,
   telemetryCollectRateLimiter,
 } from './middleware/rate-limit'
+import { readOnlyRoleGuard } from './middleware/read-only-guard'
 import alertDestinationsRoutes from './routes/alert-destinations'
 import alertWebhookDestinationsRoutes from './routes/alert-webhook-destinations'
 import alertsRoutes from './routes/alerts'
@@ -452,6 +453,8 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   api.use('/integrations/*', sessionMiddleware)
   // Connection middleware includes session handling - no need for both
   api.use('/c/:connectionId/*', connectionMiddleware)
+  // Needs the session set above, and must stay before the routes it protects.
+  api.use('*', readOnlyRoleGuard)
 
   // Mount routes with middleware applied
   api

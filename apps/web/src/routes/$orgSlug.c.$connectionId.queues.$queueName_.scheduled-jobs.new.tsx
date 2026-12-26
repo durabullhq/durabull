@@ -4,8 +4,10 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import { ScheduledJobForm } from '@/components/scheduled-job-form'
+import { ViewOnlyPage } from '@/components/view-only'
 import { useCreateScheduledJob, useQueueScheduledJobs } from '@/hooks/use-queues'
 import { ApiError } from '@/lib/api'
 
@@ -20,6 +22,7 @@ function NewScheduledJobPage() {
   const navigate = useNavigate()
   const { data: scheduledJobs } = useQueueScheduledJobs(queueName)
   const createScheduledJobMutation = useCreateScheduledJob()
+  const { isReadOnly, isLoading: roleLoading } = useConnection()
 
   useEffect(() => {
     trackEvent(AnalyticsEvents.SCHEDULED_JOB_CREATED, {
@@ -62,6 +65,16 @@ function NewScheduledJobPage() {
   )
 
   useAppTopBar(topBarConfig)
+
+  if (roleLoading) return null
+  if (isReadOnly) {
+    return (
+      <ViewOnlyPage
+        title="You cannot create schedules"
+        backTo={`/${orgSlug}/c/${connectionId}/scheduled-jobs`}
+      />
+    )
+  }
 
   return (
     <ScheduledJobForm

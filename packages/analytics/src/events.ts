@@ -395,6 +395,7 @@ export const ConnectionEnvironment = {
  * Member role values
  */
 export const MemberRole = {
+  VIEWER: 'viewer',
   MEMBER: 'member',
   ADMIN: 'admin',
   OWNER: 'owner',

@@ -5,6 +5,7 @@ import { AlertCircle, ArrowLeft, ArrowUpRight } from 'lucide-react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import {
   ScheduledJobForm,
@@ -29,6 +30,7 @@ function ScheduledJobDetailPage() {
   const navigate = useNavigate()
   const { data, isLoading, error } = useScheduledJob(queueName, schedulerId)
   const updateScheduledJobMutation = useUpdateScheduledJob()
+  const { isReadOnly, isLoading: roleLoading } = useConnection()
 
   const handleBack = useCallback(() => {
     navigate({
@@ -107,7 +109,7 @@ function ScheduledJobDetailPage() {
 
   useAppTopBar(topBarConfig)
 
-  if (isLoading) {
+  if (isLoading || roleLoading) {
     return (
       <div className="mx-auto max-w-3xl space-y-4">
         <Skeleton className="h-[70px] w-full rounded-lg" />
@@ -177,6 +179,7 @@ function ScheduledJobDetailPage() {
       existingSchedulerIds={[schedulerId]}
       isSubmitting={updateScheduledJobMutation.isPending}
       onCancel={handleBack}
+      readOnly={isReadOnly}
       onSubmit={async (payload) => {
         try {
           const result = await updateScheduledJobMutation.mutateAsync({

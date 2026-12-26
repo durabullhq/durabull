@@ -25,6 +25,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { z } from 'zod'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { DeleteJobLogsButton } from '@/components/delete-job-logs-button'
 import { DuplicateJobDialog } from '@/components/duplicate-job-dialog'
 import { EditJobDataDialog } from '@/components/edit-job-data-dialog'
@@ -82,6 +83,7 @@ function JobDetailPage() {
   const { orgSlug, connectionId, queueName, jobId } = Route.useParams()
   const { tab } = Route.useSearch()
   const navigate = useNavigate()
+  const { canOperate } = useConnection()
   const [duplicateDialogOpen, setDuplicateDialogOpen] = useState(false)
   const [invokeDialogOpen, setInvokeDialogOpen] = useState(false)
   const [editJobDataDialogOpen, setEditJobDataDialogOpen] = useState(false)
@@ -205,7 +207,7 @@ function JobDetailPage() {
           }
         />
       ),
-      actions: (
+      actions: canOperate ? (
         <>
           {status === 'failed' && (
             <Button size="xs" onClick={retryDialog.openDialog}>
@@ -236,8 +238,8 @@ function JobDetailPage() {
             size="xs"
           />
         </>
-      ),
-      mobileActions: (
+      ) : undefined,
+      mobileActions: canOperate ? (
         <>
           {status === 'failed' && (
             <DropdownMenuItem onClick={retryDialog.openDialog}>
@@ -276,9 +278,10 @@ function JobDetailPage() {
             </DropdownMenuItem>
           )}
         </>
-      ),
+      ) : undefined,
     }
   }, [
+    canOperate,
     connectionId,
     handleRemove,
     retryDialog.openDialog,
@@ -348,6 +351,7 @@ function JobDetailPage() {
               finishedOn={job?.finishedOn}
               backoff={backoff}
               status={job?.status}
+              canClear={canOperate}
             />
           )}
 
@@ -392,17 +396,19 @@ function JobDetailPage() {
                     data={job?.data}
                     maxInitialDepth={3}
                     actions={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="h-7 px-2 text-foreground"
-                        disabled={!job}
-                        onClick={() => handleEditJobDataDialogOpenChange(true)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        Edit Payload
-                      </Button>
+                      canOperate ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="h-7 px-2 text-foreground"
+                          disabled={!job}
+                          onClick={() => handleEditJobDataDialogOpenChange(true)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit Payload
+                        </Button>
+                      ) : undefined
                     }
                   />
                   {job?.returnvalue != null && (
@@ -413,7 +419,7 @@ function JobDetailPage() {
             </TabsContent>
 
             <TabsContent value="logs" className="mt-3">
-              <LogViewer queueName={queueName} jobId={jobId} />
+              <LogViewer queueName={queueName} jobId={jobId} canClear={canOperate} />
             </TabsContent>
 
             <TabsContent value="dependencies" className="mt-3">
@@ -457,7 +463,7 @@ function JobDetailPage() {
       </div>
 
       {/* Duplicate Job Dialog */}
-      {job && (
+      {canOperate && job && (
         <DuplicateJobDialog
           open={duplicateDialogOpen}
           onOpenChange={setDuplicateDialogOpen}
@@ -479,7 +485,7 @@ function JobDetailPage() {
 
       {/* Retry Job Dialog - rendered whenever the job exists so it survives
           the status flipping away from 'failed' once the retry starts */}
-      {job && (
+      {canOperate && job && (
         <RetryJobDialog
           queueName={queueName}
           jobId={job.id}
@@ -490,7 +496,7 @@ function JobDetailPage() {
       )}
 
       {/* Invoke Job Dialog */}
-      {job && job.status === 'delayed' && (
+      {canOperate && job && job.status === 'delayed' && (
         <InvokeJobDialog
           open={invokeDialogOpen}
           onOpenChange={setInvokeDialogOpen}
@@ -503,7 +509,7 @@ function JobDetailPage() {
       )}
 
       {/* Edit Job Data Dialog */}
-      {job && (
+      {canOperate && job && (
         <EditJobDataDialog
           open={editJobDataDialogOpen}
           onOpenChange={handleEditJobDataDialogOpenChange}
@@ -1034,7 +1040,15 @@ interface ParsedLogLine {
   isTruncated: boolean
 }
 
-function LogViewer({ queueName, jobId }: { queueName: string; jobId: string }) {
+function LogViewer({
+  queueName,
+  jobId,
+  canClear,
+}: {
+  queueName: string
+  jobId: string
+  canClear: boolean
+}) {
   const [searchQuery, setSearchQuery] = useState('')
   const [expandedLineNumbers, setExpandedLineNumbers] = useState<Set<number>>(new Set())
   const parentRef = useRef<HTMLDivElement>(null)
@@ -1170,11 +1184,13 @@ function LogViewer({ queueName, jobId }: { queueName: string; jobId: string }) {
 
         <div className="ml-auto flex items-center gap-2">
           <span className="font-mono text-xs tabular-nums text-muted-foreground">{countLabel}</span>
-          <DeleteJobLogsButton
-            queueName={queueName}
-            jobId={jobId}
-            logCount={totalLogs > 0 ? totalLogs : allLogs.length}
-          />
+          {canClear ? (
+            <DeleteJobLogsButton
+              queueName={queueName}
+              jobId={jobId}
+              logCount={totalLogs > 0 ? totalLogs : allLogs.length}
+            />
+          ) : null}
           <CopyButton
             text={() => filteredLogs.map((entry) => entry.raw).join('\n')}
             label="Copy visible logs"

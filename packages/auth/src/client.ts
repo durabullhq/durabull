@@ -1,8 +1,12 @@
 import { organizationClient } from 'better-auth/client/plugins'
 import { createAuthClient } from 'better-auth/react'
+import { organizationAccess } from './organization-access'
 
-export { submitOAuthConsent } from './submit-oauth-consent'
-export type { SubmitOAuthConsentInput, SubmitOAuthConsentResult } from './submit-oauth-consent'
+export type {
+  LabeledConsentScope,
+  McpOAuthConsentContext,
+  McpOAuthConsentSearch,
+} from './mcp-consent'
 export {
   buildLoginRedirectForConsent,
   buildMcpAuthorizeResumeUrl,
@@ -12,12 +16,9 @@ export {
   parseConsentScopeList,
   parseMcpOAuthConsentSearch,
 } from './mcp-consent'
-export type {
-  LabeledConsentScope,
-  McpOAuthConsentContext,
-  McpOAuthConsentSearch,
-} from './mcp-consent'
 export { isSafeAppRedirectPath, resolveSafeAppRedirectPath } from './safe-redirect'
+export type { SubmitOAuthConsentInput, SubmitOAuthConsentResult } from './submit-oauth-consent'
+export { submitOAuthConsent } from './submit-oauth-consent'
 
 /**
  * Get the base URL for the auth client.
@@ -65,7 +66,7 @@ function getBaseURL(): string {
  */
 export const authClient = createAuthClient({
   baseURL: getBaseURL(),
-  plugins: [organizationClient()],
+  plugins: [organizationClient(organizationAccess)],
 })
 
 // Export commonly used hooks and utilities

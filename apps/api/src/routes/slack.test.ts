@@ -601,6 +601,45 @@ describe('Slack integration', () => {
     )
   })
 
+  it('answers a viewer in Slack but refuses their actions and offers no buttons', async () => {
+    const { event } = await seed()
+    const app = await createApp()
+    await install(app)
+    const db = await getDb()
+    await db.update(member).set({ role: 'viewer' }).where(eq(member.id, 'm-ada'))
+
+    for (const action of [SLACK_ACTIONS.acknowledge, SLACK_ACTIONS.resolve]) {
+      await app.request(
+        interaction({
+          type: 'block_actions',
+          team: { id: 'T0ACME' },
+          user: { id: 'UADA', team_id: 'T0ACME' },
+          container: { type: 'message' },
+          response_url: 'https://hooks.slack.com/actions/T0ACME/9/viewer',
+          actions: [{ action_id: action, value: event.id }],
+        })
+      )
+      await flushSlackBackgroundWork()
+      expect(String(slack.responseUrlPosts.at(-1)?.text)).toContain('look but not make changes')
+    }
+    const untouched = await alertEventRepository.findById(event.id, ORG_ID)
+    expect(untouched).toMatchObject({ status: 'firing', acknowledgedAt: null })
+
+    const form = new URLSearchParams({
+      command: '/durabull',
+      text: 'alerts',
+      team_id: 'T0ACME',
+      user_id: 'UADA',
+      api_app_id: 'A0DURABULL',
+      response_url: 'https://hooks.slack.com/commands/T0ACME/9/viewer',
+    }).toString()
+    await app.request(signed('/api/slack/commands', form, 'application/x-www-form-urlencoded'))
+    await flushSlackBackgroundWork()
+    const reply = JSON.stringify(slack.responseUrlPosts.at(-1)?.blocks)
+    expect(reply).toContain('Job 42 failed in email-send')
+    expect(reply).not.toContain(SLACK_ACTIONS.acknowledge)
+  })
+
   it('turns off Slack actions when the organization disables them', async () => {
     const { event } = await seed()
     const app = await createApp()

@@ -1,4 +1,4 @@
-import { billingRepository, isOwnerOrAdminRole } from '@durabull/dal'
+import { billingRepository, canOperateRole, isOwnerOrAdminRole } from '@durabull/dal'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { isMemberSuspended } from '../billing/entitlements'
@@ -42,6 +42,11 @@ export function getOrgRole(c: Context): Promise<string | null> {
 /** Whether the caller is an owner or admin of the active organization. */
 export async function isOrgAdmin(c: Context): Promise<boolean> {
   return isOwnerOrAdminRole(await getOrgRole(c))
+}
+
+/** Whether the caller may change things in the active organization; false for viewers. */
+export async function canOperate(c: Context): Promise<boolean> {
+  return canOperateRole(await getOrgRole(c))
 }
 
 /**

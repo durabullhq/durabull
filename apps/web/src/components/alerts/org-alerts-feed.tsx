@@ -52,7 +52,7 @@ export function OrgAlertsFeed({
   connection?: string
   onFiltersChange: (filters: OrgAlertsFilters) => void
 }) {
-  const { connections } = useConnection()
+  const { connections, canOperate } = useConnection()
   const [resolvingEventId, setResolvingEventId] = useState<string | null>(null)
   const [acknowledgingEventId, setAcknowledgingEventId] = useState<string | null>(null)
 
@@ -244,7 +244,11 @@ export function OrgAlertsFeed({
           </div>
         </PanelHeader>
         {showCalmEmptyState ? (
-          <OrgFeedCalmEmptyState orgSlug={orgSlug} connections={connections} />
+          <OrgFeedCalmEmptyState
+            orgSlug={orgSlug}
+            connections={connections}
+            canOperate={canOperate}
+          />
         ) : (
           <AlertEventsTable
             orgSlug={orgSlug}
@@ -255,9 +259,10 @@ export function OrgAlertsFeed({
             connectionNameForEvent={(event) =>
               connectionNameById.get(event.connectionId) ?? 'Unknown connection'
             }
-            onResolve={(event) => handleResolveEvent(event)}
+            onResolve={canOperate ? (event) => handleResolveEvent(event) : undefined}
             resolvingEventId={resolvingEventId}
-            onAcknowledge={(eventId) => handleAcknowledgeEvent(eventId)}
+            onAcknowledge={canOperate ? (eventId) => handleAcknowledgeEvent(eventId) : undefined}
+            canRetryDelivery={canOperate}
             acknowledgingEventId={acknowledgingEventId}
           />
         )}
@@ -269,9 +274,11 @@ export function OrgAlertsFeed({
 function OrgFeedCalmEmptyState({
   orgSlug,
   connections,
+  canOperate,
 }: {
   orgSlug: string
   connections: Array<{ id: string; name: string }>
+  canOperate: boolean
 }) {
   return (
     <EmptyState
@@ -293,7 +300,7 @@ function OrgFeedCalmEmptyState({
                   to="/$orgSlug/c/$connectionId/alerts"
                   params={{ orgSlug, connectionId: connection.id }}
                 >
-                  Configure alerts on {connection.name}
+                  {canOperate ? 'Configure' : 'View'} alerts on {connection.name}
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </Button>

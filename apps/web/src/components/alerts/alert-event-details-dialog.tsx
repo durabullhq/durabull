@@ -57,23 +57,31 @@ interface AlertEventDetailsDialogProps {
   event: AlertEventRecord | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  canRetryDelivery?: boolean
 }
 
 export function AlertEventDetailsDialog({
   event,
   open,
   onOpenChange,
+  canRetryDelivery = false,
 }: AlertEventDetailsDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        {event ? <AlertEventDetails event={event} /> : null}
+        {event ? <AlertEventDetails event={event} canRetryDelivery={canRetryDelivery} /> : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-function AlertEventDetails({ event }: { event: AlertEventRecord }) {
+function AlertEventDetails({
+  event,
+  canRetryDelivery,
+}: {
+  event: AlertEventRecord
+  canRetryDelivery: boolean
+}) {
   const retryMutation = useRetryAlertDelivery()
   const contextEntries = formatContextEntries(event.context)
   const displayStatus = getAlertEventDisplayStatus(event)
@@ -159,7 +167,7 @@ function AlertEventDetails({ event }: { event: AlertEventRecord }) {
               <DeliveryRow
                 key={delivery.id}
                 delivery={delivery}
-                onRetry={() => handleRetry(delivery)}
+                onRetry={canRetryDelivery ? () => handleRetry(delivery) : undefined}
                 isRetrying={
                   retryMutation.isPending && retryMutation.variables?.deliveryId === delivery.id
                 }
@@ -178,7 +186,7 @@ function DeliveryRow({
   isRetrying,
 }: {
   delivery: AlertDeliveryRecord
-  onRetry: () => void
+  onRetry?: () => void
   isRetrying: boolean
 }) {
   const httpStatus = delivery.providerMetadata?.httpStatus
@@ -209,7 +217,7 @@ function DeliveryRow({
             <p className="truncate font-mono text-xs text-muted-foreground">{deliveryTarget}</p>
           ) : null}
         </div>
-        {isRetryable(delivery.status) ? (
+        {onRetry && isRetryable(delivery.status) ? (
           <Button type="button" size="xs" variant="outline" onClick={onRetry} disabled={isRetrying}>
             {isRetrying ? (
               <>
