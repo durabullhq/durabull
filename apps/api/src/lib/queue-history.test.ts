@@ -346,6 +346,7 @@ describe('queue history', () => {
       await sampleQueueHistory({ connection, redis })
       const history = await read()
       expect(history.uncountedQueues).toBe(1)
+      expect(history.coverage).toMatchObject({ queueCount: 2, sampledQueues: 1 })
       expect(history.series.at(-1)).toMatchObject({ waiting: 0, completedPerMinute: null })
       expect((await read({ queueName: 'secret' })).range.sampledBuckets).toBe(0)
       expect((await read({ queueName: 'mail' })).series.at(-1)?.completedPerMinute).toBe(0)

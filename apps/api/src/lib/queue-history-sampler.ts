@@ -267,7 +267,8 @@ async function sampleQueues(
       source: state.source,
       countedSeconds,
       queueCount: options.queueCount,
-      sampledQueues: names.length,
+      // Queues that could not be read are missing from the totals, and the page says so.
+      sampledQueues: readings.filter((reading) => reading !== undefined).length,
       sampledThrough: names.length < options.queueCount ? (names.at(-1) ?? null) : null,
       ...totals.toColumns(countedSeconds),
       queues,

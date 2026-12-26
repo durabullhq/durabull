@@ -238,9 +238,11 @@ function HistoryNotes({
         <Note
           title={`${formatNumber(coverage.sampledQueues)} of ${formatNumber(coverage.queueCount)} queues are recorded.`}
         >
-          {coverage.sampledQueues < coverage.limit
-            ? 'This Redis answered too slowly for all of them, so the first ones in name order are recorded.'
-            : `Durabull records up to ${formatNumber(coverage.limit)} queues per connection, in name order.`}{' '}
+          {coverage.sampledThrough === null
+            ? 'The Redis user has no access to the others.'
+            : coverage.sampledQueues < coverage.limit
+              ? 'This Redis answered too slowly for all of them, so the first ones in name order are recorded.'
+              : `Durabull records up to ${formatNumber(coverage.limit)} queues per connection, in name order.`}{' '}
           The totals below leave the others out.
         </Note>
       ) : null}
