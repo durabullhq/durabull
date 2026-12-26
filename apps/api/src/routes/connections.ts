@@ -1,4 +1,5 @@
 import {
+  alertCheckCursorRepository,
   and,
   eq,
   getDb,
@@ -279,6 +280,8 @@ const app = new Hono()
 
       if (shouldClearDiscoveredQueues) {
         await redisDiscoveredQueueRepository.deleteByConnection(id)
+        // The totals of another Redis or prefix would look like a sudden wave of jobs.
+        await alertCheckCursorRepository.deleteByConnection(id)
         resetQueueDiscoveryState(id)
       }
       if (

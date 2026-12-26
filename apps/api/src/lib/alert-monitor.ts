@@ -24,13 +24,16 @@ import {
   type CursorState,
   evaluateRedisHealthRule,
   evaluateRule,
+  planHistory,
   type QueueSnapshot,
 } from './alert-evaluator'
+import { advanceHistory, restoreHistory, serializeHistory } from './alert-history'
 import {
   dispatchAlertNotification,
   type NotificationChannel,
   processAlertDeliveries,
 } from './alert-notifier'
+import { confirmWithEvents, createScanBudget, readQueueSnapshot } from './alert-queue-sample'
 import {
   finalizePendingAlertRuleDeletion,
   syncLinearIssuesForResolvedEvents,
@@ -59,7 +62,6 @@ const CONNECTION_TIMEOUT_MS = 30_000
 const REDIS_INFO_TIMEOUT_MS = 20_000
 const MAX_CONCURRENT_CONNECTIONS = 3
 const MAX_CONCURRENT_QUEUES = 5
-const METRICS_WINDOW_MINUTES = 60
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 const EVENT_RETENTION_DAYS = 90
 const PENDING_LINEAR_SYNC_MAX_RETENTION_DAYS = 365
@@ -176,6 +178,7 @@ function restoreQueueSnapshot(value: unknown): QueueSnapshot | null {
     jobCounts: jobCounts as QueueSnapshot['jobCounts'],
     failedMetrics: failedMetrics as unknown as QueueSnapshot['failedMetrics'],
     completedMetrics: completedMetrics as unknown as QueueSnapshot['completedMetrics'],
+    history: restoreHistory(source.history) ?? undefined,
   }
 }
 
@@ -641,6 +644,7 @@ async function processConnection(
     if (queueNames.length === 0) return
 
     const quietObservations: QuietObservation[] = []
+    const scanBudget = createScanBudget()
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
       const queue = await getQueue(
@@ -711,36 +715,35 @@ async function processConnection(
       }
 
       const observationToken = randomUUID()
-      const [jobCountsRaw, failedMetricsRaw, completedMetricsRaw] = await Promise.all([
-        queue.getJobCounts('failed', 'waiting', 'active', 'completed'),
-        queue.getMetrics('failed', 0, METRICS_WINDOW_MINUTES),
-        queue.getMetrics('completed', 0, METRICS_WINDOW_MINUTES),
-      ])
+      const sampled = await readQueueSnapshot(queue, queueName, connection.name)
       // Counter deltas must use the time the values were actually observed,
       // not the start of a potentially slow Redis round trip.
       const capturedAt = new Date()
 
-      const snapshot: QueueSnapshot = {
-        queueName,
-        connectionName: connection.name,
-        jobCounts: {
-          failed: jobCountsRaw.failed ?? 0,
-          waiting: jobCountsRaw.waiting ?? 0,
-          active: jobCountsRaw.active ?? 0,
-          completed: jobCountsRaw.completed ?? 0,
-        },
-        failedMetrics: {
-          count: failedMetricsRaw.meta.count,
-          dataPoints: failedMetricsRaw.data,
-        },
-        completedMetrics: {
-          count: completedMetricsRaw.meta.count,
-          dataPoints: completedMetricsRaw.data,
-        },
-      }
-
       const applicableRules = queueRules.filter((rule) => isRuleApplicableToQueue(rule, queueName))
       const replayableRules = applicableRules.filter((rule) => rule.type !== 'job_failed')
+
+      let snapshot = sampled
+      if (replayableRules.length > 0) {
+        const plan = planHistory(replayableRules)
+        const history = advanceHistory({
+          previous: restoreHistory(objectValue(cursorRow?.lastMetricsSnapshot)?.history),
+          cursor,
+          snapshot: sampled,
+          capturedAt,
+          plan,
+          pollIntervalMs: getPollIntervalMs(),
+        })
+        snapshot = await confirmWithEvents(
+          queue,
+          { ...sampled, history },
+          replayableRules,
+          capturedAt,
+          plan,
+          scanBudget
+        )
+      }
+      const storedHistory = snapshot.history && serializeHistory(snapshot.history)
 
       const isQuiet = replayableRules.every((rule) =>
         isUneventful(
@@ -757,6 +760,7 @@ async function processConnection(
           observationToken,
           lastFailedCount: snapshot.jobCounts.failed,
           lastCompletedCount: snapshot.jobCounts.completed,
+          history: storedHistory,
         })
       } else {
         const evaluationBaseline = cursor
@@ -774,6 +778,7 @@ async function processConnection(
           jobCounts: snapshot.jobCounts,
           failedMetrics: snapshot.failedMetrics,
           completedMetrics: snapshot.completedMetrics,
+          history: storedHistory,
           evaluationApplied: false,
           evaluationBaseline,
           applicableRuleRevisions: capturedRuleRevisions(replayableRules),

@@ -1,6 +1,16 @@
 import type { AlertRule } from '@durabull/dal'
 import { z } from 'zod'
 import {
+  advanceHistory,
+  countInWindow,
+  firstMinuteOfWindow,
+  type HistoryPlan,
+  MAX_WINDOW_MINUTES,
+  MINUTE_MS,
+  minuteOf,
+  type QueueHistory,
+} from './alert-history'
+import {
   type RedisHealthConfig,
   type RedisHealthMetric,
   type RedisHealthSnapshot,
@@ -19,8 +29,21 @@ export interface QueueSnapshot {
   queueName: string
   connectionName: string
   jobCounts: { failed: number; waiting: number; active: number; completed: number }
-  failedMetrics: { count: number; dataPoints: number[] }
-  completedMetrics: { count: number; dataPoints: number[] }
+  failedMetrics: MetricSeries
+  completedMetrics: MetricSeries
+  /** What earlier polls add to this one. Without it, only the cursor's totals are known. */
+  history?: QueueHistory
+}
+
+/** BullMQ's metrics of one kind; all zero and empty unless the workers collect them. */
+export interface MetricSeries {
+  /** Finished jobs since metrics were turned on. */
+  count: number
+  /** Finished jobs per minute, newest first, up to the minute before `prevTS`. */
+  dataPoints: number[]
+  /** When a job last finished in a new minute. The points are not moved on until one does. */
+  prevTS?: number
+  prevCount?: number
 }
 
 export interface CursorState {
@@ -169,18 +192,108 @@ export function evaluateRedisHealthRule(
   return evaluateRedisHealth(parsed.data, snapshot)
 }
 
-function sum(values: number[]): number {
-  return values.reduce((total, value) => total + value, 0)
+const NO_PLAN: HistoryPlan = { failureMinutes: 0, countCompletions: false, trackWork: false }
+
+/** What has to be remembered about a queue for these rules. */
+export function planHistory(rules: AlertRule[]): HistoryPlan {
+  const plan = { ...NO_PLAN }
+  for (const rule of rules) {
+    if (rule.type === 'queue_stalled') plan.trackWork = true
+    if (rule.type !== 'failure_threshold' && rule.type !== 'failure_rate') continue
+    const schema =
+      rule.type === 'failure_rate' ? failureRateConfigSchema : failureThresholdConfigSchema
+    const parsed = schema.safeParse(rule.config ?? {})
+    if (!parsed.success) continue
+    plan.failureMinutes = Math.max(plan.failureMinutes, effectiveWindow(parsed.data.windowMinutes))
+    if (rule.type === 'failure_rate') plan.countCompletions = true
+  }
+  return plan
 }
 
-function getMetricWindowCount(metrics: { count: number; dataPoints: number[] }): number {
-  return metrics.dataPoints.length > 0 ? sum(metrics.dataPoints) : metrics.count
+const effectiveWindow = (minutes: number) => Math.min(minutes, MAX_WINDOW_MINUTES)
+
+/** The points belong to the minutes before `prevTS`, which can lie far back on an idle queue. */
+function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
+  const first = firstMinuteOfWindow(now, windowMinutes)
+  if (!series.prevTS) return { count: 0, active: false, covered: false }
+  const newest = Math.min(minuteOf(series.prevTS), minuteOf(now))
+  if (newest < first) return { count: 0, active: false, covered: true }
+  let count = Math.max(0, series.count - (series.prevCount ?? series.count))
+  series.dataPoints.forEach((value, index) => {
+    if (newest - 1 - index >= first) count += value
+  })
+  return { count, active: true, covered: newest - series.dataPoints.length <= first }
 }
+
+/** Failed and completed jobs of the window, and how far these numbers can be relied on. */
+function measureWindow(
+  snapshot: QueueSnapshot,
+  history: QueueHistory,
+  now: number,
+  minutes: number
+) {
+  const windowMinutes = effectiveWindow(minutes)
+  const windowStart = now - windowMinutes * MINUTE_MS
+  const counted = countInWindow(history, now, windowMinutes)
+  const failedMetrics = countMetrics(snapshot.failedMetrics, now, windowMinutes)
+  const completedMetrics = countMetrics(snapshot.completedMetrics, now, windowMinutes)
+
+  const failuresKnown =
+    history.failuresFrom <= windowStart || (failedMetrics.active && failedMetrics.covered)
+  const scanned =
+    history.scan !== null && history.scan.to === now && history.scan.from <= windowStart
+  // Metrics see completed jobs that are removed at once, but only if every worker collects them.
+  // If they missed failures, they will have missed completions too.
+  const recent = Math.min(windowMinutes, snapshot.failedMetrics.dataPoints.length)
+  const metricsComplete =
+    failedMetrics.active &&
+    recent > 0 &&
+    countMetrics(snapshot.failedMetrics, now, recent).count >=
+      0.9 * countInWindow(history, now, recent).failed
+  const completionsKnown =
+    scanned ||
+    (metricsComplete &&
+      ((failedMetrics.covered && (completedMetrics.covered || !snapshot.completedMetrics.prevTS)) ||
+        (history.completionsFrom !== null &&
+          Math.max(history.completionsFrom, history.failuresFrom) <= windowStart)))
+
+  return {
+    failed: Math.max(counted.failed, failedMetrics.count),
+    completed: Math.max(counted.completed, completedMetrics.count),
+    failuresKnown,
+    completionsKnown,
+  }
+}
+
+/** For callers that have no history yet: what the totals of the last check can tell. */
+function historyOf(
+  rule: Pick<AlertRule, 'id' | 'type' | 'config'>,
+  snapshot: QueueSnapshot,
+  cursor: CursorState | null,
+  capturedAt: Date
+): QueueHistory {
+  return (
+    snapshot.history ??
+    advanceHistory({
+      previous: null,
+      cursor,
+      snapshot,
+      capturedAt,
+      plan: planHistory([rule as AlertRule]),
+    })
+  )
+}
+
+function minutesSince(cursor: CursorState | null, capturedAt: Date): number | null {
+  return cursor ? (capturedAt.getTime() - cursor.lastCheckedAt.getTime()) / MINUTE_MS : null
+}
+
+const NOT_WATCHED_YET = 'Durabull has not watched this queue for the whole window yet.'
 
 /**
- * failure_threshold: ">= N NEW failures in M minutes"
- * Uses cursor delta scoped by the configured window so old failures don't re-trigger
- * and monitor downtime doesn't produce false positives.
+ * failure_threshold: ">= N failures within M minutes", counted over the whole window rather than
+ * since the last poll. The count is never too high beyond the resolution of the history, so it
+ * can fire before the queue has been watched for the whole window, but not give the all-clear.
  */
 export function evaluateFailureThreshold(
   config: FailureThresholdConfig,
@@ -188,83 +301,88 @@ export function evaluateFailureThreshold(
   cursor: CursorState | null,
   capturedAt = new Date()
 ): AlertEvaluation {
-  const currentFailed = snapshot.jobCounts.failed
-  const failuresInWindow = getMetricWindowCount(snapshot.failedMetrics)
-  const previousFailed = cursor?.lastFailedCount ?? 0
-  const delta = cursor ? Math.max(0, currentFailed - previousFailed) : failuresInWindow
-
-  // Only count the delta if the cursor falls within the configured window.
-  // If the monitor was down or the last check is older than the window, skip
-  // to avoid counting a large backlog as a sudden spike.
-  const minutesSinceLastCheck = cursor
-    ? (capturedAt.getTime() - cursor.lastCheckedAt.getTime()) / 60_000
-    : 0
-
-  // Allow a 10% tolerance beyond the window to account for polling jitter and clock drift
-  const windowWithTolerance = config.windowMinutes * 1.1
-  const withinWindow = cursor ? minutesSinceLastCheck <= windowWithTolerance : true
-  const triggered = withinWindow && delta >= config.count
+  const history = historyOf(
+    { id: '', type: 'failure_threshold', config },
+    snapshot,
+    cursor,
+    capturedAt
+  )
+  const window = measureWindow(snapshot, history, capturedAt.getTime(), config.windowMinutes)
+  const triggered = window.failed >= config.count
+  const available = triggered || window.failuresKnown
 
   return {
     triggered,
+    available,
     summary: triggered
-      ? `${delta} jobs failed in ${snapshot.queueName} (last ${config.windowMinutes} min, threshold: ${config.count})`
-      : '',
+      ? `${window.failed} jobs failed in ${snapshot.queueName} (last ${config.windowMinutes} min, threshold: ${config.count})`
+      : available
+        ? ''
+        : NOT_WATCHED_YET,
     context: {
-      delta,
-      currentFailed,
-      previousFailed,
-      failuresInWindow,
+      // Webhook receivers know both names.
+      delta: window.failed,
+      failuresInWindow: window.failed,
+      currentFailed: snapshot.jobCounts.failed,
+      previousFailed: cursor?.lastFailedCount ?? 0,
       threshold: config.count,
       windowMinutes: config.windowMinutes,
-      minutesSinceLastCheck,
-      withinWindow,
-      usedMetricsBaseline: cursor === null,
+      minutesSinceLastCheck: minutesSince(cursor, capturedAt),
     },
   }
 }
 
 /**
- * failure_rate: "failure rate > X% over M minutes"
- * Uses BullMQ metrics count within retention window.
+ * failure_rate: "more than X% of the jobs that finished within M minutes failed".
  */
 export function evaluateFailureRate(
   config: FailureRateConfig,
-  snapshot: QueueSnapshot
+  snapshot: QueueSnapshot,
+  cursor: CursorState | null = null,
+  capturedAt = new Date()
 ): AlertEvaluation {
-  const failedInWindow = getMetricWindowCount(snapshot.failedMetrics)
-  const completedInWindow = getMetricWindowCount(snapshot.completedMetrics)
-  const totalProcessed = failedInWindow + completedInWindow
-
-  if (totalProcessed < config.minSample) {
-    return {
-      triggered: false,
-      summary: '',
-      context: { failedInWindow, completedInWindow, totalProcessed, minSample: config.minSample },
-    }
-  }
-
-  const rate = failedInWindow / totalProcessed
-  const triggered = rate > config.rate
+  const history = historyOf({ id: '', type: 'failure_rate', config }, snapshot, cursor, capturedAt)
+  const window = measureWindow(snapshot, history, capturedAt.getTime(), config.windowMinutes)
+  const totalProcessed = window.failed + window.completed
+  const rate = totalProcessed > 0 ? window.failed / totalProcessed : 0
+  const exceeds = mayExceedRate(config, window)
+  // Unseen completions only lower the rate, so below the limit there is nothing to confirm.
+  const available = exceeds ? window.completionsKnown : window.failuresKnown
+  const triggered = exceeds && available && totalProcessed >= config.minSample
 
   return {
     triggered,
+    available,
     summary: triggered
-      ? `${(rate * 100).toFixed(1)}% failure rate in ${snapshot.queueName} (${failedInWindow}/${totalProcessed} jobs, threshold: ${(config.rate * 100).toFixed(0)}%)`
-      : '',
+      ? `${(rate * 100).toFixed(1)}% failure rate in ${snapshot.queueName} (${window.failed}/${totalProcessed} jobs, threshold: ${(config.rate * 100).toFixed(0)}%)`
+      : available
+        ? ''
+        : exceeds
+          ? 'The completed jobs of this window cannot be counted yet, so the failure rate is unknown.'
+          : NOT_WATCHED_YET,
     context: {
       rate,
-      failedInWindow,
-      completedInWindow,
+      failedInWindow: window.failed,
+      completedInWindow: window.completed,
       totalProcessed,
+      minSample: config.minSample,
       threshold: config.rate,
       windowMinutes: config.windowMinutes,
     },
   }
 }
 
+/** However many completed jobs went unseen, could the rule's condition be met? */
+function mayExceedRate(
+  config: FailureRateConfig,
+  { failed, completed }: { failed: number; completed: number }
+): boolean {
+  return failed > config.rate * Math.max(config.minSample, failed + completed)
+}
+
 /**
- * queue_stalled: waiting/active jobs with no completions for configured window.
+ * queue_stalled: jobs wait or run, but none has finished for the configured time. Failed jobs
+ * count as finished: such a queue has a problem, but it moves, and the failure rules cover it.
  */
 export function evaluateQueueStalled(
   config: QueueStalledConfig,
@@ -272,35 +390,70 @@ export function evaluateQueueStalled(
   cursor: CursorState | null,
   capturedAt = new Date()
 ): AlertEvaluation {
-  const hasWorkInQueue = snapshot.jobCounts.waiting > 0 || snapshot.jobCounts.active > 0
-  const completedInWindow = getMetricWindowCount(snapshot.completedMetrics)
-  const completionDelta = cursor
-    ? Math.max(0, snapshot.jobCounts.completed - cursor.lastCompletedCount)
-    : 0
-  const minutesSinceLastCheck = cursor
-    ? (capturedAt.getTime() - cursor.lastCheckedAt.getTime()) / 60_000
-    : Number.POSITIVE_INFINITY
-
-  const triggered =
-    hasWorkInQueue &&
-    completedInWindow === 0 &&
-    completionDelta === 0 &&
-    minutesSinceLastCheck >= config.stalledMinutes
+  const history = historyOf({ id: '', type: 'queue_stalled', config }, snapshot, cursor, capturedAt)
+  const now = capturedAt.getTime()
+  const { waiting, active } = snapshot.jobCounts
+  const windowMs = config.stalledMinutes * MINUTE_MS
+  const work = waiting === 0 && active === 0 ? 'idle' : history.work
+  const stillFor = work === null || work === 'idle' ? 0 : now - work.since
+  const overdue = stillFor >= windowMs
+  const confirmed =
+    history.scan !== null && history.scan.to === now && history.scan.from <= now - windowMs
+  const triggered = overdue && confirmed
+  const available = work === 'idle' || (overdue ? confirmed : work?.known === true)
 
   return {
     triggered,
+    available,
     summary: triggered
-      ? `${snapshot.queueName} appears stalled: ${snapshot.jobCounts.waiting} waiting, ${snapshot.jobCounts.active} active, 0 completions in last ${config.stalledMinutes} min`
-      : '',
+      ? `${snapshot.queueName} appears stalled: ${waiting} waiting, ${active} active, 0 completions in last ${config.stalledMinutes} min`
+      : available
+        ? ''
+        : overdue
+          ? 'The queue looks stalled, but its event stream does not reach back far enough to be sure.'
+          : NOT_WATCHED_YET,
     context: {
-      waiting: snapshot.jobCounts.waiting,
-      active: snapshot.jobCounts.active,
-      completedInWindow,
-      completionDelta,
+      waiting,
+      active,
+      completedInWindow: triggered
+        ? 0
+        : countMetrics(snapshot.completedMetrics, now, config.stalledMinutes).count,
+      completionDelta: cursor
+        ? Math.max(0, snapshot.jobCounts.completed - cursor.lastCompletedCount)
+        : 0,
       stalledMinutes: config.stalledMinutes,
-      minutesSinceLastCheck,
+      minutesWithoutProgress: Math.floor(stillFor / MINUTE_MS),
+      minutesSinceLastCheck: minutesSince(cursor, capturedAt),
     },
   }
+}
+
+/**
+ * How many minutes of the queue's events a rule needs to see before it may act, or null if it has
+ * nothing to act on, or needs no confirmation.
+ */
+export function windowToConfirm(
+  rule: AlertRule,
+  snapshot: QueueSnapshot,
+  now: number
+): number | null {
+  const { history } = snapshot
+  if (!history) return null
+  if (rule.type === 'queue_stalled') {
+    const parsed = queueStalledConfigSchema.safeParse(rule.config ?? {})
+    if (!parsed.success || history.work === null || history.work === 'idle') return null
+    const { stalledMinutes } = parsed.data
+    return now - history.work.since >= stalledMinutes * MINUTE_MS ? stalledMinutes : null
+  }
+  if (rule.type === 'failure_rate') {
+    const parsed = failureRateConfigSchema.safeParse(rule.config ?? {})
+    if (!parsed.success) return null
+    const window = measureWindow(snapshot, history, now, parsed.data.windowMinutes)
+    return mayExceedRate(parsed.data, window) && !window.completionsKnown
+      ? effectiveWindow(parsed.data.windowMinutes)
+      : null
+  }
+  return null
 }
 
 export function evaluateRule(
@@ -332,7 +485,7 @@ export function evaluateRule(
           context: {},
         }
       }
-      return evaluateFailureRate(parsed.data, snapshot)
+      return evaluateFailureRate(parsed.data, snapshot, cursor, capturedAt)
     }
     case 'queue_stalled': {
       const parsed = queueStalledConfigSchema.safeParse(config)

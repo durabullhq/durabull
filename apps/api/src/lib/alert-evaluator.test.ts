@@ -9,6 +9,7 @@ import {
   evaluateRule,
   type QueueSnapshot,
 } from './alert-evaluator'
+import type { QueueHistory } from './alert-history'
 import type { RedisHealthSnapshot } from './redis-health'
 
 function createSnapshot(overrides: Partial<QueueSnapshot> = {}): QueueSnapshot {
@@ -30,6 +31,26 @@ function createSnapshot(overrides: Partial<QueueSnapshot> = {}): QueueSnapshot {
       dataPoints: [40, 35, 20],
     },
     ...overrides,
+  }
+}
+
+/** BullMQ metrics whose newest point is the minute before `prevTS`, as the workers write them. */
+function metrics(dataPoints: number[], prevTS = Date.now()) {
+  const count = dataPoints.reduce((total, value) => total + value, 0)
+  return { count, dataPoints, prevTS, prevCount: count }
+}
+
+const MINUTE = 60_000
+
+/** A queue whose jobs have not moved since `since`, with events read for `scanned` minutes. */
+function watched(since: number, now: number, scanned: number | null): QueueHistory {
+  return {
+    failuresFrom: since,
+    completionsFrom: null,
+    buckets: [],
+    metricCounts: { failed: 0, completed: 0 },
+    work: { since, known: true },
+    scan: scanned === null ? null : { from: now - scanned * MINUTE, to: now, trimmed: false },
   }
 }
 
@@ -226,19 +247,27 @@ describe('alert evaluator', () => {
     expect(evaluation.context.delta).toBe(7)
   })
 
-  it('uses failed metrics as the baseline when no cursor exists yet', () => {
+  it('uses the failed metrics of the window when no cursor exists yet', () => {
     const evaluation = evaluateFailureThreshold(
       { count: 5, windowMinutes: 5 },
       createSnapshot({
         jobCounts: { failed: 42, waiting: 0, active: 0, completed: 200 },
-        failedMetrics: { count: 42, dataPoints: [2, 3, 4] },
+        failedMetrics: metrics([2, 3, 4, 0, 0, 0, 0, 100]),
       }),
       null
     )
 
     expect(evaluation.triggered).toBe(true)
     expect(evaluation.context.delta).toBe(9)
-    expect(evaluation.context.usedMetricsBaseline).toBe(true)
+  })
+
+  it('does not take metrics of an idle queue for recent failures', () => {
+    const evaluation = evaluateFailureThreshold(
+      { count: 5, windowMinutes: 5 },
+      createSnapshot({ failedMetrics: metrics([20, 30, 40], Date.now() - 30 * MINUTE) }),
+      null
+    )
+    expect(evaluation).toMatchObject({ triggered: false, available: false })
   })
 
   it('clamps negative failure deltas to zero', () => {
@@ -261,7 +290,7 @@ describe('alert evaluator', () => {
     expect(evaluation.summary).toBe('')
   })
 
-  it('does not fire failure threshold when cursor is outside the configured window', () => {
+  it('does not date failures found after a long gap into a shorter window', () => {
     const cursor: CursorState = {
       lastFailedCount: 10,
       lastCompletedCount: 100,
@@ -277,82 +306,106 @@ describe('alert evaluator', () => {
     )
 
     expect(evaluation.triggered).toBe(false)
-    expect(evaluation.context.withinWindow).toBe(false)
+    expect(evaluation.context.delta).toBe(0)
   })
 
-  it('uses metric datapoints when calculating failure rate', () => {
+  it('counts only the metric points of the window for the failure rate', () => {
+    const rate = (windowMinutes: number) =>
+      evaluateFailureRate(
+        { rate: 0.5, windowMinutes, minSample: 20 },
+        createSnapshot({
+          failedMetrics: metrics([10, 10, 10, 10, 10, ...Array(55).fill(0)]),
+          completedMetrics: metrics([0, 0, 0, 0, 0, ...Array(55).fill(10)]),
+        })
+      )
+
+    expect(rate(5)).toMatchObject({ triggered: true, context: { rate: 1, failedInWindow: 50 } })
+    expect(rate(59)).toMatchObject({ triggered: false, available: true })
+    expect(rate(59).context.rate).toBeCloseTo(50 / 590)
+  })
+
+  it('does not take the lifetime counts of BullMQ for those of the window', () => {
     const evaluation = evaluateFailureRate(
       { rate: 0.2, windowMinutes: 15, minSample: 20 },
       createSnapshot({
-        failedMetrics: { count: 500, dataPoints: [4, 4, 4] },
-        completedMetrics: { count: 500, dataPoints: [20, 20, 20] },
+        failedMetrics: { count: 48, dataPoints: [] },
+        completedMetrics: { count: 12, dataPoints: [] },
       })
     )
 
-    expect(evaluation.triggered).toBe(false)
-    expect(evaluation.context.failedInWindow).toBe(12)
-    expect(evaluation.context.completedInWindow).toBe(60)
-  })
-
-  it('falls back to BullMQ metric counts when datapoints are unavailable', () => {
-    const evaluation = evaluateFailureRate(
-      { rate: 0.2, windowMinutes: 15, minSample: 20 },
-      createSnapshot({
-        failedMetrics: { count: 12, dataPoints: [] },
-        completedMetrics: { count: 48, dataPoints: [] },
-      })
-    )
-
-    expect(evaluation.triggered).toBe(false)
-    expect(evaluation.context.failedInWindow).toBe(12)
-    expect(evaluation.context.completedInWindow).toBe(48)
-    expect(evaluation.context.totalProcessed).toBe(60)
+    expect(evaluation).toMatchObject({ triggered: false, context: { totalProcessed: 0 } })
   })
 
   it('does not fire failure rate alerts when the rate equals the threshold exactly', () => {
     const evaluation = evaluateFailureRate(
-      { rate: 0.2, windowMinutes: 15, minSample: 20 },
-      createSnapshot({
-        failedMetrics: { count: 10, dataPoints: [4, 6] },
-        completedMetrics: { count: 40, dataPoints: [10, 30] },
-      })
+      { rate: 0.2, windowMinutes: 2, minSample: 20 },
+      createSnapshot({ failedMetrics: metrics([4, 6]), completedMetrics: metrics([10, 30]) })
     )
 
-    expect(evaluation.triggered).toBe(false)
-    expect(evaluation.context.rate).toBe(0.2)
+    expect(evaluation).toMatchObject({ triggered: false, available: true, context: { rate: 0.2 } })
   })
 
   it('skips failure rate alerts below the minimum sample threshold', () => {
     const evaluation = evaluateFailureRate(
-      { rate: 0.05, windowMinutes: 15, minSample: 500 },
-      createSnapshot({
-        failedMetrics: { count: 10, dataPoints: [5, 5] },
-        completedMetrics: { count: 20, dataPoints: [10, 10] },
-      })
+      { rate: 0.05, windowMinutes: 2, minSample: 500 },
+      createSnapshot({ failedMetrics: metrics([5, 5]), completedMetrics: metrics([10, 10]) })
     )
 
     expect(evaluation.triggered).toBe(false)
     expect(evaluation.context.totalProcessed).toBe(30)
   })
 
-  it('detects a stalled queue when work is present and completions stop', () => {
-    const cursor: CursorState = {
-      lastFailedCount: 5,
-      lastCompletedCount: 220,
-      lastCheckedAt: new Date(Date.now() - 20 * 60_000),
-    }
-
-    const evaluation = evaluateQueueStalled(
-      { stalledMinutes: 10 },
+  it('leaves the failure rate undecided if completed jobs may be missing', () => {
+    // 30 more in the failed set than a minute ago, no metrics, and no completed job to be seen.
+    const evaluation = evaluateFailureRate(
+      { rate: 0.2, windowMinutes: 5, minSample: 20 },
       createSnapshot({
-        jobCounts: { failed: 42, waiting: 8, active: 2, completed: 220 },
-        completedMetrics: { count: 0, dataPoints: [0, 0, 0] },
+        failedMetrics: { count: 0, dataPoints: [] },
+        completedMetrics: { count: 0, dataPoints: [] },
       }),
-      cursor
+      { lastFailedCount: 12, lastCompletedCount: 200, lastCheckedAt: new Date(Date.now() - MINUTE) }
     )
 
-    expect(evaluation.triggered).toBe(true)
-    expect(evaluation.summary).toContain('appears stalled')
+    expect(evaluation).toMatchObject({ triggered: false, available: false })
+  })
+
+  it('detects a stalled queue once its events confirm that nothing finished', () => {
+    const now = new Date()
+    const at = now.getTime()
+    const cursor = {
+      lastFailedCount: 42,
+      lastCompletedCount: 220,
+      lastCheckedAt: new Date(at - MINUTE),
+    }
+    const evaluate = (since: number, scanned: number | null) =>
+      evaluateQueueStalled(
+        { stalledMinutes: 10 },
+        createSnapshot({
+          jobCounts: { failed: 42, waiting: 8, active: 2, completed: 220 },
+          completedMetrics: { count: 0, dataPoints: [] },
+          history: watched(at - since * MINUTE, at, scanned),
+        }),
+        cursor,
+        now
+      )
+
+    const stalled = evaluate(12, 10)
+    expect(stalled).toMatchObject({ triggered: true, available: true })
+    expect(stalled.summary).toContain('appears stalled')
+    // The time between two polls is not what counts.
+    expect(stalled.context.minutesSinceLastCheck).toBe(1)
+    expect(evaluate(9, 10)).toMatchObject({ triggered: false, available: true })
+    expect(evaluate(12, 9)).toMatchObject({ triggered: false, available: false })
+    expect(evaluate(12, null)).toMatchObject({ triggered: false, available: false })
+  })
+
+  it('does not take the first look at a queue for a stall', () => {
+    const evaluation = evaluateQueueStalled(
+      { stalledMinutes: 10 },
+      createSnapshot({ jobCounts: { failed: 0, waiting: 8, active: 0, completed: 0 } }),
+      null
+    )
+    expect(evaluation).toMatchObject({ triggered: false, available: false })
   })
 
   it('does not fire stalled alerts when new completions were observed since the last check', () => {

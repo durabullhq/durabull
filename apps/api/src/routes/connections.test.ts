@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { closeDb, redisDiscoveredQueueRepository } from '@durabull/dal'
+import { alertCheckCursorRepository, closeDb, redisDiscoveredQueueRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
 import { resetAuthlessStateForTests } from '../lib/authless'
@@ -293,6 +293,13 @@ describe('connections API', () => {
       new Date()
     )
     expect(await redisDiscoveredQueueRepository.countByConnection(createBody.connection.id)).toBe(1)
+    await alertCheckCursorRepository.upsert({
+      connectionId: createBody.connection.id,
+      queueName: 'old-url-queue',
+      lastCheckedAt: new Date(),
+      lastFailedCount: 3,
+      lastCompletedCount: 4,
+    })
 
     const updateResponse = await app.request(`/api/connections/${createBody.connection.id}`, {
       method: 'PATCH',
@@ -302,5 +309,7 @@ describe('connections API', () => {
 
     expect(updateResponse.status).toBe(200)
     expect(await redisDiscoveredQueueRepository.countByConnection(createBody.connection.id)).toBe(0)
+    // Totals of the old Redis must not be compared with those of the new one.
+    expect(await alertCheckCursorRepository.findByConnection(createBody.connection.id)).toEqual([])
   })
 })

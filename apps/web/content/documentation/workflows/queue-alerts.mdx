@@ -1,0 +1,76 @@
+---
+title: Queue Alerts
+description: How failure count, failure rate, and stalled queue rules look back over their time window, and what they need to be exact.
+---
+
+Queue alert rules watch the jobs of one or more BullMQ queues. Durabull checks every queue once per
+poll (every minute by default) and evaluates each rule over its **whole window**, not only over the
+time since the last check. Rules with different windows can watch the same queue.
+
+| Rule | Fires when | Resolves when |
+| --- | --- | --- |
+| Failure threshold | At least N jobs failed within the last M minutes | Fewer than N failures are left in the window |
+| Failure rate | More than X% of the jobs that finished within the last M minutes failed, and at least the minimum sample finished | The rate or the sample of the window falls below the limit |
+| Queue stalled | Jobs wait or run, but no job finished for M minutes | A job finishes, the queue is empty, or it is paused |
+
+Only final failures count. A failed attempt that BullMQ will retry does not. The
+[Redis Health rule](/documentation/workflows/redis-health-alerts) is described separately.
+
+## Windows
+
+Windows can be 1 to 1440 minutes long. Counts are exact to about a minute for windows of up to 20
+minutes, and within 10% of the window's length beyond that: a 60-minute rule may include failures
+that are up to 66 minutes old.
+
+A failure stays in the window until it is too old, so an incident opened by a burst of failures
+stays open for up to the length of the window after the last one.
+
+## Stalled Queues
+
+- **Failed jobs count as finished.** A queue in which every job fails is moving; use a failure rule
+  for it.
+- **One long job is a stall** if nothing else finishes in the meantime. Choose a time that is longer
+  than your longest job takes.
+- **Paused and rate limited queues** are not stalled. The time starts again when they resume.
+- **Delayed jobs** and parents that wait for their children are not due, so they do not count as work.
+- A queue that was empty gets the full time from the moment work arrives.
+
+Before a stalled rule fires, Durabull checks the queue's BullMQ event stream for finished jobs. This
+is why queues that remove completed jobs at once do not raise false alarms.
+
+## New Rules and Missing Data
+
+Durabull does not guess. While it cannot tell whether a condition is met, a rule neither fires nor
+resolves an open incident, and **Run live test** shows **Unavailable**. This happens:
+
+- For up to one window after a rule is created, because the queue has not been watched long enough. A
+  failure threshold can fire earlier, as soon as enough failures were seen.
+- After the monitor was not running for a while. Failures from such a gap count only in windows that
+  contain the whole gap. A stalled rule starts its time again if the gap was longer than five minutes.
+- If the queue produces so many events that its event stream no longer covers what has to be checked.
+
+## Turn On BullMQ Metrics for Exact Counts
+
+Rules work without [BullMQ metrics](/documentation/workflows/bullmq-native-metrics), from the queue's
+job counts. Those counts miss jobs that are gone again before the next poll. Configure
+`metrics.maxDataPoints` on **every** worker of the queue if:
+
+- Workers use `removeOnFail: true` or keep only a few failed jobs. Without metrics, a failure
+  threshold or rate rule cannot see those failures.
+- Failure rate rules watch a busy queue. Without metrics, completed jobs are counted from the event
+  stream, which holds about 10,000 events (roughly 2,500 jobs) by default.
+
+With metrics, rules also know the last hour from before they were created.
+
+## Changed in December 2026
+
+Earlier versions compared each check only with the one before. As a result, with the default
+one-minute poll:
+
+- Stalled rules longer than about a minute never fired.
+- Failure thresholds counted one minute of failures, whatever the window.
+- Failure rates used up to an hour of metrics, whatever the window.
+
+These rules now do what they say, so **a rule that has always been quiet may start to fire**. You do
+not have to change anything, but it is worth reviewing the thresholds of old rules. After the
+upgrade, open incidents stay open until their window has been observed again.

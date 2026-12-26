@@ -382,4 +382,22 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByText('Unavailable')).toBeInTheDocument()
     expect(screen.queryByText('resolved')).not.toBeInTheDocument()
   })
+
+  it('says why a queue rule cannot be decided yet', async () => {
+    const user = userEvent.setup()
+    const summary = 'Durabull has not watched this queue for the whole window yet.'
+    const onTest = vi.fn().mockResolvedValue({
+      evaluation: { triggered: false, available: false, summary, context: {} },
+      snapshot: { queueName: 'email-send', connectionName: 'Primary Redis' },
+    })
+    renderBuilder({ mode: 'edit', rule: createRule(), onTest })
+
+    await user.click(screen.getByRole('button', { name: 'Run live test' }))
+
+    await waitFor(() =>
+      expect(toastWarningMock).toHaveBeenCalledWith('Not enough data yet', { description: summary })
+    )
+    expect(screen.getByText(summary)).toBeInTheDocument()
+    expect(screen.getByText('Unavailable')).toBeInTheDocument()
+  })
 })
