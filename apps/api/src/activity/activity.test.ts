@@ -877,6 +877,63 @@ describe('the recorder', () => {
     ])
   })
 
+  describe('when an organization is deleted while counts are written', () => {
+    const others = ['count-1', 'count-2', 'count-3', 'count-4']
+    beforeAll(async () => {
+      const db = await getDb()
+      await db.insert(organization).values(others.map((id) => ({ id, name: id, slug: id })))
+    })
+    afterAll(async () => {
+      const db = await getDb()
+      for (const id of others) await db.delete(organization).where(eq(organization.id, id))
+    })
+    const lose = () => {
+      for (const id of ['count-1', 'gone', 'count-2', 'count-3', 'count-4']) {
+        for (let i = 0; i < 10; i++) noteLostActivity(id)
+      }
+    }
+    const disconnected = () => Object.assign(new Error('read'), { code: 'ECONNRESET' })
+
+    it('keeps every other count when the connection then fails once', async () => {
+      const addToCounts = activityRepository.addToCounts.bind(activityRepository)
+      let failures = 0
+      const write = spyOn(activityRepository, 'addToCounts').mockImplementation(async (rows) => {
+        if (rows.length === 1 && rows[0]?.organizationId === 'count-2' && failures++ === 0) {
+          throw disconnected()
+        }
+        return addToCounts(rows)
+      })
+      const log = spyOn(console, 'error').mockImplementation(() => {})
+      lose()
+      expect(unwrittenActivity()).toBe(50)
+      await drainBackgroundTasks()
+      write.mockRestore()
+      log.mockRestore()
+      for (const id of others)
+        expect([id, total(await stored(id), 'activity.lost')]).toEqual([id, 10])
+      expect(unwrittenActivity()).toBe(0)
+    })
+
+    it('waits for a database that is down once per attempt, not once per count', async () => {
+      const refused = Object.assign(new Error('insert'), { code: '23503' })
+      let calls = 0
+      const write = spyOn(activityRepository, 'addToCounts').mockImplementation(async (rows) => {
+        calls++
+        if (rows.length > 1) throw refused
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        throw disconnected()
+      })
+      const log = spyOn(console, 'error').mockImplementation(() => {})
+      lose()
+      await drainBackgroundTasks()
+      write.mockRestore()
+      log.mockRestore()
+      // A shutdown makes two attempts: the whole batch and one count each time.
+      expect(calls).toBe(4)
+      expect(unwrittenActivity()).toBe(50)
+    })
+  })
+
   it('finishes writes on a normal shutdown', async () => {
     recordActivity(entry())
     await drainBackgroundTasks()

@@ -3,7 +3,7 @@ import { createMiddleware } from 'hono/factory'
 import { getAuth } from '../lib/auth'
 import { isAuthlessMode } from '../lib/authless'
 import { RECORDED_AUTH_ACTIONS, UNRECORDED_AUTH_ACTIONS } from './catalog'
-import { type ActivityInput, logActivityError, recordActivity } from './recorder'
+import { type ActivityInput, logActivityError, noteLostActivity, recordActivity } from './recorder'
 
 type Fields = Record<string, unknown>
 type Change = Pick<ActivityInput, 'organizationId' | 'targetId' | 'targetName' | 'detail'>
@@ -220,6 +220,21 @@ async function isMember(organizationId: string, userId: string): Promise<boolean
   return rows.length > 0
 }
 
+async function readAnswer(response: Response): Promise<Fields> {
+  return fields(
+    await response
+      .clone()
+      .json()
+      .catch(() => null)
+  )
+}
+
+/** Only an organization that the answer names: the request can claim any. */
+async function noteUnpreparedChange(response: Response, action: string): Promise<void> {
+  const change = await changeOfAnswer(action, await readAnswer(response), {}, null)
+  if (change) noteLostActivity(change.organizationId)
+}
+
 /**
  * Records changes to an organization that go through Better Auth's own endpoints: invitations,
  * roles, removals and settings. Works from the answer, so an endpoint added by a Better Auth
@@ -271,7 +286,12 @@ export const authActivityRecorder = createMiddleware(async (c, next) => {
   }
 
   await next()
-  if (!prepared) return
+  if (!prepared) {
+    // Who did it is unknown. Without a session Better Auth refuses, so a success means that only
+    // the look at it above failed, and the log has to say that an entry is missing.
+    if (c.res.status < 400 && action !== 'delete') await noteUnpreparedChange(c.res, action)
+    return
+  }
 
   const { actor, body, claimedOrganizationId, before } = prepared
   const { status } = c.res
@@ -281,12 +301,7 @@ export const authActivityRecorder = createMiddleware(async (c, next) => {
   if (action === 'delete' && status < 400) return
 
   try {
-    const answer = fields(
-      await c.res
-        .clone()
-        .json()
-        .catch(() => null)
-    )
+    const answer = await readAnswer(c.res)
     // A plan limit, not a missing right.
     if (refused && answer.requiredPlan !== undefined) return
     const change =

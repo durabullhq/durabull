@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -346,6 +346,28 @@ it.each([
   expect(response.status).toBe(200)
   expect(await log()).toMatchObject([
     { action: 'team.member_removed', actorId: ids.admin, actorName: 'admin' },
+  ])
+})
+
+it('says that an entry is missing when only its own look at the session failed', async () => {
+  await setActive('admin', OWN)
+  const { api } = await getAuth()
+  const errors = spyOn(console, 'error').mockImplementation(() => {})
+  const read = spyOn(api, 'getSession').mockRejectedValue(new Error('connection reset'))
+  try {
+    const remove = { memberIdOrEmail: 'm-target', organizationId: ORG }
+    expect((await send('remove-member', remove, tokens.admin)).status).toBe(200)
+    // Refused, and an answer that names no organization: a claim is never enough.
+    expect((await send('remove-member', remove, tokens.viewer)).status).toBeGreaterThanOrEqual(400)
+    await setActive('viewer', null)
+    const nothing = await send('remove-member', { memberIdOrEmail: 'm-owner' }, tokens.viewer)
+    expect([nothing.status, await nothing.json()]).toEqual([200, null])
+  } finally {
+    read.mockRestore()
+    errors.mockRestore()
+  }
+  expect(await log()).toMatchObject([
+    { action: 'activity.lost', organizationId: ORG, count: 1, actorId: null },
   ])
 })
 

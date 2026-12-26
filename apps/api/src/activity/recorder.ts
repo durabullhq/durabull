@@ -41,6 +41,7 @@ export interface ActivityInput {
 }
 
 type Entry = NewOrganizationActivity & { id: string; createdAt: Date }
+type CountEntry = Entry & { count: number }
 
 /**
  * At most 1,000 entries of 4 KB wait, so about 4 MB. One connection of the 10 in the pool writes
@@ -70,7 +71,7 @@ let budgetHour = 0
 const budgets = new Map<string, { used: number; countId: string | null }>()
 const lostIds = new Map<string, string>()
 /** Added to their entries with the next write of counts, by the id of the entry. */
-const unwrittenCounts = new Map<string, Entry & { count: number }>()
+const unwrittenCounts = new Map<string, CountEntry>()
 let countsBeingWritten = 0
 let countTimer: ReturnType<typeof setTimeout> | null = null
 let countWrite: Promise<void> | null = null
@@ -246,7 +247,15 @@ function writeCounts(): Promise<void> {
       while (unwrittenCounts.size > 0) {
         const batch = [...unwrittenCounts.values()].slice(0, MAX_COUNTS_PER_WRITE)
         for (const { id } of batch) unwrittenCounts.delete(id)
-        if (!(await writeCountBatch(batch))) return
+        const count = batch.reduce((sum, entry) => sum + entry.count, 0)
+        countsBeingWritten += count
+        const kept = await writeCountBatch(batch)
+        for (const entry of kept) {
+          const newer = unwrittenCounts.get(entry.id)
+          unwrittenCounts.set(entry.id, { ...entry, count: entry.count + (newer?.count ?? 0) })
+        }
+        countsBeingWritten -= count
+        if (kept.length > 0) return
       }
     } finally {
       countWrite = null
@@ -256,28 +265,29 @@ function writeCounts(): Promise<void> {
   return countWrite
 }
 
-async function writeCountBatch(batch: Array<Entry & { count: number }>): Promise<boolean> {
-  const count = batch.reduce((sum, entry) => sum + entry.count, 0)
-  countsBeingWritten += count
+/**
+ * Returns the counts to keep for the next attempt. After a connection error that is everything
+ * not written yet, without trying the rest: each try could wait for a timeout of its own.
+ *
+ * Known limit: if the database commits but its reply is lost, the next attempt adds the same
+ * counts again. A single entry has an id that prevents this, an addition has not.
+ */
+async function writeCountBatch(batch: CountEntry[]): Promise<CountEntry[]> {
   try {
     await activityRepository.addToCounts(batch)
-    return true
+    return []
   } catch (error) {
-    if (isRefusedByDatabase(error)) {
-      // An organization deleted meanwhile must not take the others along.
-      if (batch.length === 1) return true
-      for (const entry of batch) if (!(await writeCountBatch([entry]))) return false
-      return true
+    if (!isRefusedByDatabase(error)) {
+      logActivityError('Could not write the number of further actions', error)
+      return batch
     }
-    logActivityError('Could not write the number of further actions', error)
-    // Kept for the next attempt.
-    for (const entry of batch) {
-      const newer = unwrittenCounts.get(entry.id)
-      unwrittenCounts.set(entry.id, { ...entry, count: entry.count + (newer?.count ?? 0) })
+    // An organization deleted meanwhile must not take the others along.
+    if (batch.length === 1) return []
+    for (const [index, entry] of batch.entries()) {
+      const kept = await writeCountBatch([entry])
+      if (kept.length > 0) return batch.slice(index)
     }
-    return false
-  } finally {
-    countsBeingWritten -= count
+    return []
   }
 }
 
