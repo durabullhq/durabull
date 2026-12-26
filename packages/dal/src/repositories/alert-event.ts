@@ -13,7 +13,7 @@ import type { AlertEvent, NewAlertEvent } from '../db/schemas/alert-event/types'
 import { alertRule } from '../db/schemas/alert-rule/schema'
 import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { user } from '../db/schemas/user/schema'
-import type { AlertDeliveryInput } from './alert-delivery'
+import { type AlertDeliveryInput, releaseAnnouncedWith } from './alert-delivery'
 
 export type AlertEventWithAckUser = AlertEvent & { acknowledgedByName: string | null }
 
@@ -364,27 +364,39 @@ export const alertEventRepository = {
   },
 
   /**
-   * Which of `alertRuleIds` have an open incident where, as `ruleId:queueName`. The value is true
-   * once evaluation has nothing left to announce: its deliveries exist, and retries are up to the
-   * delivery sweep. If the rule was edited since, it may have new channels.
+   * Which of the rules have an open incident where, as `ruleId:queueName`. `channels` holds the
+   * delivery keys (`channelType:target`) of each rule's current channels. The value is true once
+   * evaluation has nothing left to announce: every channel has its delivery, and retries are up to
+   * the delivery sweep.
    */
-  async findActiveFiringScopes(alertRuleIds: string[]): Promise<Map<string, boolean>> {
-    if (alertRuleIds.length === 0) return new Map()
+  async findActiveFiringScopes(channels: Map<string, string[]>): Promise<Map<string, boolean>> {
+    if (channels.size === 0) return new Map()
     const db = await getDb()
     const rows = await db
       .select({
         ruleId: alertEvent.alertRuleId,
         queueName: alertEvent.queueName,
-        announced: sql<boolean>`(${alertEvent.notificationSentAt} IS NOT NULL OR EXISTS (
-          SELECT 1 FROM ${alertDelivery}
-          WHERE ${alertDelivery.alertEventId} = ${alertEvent.id}
-            AND ${alertDelivery.createdAt} >= ${alertRule.updatedAt}
-        ))`,
+        sentAt: alertEvent.notificationSentAt,
+        channelType: alertDelivery.channelType,
+        target: alertDelivery.target,
       })
       .from(alertEvent)
-      .innerJoin(alertRule, eq(alertRule.id, alertEvent.alertRuleId))
-      .where(and(inArray(alertEvent.alertRuleId, alertRuleIds), eq(alertEvent.status, 'firing')))
-    return new Map(rows.map((row) => [`${row.ruleId}:${row.queueName}`, row.announced === true]))
+      // Most incidents were announced everywhere, and need no list of deliveries.
+      .leftJoin(
+        alertDelivery,
+        and(eq(alertDelivery.alertEventId, alertEvent.id), isNull(alertEvent.notificationSentAt))
+      )
+      .where(
+        and(inArray(alertEvent.alertRuleId, [...channels.keys()]), eq(alertEvent.status, 'firing'))
+      )
+    const missing = new Map<string, Set<string>>()
+    for (const { ruleId, queueName, sentAt, channelType, target } of rows) {
+      const scope = `${ruleId}:${queueName}`
+      const left = missing.get(scope) ?? new Set(sentAt ? [] : channels.get(ruleId))
+      left.delete(`${channelType}:${target}`)
+      missing.set(scope, left)
+    }
+    return new Map([...missing].map(([scope, left]) => [scope, left.size === 0]))
   },
 
   /** What the open incidents of these rules have announced, as `ruleId:queueName`. */
@@ -405,7 +417,10 @@ export const alertEventRepository = {
   /**
    * Lets the message of one incident announce others as well. All of it is stored at once, so a
    * crash leaves either every incident unannounced or the message queued. Null if the incident is
-   * no longer open and unannounced; then nothing has changed.
+   * no longer open and unannounced, or already has deliveries: those would not be sent again, and
+   * the others would get lost. Then nothing has changed.
+   *
+   * The others keep the carrier's ID as `context.announcedWith`, also after they have resolved.
    */
   async announceTogether(
     carrier: Pick<AlertEvent, 'id' | 'organizationId'>,
@@ -421,6 +436,18 @@ export const alertEventRepository = {
         eq(alertEvent.status, 'firing'),
         isNull(alertEvent.notificationSentAt)
       )
+      // The lock also keeps others from adding deliveries in the meantime.
+      await tx
+        .select({ id: alertEvent.id })
+        .from(alertEvent)
+        .where(eq(alertEvent.id, carrier.id))
+        .for('update')
+      const [existing] = await tx
+        .select({ id: alertDelivery.id })
+        .from(alertDelivery)
+        .where(eq(alertDelivery.alertEventId, carrier.id))
+        .limit(1)
+      if (existing || deliveries.length === 0) return null
       const [event] = await tx
         .update(alertEvent)
         .set({ ...content, updatedAt: now })
@@ -437,38 +464,17 @@ export const alertEventRepository = {
           })
           .where(and(inArray(alertEvent.id, otherIds), unannounced))
       }
-      if (deliveries.length > 0) {
-        await tx.insert(alertDelivery).values(deliveries).onConflictDoNothing()
-      }
+      await tx.insert(alertDelivery).values(deliveries).onConflictDoNothing()
       return event
     })
   },
 
-  /** Undoes `announceTogether` for the others if the message reached nobody. */
-  async releaseAnnouncedWith(
-    carrier: Pick<AlertEvent, 'id' | 'alertRuleId' | 'context'>
-  ): Promise<void> {
-    if (!(carrier.context as Record<string, unknown> | null)?.alsoFiredFor) return
+  /** Undoes `announceTogether` for the others if its message will reach nobody. */
+  async releaseAnnouncedWith(carrierId: string): Promise<void> {
     const db = await getDb()
-    await db
-      .update(alertEvent)
-      .set({
-        notificationSentAt: null,
-        context: sql`${alertEvent.context} - 'announcedWith'`,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(alertEvent.alertRuleId, carrier.alertRuleId),
-          eq(alertEvent.status, 'firing'),
-          sql`${alertEvent.context}->>'announcedWith' = ${carrier.id}`,
-          sql`NOT EXISTS (
-            SELECT 1 FROM ${alertDelivery}
-            WHERE ${alertDelivery.alertEventId} = ${carrier.id}
-              AND ${alertDelivery.status} = 'delivered'
-          )`
-        )
-      )
+    await db.transaction(async (tx) => {
+      await releaseAnnouncedWith(tx, carrierId)
+    })
   },
 
   /**

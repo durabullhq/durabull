@@ -25,8 +25,12 @@ export class AnnouncementLimit {
   private readonly single = new Map<string, number>()
   private readonly rest = new Map<string, { rule: AlertRule; events: AlertEvent[] }>()
 
-  /** False if the incident's message is left to `sendSummaries`. */
-  admit(rule: AlertRule, event: AlertEvent): boolean {
+  /**
+   * False if the incident's message is left to `sendSummaries`. If the incident is `started`, so
+   * that only a channel added since is missing, it waits for the next poll instead: the other
+   * channels had their message and would get no summary.
+   */
+  admit(rule: AlertRule, event: AlertEvent, started = false): boolean {
     if (channelsOf(rule).length === 0) return true
     if (this.rest.get(rule.id)?.events.some(({ id }) => id === event.id)) return false
     const sent = this.single.get(rule.id) ?? 0
@@ -34,6 +38,7 @@ export class AnnouncementLimit {
       this.single.set(rule.id, sent + 1)
       return true
     }
+    if (started) return false
     const group = this.rest.get(rule.id) ?? { rule, events: [] }
     group.events.push(event)
     this.rest.set(rule.id, group)

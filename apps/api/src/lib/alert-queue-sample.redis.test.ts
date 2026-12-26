@@ -59,6 +59,9 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
       worker.on('completed', settle)
       worker.on('failed', settle)
     })
+    // The clocks of Redis and this process agree to a few milliseconds only, and events right at the
+    // reading of the totals are left to the next poll.
+    await Bun.sleep(50)
   }
 
   /** The totals have not moved for `since` minutes, as the monitor would remember it. */
@@ -239,6 +242,41 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
       createScanBudget()
     )
     expect(confirmed.history?.buckets).toEqual([{ at: earlier, failed: 20, completed: 0 }])
+  })
+
+  it('dates events as finely as the queue is polled', async () => {
+    await pastEvent(30, 'added')
+    for (let index = 0; index < 3; index += 1) await pastEvent(70 / 60, 'failed')
+    for (let index = 0; index < 4; index += 1) await pastEvent(50 / 60, 'failed')
+    const sampled = await readQueueSnapshot(queue, queue.name, 'Redis')
+    const now = new Date()
+    const recentFailures = async (pollIntervalMs: number) => {
+      const history: QueueHistory = {
+        failuresFrom: now.getTime() - 60 * MINUTE_MS,
+        completionsFrom: null,
+        buckets: [{ at: toSecond(now.getTime() - 10 * MINUTE_MS), failed: 3, completed: 0 }],
+        gap: null,
+        metricCounts: { failed: 0, completed: 0 },
+        newestFailure: null,
+        work: null,
+        scan: null,
+        pollIntervalMs,
+      }
+      const confirmed = await confirmWithEvents(
+        queue,
+        { ...sampled, history },
+        [rate],
+        now,
+        planHistory([rate]),
+        createScanBudget()
+      )
+      // As the next polls see it: the last minute from now, and from 30 seconds later.
+      return [0, 30_000].map(
+        (later) =>
+          confirmed.history && countInWindow(confirmed.history, now.getTime() + later, 1).failed
+      )
+    }
+    expect(await recentFailures(5_000)).toEqual([4, 0])
   })
 
   it('reads less at once if the entries are large', async () => {

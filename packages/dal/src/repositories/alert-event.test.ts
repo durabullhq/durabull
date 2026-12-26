@@ -10,6 +10,7 @@ import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { organization } from '../db/schemas/organization/schema'
 import { user } from '../db/schemas/user/schema'
 import { alertCheckCursorRepository } from './alert-check-cursor'
+import { alertDeliveryRepository } from './alert-delivery'
 import { alertEventRepository } from './alert-event'
 import { alertRuleRepository } from './alert-rule'
 import { linearIssueResolutionRepository } from './linear-issue-resolution'
@@ -87,6 +88,34 @@ async function createFiringEvent(rule: AlertRule, connectionId: string, queueNam
 }
 
 describe('alertEventRepository', () => {
+  it('does not announce others with an incident whose message is already out', async () => {
+    const { connectionId, rule } = await seedBase()
+    const [carrier, other] = await Promise.all(
+      ['a', 'b'].map((queueName) => createFiringEvent(rule, connectionId, queueName))
+    )
+    if (!carrier || !other) throw new Error('No events')
+    const delivery = {
+      alertEventId: carrier.id,
+      organizationId: TEST_ORG_ID,
+      channelType: 'email' as const,
+      target: 'ops@example.com',
+    }
+    const together = (deliveries: (typeof delivery)[]) =>
+      alertEventRepository.announceTogether(
+        carrier,
+        [other.id],
+        { summary: '', context: {} },
+        deliveries
+      )
+    expect(await together([])).toBeNull()
+    await alertDeliveryRepository.enqueueMany([delivery])
+    // A new channel of the carrier would not reach those who read the old one.
+    expect(await together([delivery, { ...delivery, target: 'new@example.com' }])).toBeNull()
+    expect(await alertEventRepository.findById(carrier.id, TEST_ORG_ID)).toEqual(carrier)
+    expect(await alertEventRepository.findById(other.id, TEST_ORG_ID)).toEqual(other)
+    expect(await alertDeliveryRepository.listByEvent(carrier.id)).toHaveLength(1)
+  })
+
   it('announces incidents together, but only open ones of the same organization', async () => {
     const { connectionId, rule } = await seedBase()
     const [carrier, open, announced] = await Promise.all(
@@ -112,8 +141,10 @@ describe('alertEventRepository', () => {
       )
 
     expect(await together('other-org')).toBeNull()
-    const scopes = () => alertEventRepository.findActiveFiringScopes([rule.id])
-    expect(await scopes()).toEqual(
+    const scopes = (...channels: string[]) =>
+      alertEventRepository.findActiveFiringScopes(new Map([[rule.id, channels]]))
+    const email = 'email:ops@example.com'
+    expect(await scopes(email)).toEqual(
       new Map([
         [`${rule.id}:a`, false],
         [`${rule.id}:b`, false],
@@ -123,10 +154,30 @@ describe('alertEventRepository', () => {
 
     const sent = await together(TEST_ORG_ID)
     expect(sent).toMatchObject(content)
-    expect([...(await scopes()).values()]).toEqual([true, true, true])
+    expect([...(await scopes(email)).values()]).toEqual([true, true, true])
+    // Only the carrier can still learn about a channel that was added since.
+    expect((await scopes(email, 'email:new@example.com')).get(`${rule.id}:a`)).toBe(false)
 
-    if (sent) await alertEventRepository.releaseAnnouncedWith(sent)
-    expect(await scopes()).toEqual(
+    // The covered incident says who announced it; that is all there is to go by later.
+    expect(await alertEventRepository.findById(open.id, TEST_ORG_ID)).toMatchObject({
+      context: { announcedWith: carrier.id },
+    })
+
+    // While the message can still go out, nobody else announces them.
+    const failDelivery = async (retryable: boolean) => {
+      const [claim] = await alertDeliveryRepository.claimDueForEvent(carrier.id)
+      if (!claim?.claimedAt) throw new Error('Nothing was claimed')
+      await alertDeliveryRepository.markFailed(claim.id, {
+        error: 'x',
+        retryable,
+        expectedClaimedAt: claim.claimedAt,
+      })
+    }
+    await alertEventRepository.releaseAnnouncedWith(carrier.id)
+    await failDelivery(true)
+    expect([...(await scopes(email)).values()]).toEqual([true, true, true])
+    await failDelivery(false)
+    expect(await scopes(email)).toEqual(
       new Map([
         [`${rule.id}:a`, true],
         [`${rule.id}:b`, false],

@@ -9,6 +9,7 @@ import {
   type AlertRule,
   alertCheckCursorRepository,
   alertDeliveryRepository,
+  alertDestinationRepository,
   alertEventRepository,
   alertRuleRepository,
   closeDb,
@@ -19,11 +20,15 @@ import {
 } from '@durabull/dal'
 import * as emailModule from '@durabull/email'
 import { env } from '@durabull/env'
+import * as entitlementsModule from '../billing/entitlements'
+import * as webhookModule from './alert-webhook-client'
 import * as redisModule from './redis'
 import { SimulatedQueue } from './simulated-queue'
 
 const realRedis = { ...redisModule }
 const realEmail = { ...emailModule }
+const realEntitlements = { ...entitlementsModule }
+const realWebhooks = { ...webhookModule }
 const ORG = 'alert-many-queues-org'
 const MINUTE = 60_000
 const START = Date.parse('2026-03-02T08:00:20.000Z')
@@ -33,11 +38,18 @@ const original = { ...mutableEnv }
 const originalDir = process.env.DURABULL_PGLITE_DIR
 let directory = ''
 let connectionId = ''
-let sent: Array<{ queueName: string; summary: string }> = []
+let sent: Array<{ to: string; queueName: string; summary: string }> = []
 let mailWorks = true
+let mailConfigured = true
+const DEAD = 'gone@example.test'
+/** Addresses with a problem of their own. */
+let dead = new Set([DEAD])
 let queues = new Map<string, SimulatedQueue>()
 
-async function setUp(count: number) {
+async function setUp(
+  count: number,
+  settings: Partial<Pick<AlertRule, 'type' | 'config' | 'notificationChannels'>> = {}
+) {
   setSystemTime(START - 60 * MINUTE)
   const connection = await redisConnectionRepository.create({
     organizationId: ORG,
@@ -67,6 +79,7 @@ async function setUp(count: number) {
     type: 'queue_stalled',
     config: { stalledMinutes: 5 },
     notificationChannels: [{ type: 'email', target: 'a@example.test' }],
+    ...settings,
   })
   const { __alertMonitorTestUtils } = await import('./alert-monitor')
   let minute = 0
@@ -100,9 +113,9 @@ describe('one rule for many queues', () => {
       .values({ id: ORG, name: ORG, slug: ORG, createdAt: now, updatedAt: now })
     mock.module('@durabull/email', () => ({
       ...realEmail,
-      isEmailConfigured: () => true,
-      sendAlertNotificationEmail: async (mail: { queueName: string; summary: string }) => {
-        if (!mailWorks) throw new Error('Mail provider is unavailable')
+      isEmailConfigured: () => mailConfigured,
+      sendAlertNotificationEmail: async (mail: (typeof sent)[number]) => {
+        if (!mailWorks || dead.has(mail.to)) throw new Error('Mail provider is unavailable')
         sent.push(mail)
       },
     }))
@@ -110,6 +123,8 @@ describe('one rule for many queues', () => {
   afterEach(() => {
     setSystemTime()
     mailWorks = true
+    mailConfigured = true
+    dead = new Set([DEAD])
     mock.restore()
   })
   afterAll(async () => {
@@ -269,6 +284,283 @@ describe('one rule for many queues', () => {
     const deliveries = await alertDeliveryRepository.listByEvent(event?.id ?? '')
     expect(deliveries.map(({ target }) => target)).toEqual(['a@example.test', 'b@example.test'])
   }, 60_000)
+
+  describe('while one of two channels is broken', () => {
+    const email = (target: string) => ({ type: 'email', target })
+    const failures = (count: number) => ({
+      type: 'failure_threshold' as const,
+      config: { count, windowMinutes: 60 },
+      notificationChannels: [email('a@example.test'), email(DEAD)],
+    })
+    const fail = (name: string, count = 20) => queues.get(name)?.finish('failed', Date.now(), count)
+    const names = () => [...queues.keys()]
+    const edit = async (
+      rule: AlertRule,
+      data: Parameters<typeof alertRuleRepository.update>[2]
+    ) => {
+      const { rule: edited } = await alertRuleRepository.updateIfCurrent(rule.id, ORG, data, rule, {
+        resolveActive: false,
+      })
+      if (!edited) throw new Error('The rule was not updated')
+      return edited
+    }
+    const snooze = async (rule: AlertRule) => {
+      await alertRuleRepository.setMutedUntil(rule.id, ORG, new Date(Date.now() + MINUTE))
+      const woken = await alertRuleRepository.setMutedUntil(rule.id, ORG, null)
+      if (!woken) throw new Error('The rule was not updated')
+      return woken
+    }
+    const changes = {
+      threshold: (rule: AlertRule) => edit(rule, { config: { count: 11, windowMinutes: 60 } }),
+      snooze,
+    }
+
+    it.each([
+      [3, 'threshold'],
+      [4, 'threshold'],
+      [6, 'threshold'],
+      [4, 'snooze'],
+      [6, 'snooze'],
+    ] as const)(
+      'announces a new incident beside %i old ones after a change of the %s',
+      async (old, change) => {
+        const { rule, poll, events } = await setUp(old + 1, failures(10))
+        const newest = names()[old] ?? ''
+        await poll()
+        for (const name of names().slice(0, old)) fail(name)
+        expect(await poll()).toHaveLength(Math.min(old, 4))
+        const before = new Map((await events()).map(({ id, summary }) => [id, summary]))
+
+        setSystemTime(Date.now() + 1_000)
+        const changed = await changes[change](rule)
+        // The old ones are asked first, as they are on a poll that finds them all due.
+        await poll([changed])
+        fail(newest)
+        const statements = countCalls()
+        const messages: typeof sent = []
+        for (let index = 0; index < 10; index += 1) messages.push(...(await poll([changed])))
+        expect(messages.map(({ to, queueName }) => [to, queueName])).toEqual([
+          ['a@example.test', newest],
+        ])
+        // The new incident, and nothing for the old ones.
+        expect(statements()).toMatchObject({ upsert: 1, findActiveFiring: 1 })
+        for (const { id, summary } of await events()) {
+          expect(summary).toBe(before.get(id) ?? summary)
+        }
+      },
+      60_000
+    )
+
+    it('brings open incidents to a new channel in handfuls, and new incidents to all', async () => {
+      const { rule, poll } = await setUp(8, failures(10))
+      await poll()
+      for (const name of names().slice(0, 7)) fail(name)
+      await poll()
+      const changed = await edit(rule, {
+        notificationChannels: [...failures(10).notificationChannels, email('c@example.test')],
+      })
+      fail(names()[7] ?? '')
+      const messages: typeof sent = []
+      for (let index = 0; index < 5; index += 1) {
+        const polled = await poll([changed])
+        for (const to of ['a@example.test', 'c@example.test']) {
+          expect(polled.filter((mail) => mail.to === to).length).toBeLessThanOrEqual(4)
+        }
+        messages.push(...polled)
+      }
+      const told = (to: string) => messages.filter((mail) => mail.to === to)
+      expect(told('a@example.test').map(({ queueName }) => queueName)).toEqual([names()[7]])
+      for (const name of names()) {
+        expect(
+          told('c@example.test').filter(
+            (mail) => mail.queueName === name || mail.summary.includes(name)
+          ).length
+        ).toBeGreaterThanOrEqual(1)
+      }
+      expect(told('c@example.test')).toHaveLength(5)
+    }, 60_000)
+
+    it('reaches everybody on a repaired channel although the first queue recovered', async () => {
+      const { rule, poll, events } = await setUp(6, {
+        ...failures(10),
+        notificationChannels: [email(DEAD)],
+      })
+      await poll()
+      for (const name of names()) fail(name)
+      mailConfigured = false
+      expect(await poll()).toEqual([])
+      mailConfigured = true
+      const carrier = (await events()).find((event) =>
+        Boolean((event.context as { alsoFiredFor?: number }).alsoFiredFor)
+      )
+      await alertEventRepository.resolve(carrier?.id ?? '', ORG, 'manual', null)
+      const changed = await edit(rule, { notificationChannels: [email('b@example.test')] })
+      const messages: typeof sent = []
+      for (let index = 0; index < 5; index += 1) {
+        for (const name of names()) if (name !== carrier?.queueName) fail(name, 1)
+        messages.push(...(await poll([changed])))
+      }
+      for (const name of names().filter((name) => name !== carrier?.queueName)) {
+        expect(
+          messages.filter((mail) => mail.queueName === name || mail.summary.includes(name))
+        ).toHaveLength(1)
+      }
+    }, 60_000)
+  })
+
+  describe('gives the others another chance when the shared message will never be sent', () => {
+    const summary = async (channels: AlertRule['notificationChannels']) => {
+      const simulation = await setUp(10, { notificationChannels: channels })
+      for (const queue of queues.values()) queue.waiting = 1
+      for (const queue of queues.values()) queue.emit('waiting', START - 60 * MINUTE)
+      for (let index = 0; index < 5; index += 1) await simulation.poll()
+      mailWorks = false
+      expect(await simulation.poll()).toEqual([])
+      const carrier = (await simulation.events()).find((event) =>
+        Boolean((event.context as { alsoFiredFor?: number }).alsoFiredFor)
+      )
+      if (!carrier) throw new Error('No incident carries the message')
+      const covered = async () =>
+        (await simulation.events()).filter(
+          (event) => (event.context as { announcedWith?: string }).announcedWith === carrier.id
+        ).length
+      expect(await covered()).toBe(6)
+      const resolve = () => alertEventRepository.resolve(carrier.id, ORG, 'manual', null)
+      return { ...simulation, carrier, covered, resolve }
+    }
+    const mail = [{ type: 'email', target: 'a@example.test' }]
+    const destination = (type: 'email' | 'slack') =>
+      alertDestinationRepository.create({
+        organizationId: ORG,
+        name: `${type} ${randomUUID()}`,
+        type,
+        config:
+          type === 'email'
+            ? { target: 'a@example.test' }
+            : { teamId: 'T1', channelId: 'C1', channelName: 'alerts' },
+      })
+    /** Retries come due, and the sweep looks at them. */
+    const sweepLater = async (sweep: () => Promise<unknown>, minutes = 60) => {
+      setSystemTime(Date.now() + minutes * MINUTE)
+      await sweep()
+    }
+
+    it.each([
+      ['before its retry is due', 0],
+      ['after its retry was due', 60],
+    ])(
+      'the incident is resolved and cleaned up %s, before the sweep',
+      async (_, minutes) => {
+        const { poll, carrier, covered, resolve } = await summary(mail)
+        const resolved = await resolve()
+        if (!resolved) throw new Error('Not resolved')
+        setSystemTime(Date.now() + minutes * MINUTE)
+        const { syncLinearIssuesForResolvedEvents } = await import('./alert-resolution')
+        await syncLinearIssuesForResolvedEvents([resolved])
+        expect(await covered()).toBe(0)
+        const recovered = queues.get(carrier.queueName)
+        if (recovered) recovered.waiting = 0
+        mailWorks = true
+        const messages = await poll()
+        expect(messages).toHaveLength(4)
+        expect(messages[3]?.summary).toContain('also fired for 2 other queues')
+        expect(await poll()).toEqual([])
+      },
+      60_000
+    )
+
+    it('the incident is resolved and the sweep comes first', async () => {
+      const { sweep, covered, resolve } = await summary(mail)
+      await resolve()
+      await sweepLater(sweep)
+      expect(await covered()).toBe(0)
+    }, 60_000)
+
+    it('the channel refuses for good', async () => {
+      const { poll, sweep, covered } = await summary(mail)
+      mailConfigured = false
+      await sweepLater(sweep)
+      expect(await covered()).toBe(0)
+      // Every incident is tried once at most, a handful per poll, and then there is peace.
+      for (let index = 0; index < 4; index += 1) await poll()
+      const statements = countCalls()
+      await poll()
+      expect(statements()).toMatchObject({ upsert: 0 })
+    }, 60_000)
+
+    it('the destination is deleted', async () => {
+      const { id } = await destination('email')
+      const { sweep, covered } = await summary([{ type: 'destination', destinationId: id }])
+      await alertDestinationRepository.delete(id, ORG)
+      await sweepLater(sweep)
+      expect(await covered()).toBe(0)
+    }, 60_000)
+
+    it('the destination is disabled until the incident is resolved', async () => {
+      const { id } = await destination('email')
+      const { sweep, covered, resolve } = await summary([
+        { type: 'destination', destinationId: id },
+      ])
+      await alertDestinationRepository.update(id, ORG, { enabled: false })
+      await sweepLater(sweep)
+      // It is sent when the destination is enabled again, so nobody else has to.
+      expect(await covered()).toBe(6)
+      await resolve()
+      await sweepLater(sweep, 120)
+      expect(await covered()).toBe(0)
+    }, 60_000)
+
+    it.each([
+      ['the plan does not include the channel', { hasFeature: async () => false }],
+      [
+        'the destination is above the limit of the plan',
+        { isResourceSuspended: async (kind: string) => kind === 'alert_destination' },
+      ],
+    ])(
+      '%s',
+      async (_, plan) => {
+        const { id } = await destination('slack')
+        const { sweep, covered } = await summary([{ type: 'destination', destinationId: id }])
+        mock.module('../billing/entitlements', () => ({ ...realEntitlements, ...plan }))
+        try {
+          await sweepLater(sweep)
+        } finally {
+          mock.module('../billing/entitlements', () => realEntitlements)
+        }
+        expect(await covered()).toBe(0)
+      },
+      60_000
+    )
+
+    it('a webhook was tried for too long', async () => {
+      mock.module('./alert-webhook-client', () => ({
+        ...realWebhooks,
+        deliverWebhookOrThrow: async () => {
+          throw new realWebhooks.WebhookDeliveryError('Unavailable', { retryable: true })
+        },
+      }))
+      try {
+        const { sweep, covered } = await summary([
+          { type: 'webhook', url: 'https://hooks.example.test/alerts' },
+        ])
+        await sweepLater(sweep)
+        expect(await covered()).toBe(6)
+        await sweepLater(sweep, 30 * 24 * 60)
+        expect(await covered()).toBe(0)
+      } finally {
+        mock.module('./alert-webhook-client', () => realWebhooks)
+      }
+    }, 60_000)
+
+    it('but not while one channel has delivered it', async () => {
+      const { sweep, covered, resolve } = await summary([...mail, { type: 'email', target: DEAD }])
+      mailWorks = true
+      await sweepLater(sweep)
+      await resolve()
+      await sweepLater(sweep, 120)
+      expect(await covered()).toBe(6)
+    }, 60_000)
+  })
 })
 
 /** How often the statements of an eventful poll run from now on. */

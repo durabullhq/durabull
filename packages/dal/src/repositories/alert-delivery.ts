@@ -45,6 +45,51 @@ function normalizeAlertDeliveryRow(row: AlertDelivery): AlertDelivery {
   }
 }
 
+type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>['transaction']>[0]>[0]
+
+/**
+ * Incidents that share the message of `carrierId` are open for announcement again once that message
+ * can no longer reach anybody: every delivery has failed for good, or the carrier has resolved
+ * first. One that is being sent right now is waited for; its outcome leads here again.
+ */
+export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): Promise<void> {
+  // Of two deliveries that fail at once, the second has to see the first.
+  const [carrier] = await tx
+    .select({
+      ruleId: alertEvent.alertRuleId,
+      status: alertEvent.status,
+      context: alertEvent.context,
+    })
+    .from(alertEvent)
+    .where(eq(alertEvent.id, carrierId))
+    .for('update')
+  if (!(carrier?.context as Record<string, unknown> | null | undefined)?.alsoFiredFor) return
+  const deliveries = await tx
+    .select({ status: alertDelivery.status, nextRetryAt: alertDelivery.nextRetryAt })
+    .from(alertDelivery)
+    .where(eq(alertDelivery.alertEventId, carrierId))
+  const lost = deliveries.every(({ status, nextRetryAt }) =>
+    carrier?.status === 'firing'
+      ? status === 'failed' && nextRetryAt === null
+      : status === 'failed' || status === 'pending'
+  )
+  if (!carrier || !lost) return
+  await tx
+    .update(alertEvent)
+    .set({
+      notificationSentAt: null,
+      context: sql`${alertEvent.context} - 'announcedWith'`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(alertEvent.alertRuleId, carrier.ruleId),
+        eq(alertEvent.status, 'firing'),
+        sql`${alertEvent.context}->>'announcedWith' = ${carrierId}`
+      )
+    )
+}
+
 export interface AlertDeliveryInput {
   alertEventId: string
   organizationId: string
@@ -394,28 +439,43 @@ export const alertDeliveryRepository = {
     }
   ): Promise<boolean> {
     const db = await getDb()
-    const now = new Date()
-    const rows = await db
-      .update(alertDelivery)
-      .set({
-        status: 'failed',
-        attemptCount: sql`${alertDelivery.attemptCount} + 1`,
-        claimedAt: null,
-        nextRetryAt: options.retryable ? (options.nextRetryAt ?? now) : null,
-        lastError: options.error.slice(0, 1000),
-        ...(options.providerMetadata ? { providerMetadata: options.providerMetadata } : {}),
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(alertDelivery.id, id),
-          eq(alertDelivery.status, 'claimed'),
-          eq(alertDelivery.claimedAt, options.expectedClaimedAt)
+    return db.transaction(async (tx) => {
+      const [delivery] = await tx
+        .select({ alertEventId: alertDelivery.alertEventId })
+        .from(alertDelivery)
+        .where(eq(alertDelivery.id, id))
+        .limit(1)
+      if (!delivery) return false
+      // The event first, as in markDelivered.
+      await tx
+        .select({ id: alertEvent.id })
+        .from(alertEvent)
+        .where(eq(alertEvent.id, delivery.alertEventId))
+        .for('update')
+      const now = new Date()
+      const [failed] = await tx
+        .update(alertDelivery)
+        .set({
+          status: 'failed',
+          attemptCount: sql`${alertDelivery.attemptCount} + 1`,
+          claimedAt: null,
+          nextRetryAt: options.retryable ? (options.nextRetryAt ?? now) : null,
+          lastError: options.error.slice(0, 1000),
+          ...(options.providerMetadata ? { providerMetadata: options.providerMetadata } : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(alertDelivery.id, id),
+            eq(alertDelivery.status, 'claimed'),
+            eq(alertDelivery.claimedAt, options.expectedClaimedAt)
+          )
         )
-      )
-      .returning({ id: alertDelivery.id })
-
-    return rows.length > 0
+        .returning({ id: alertDelivery.id })
+      if (!failed) return false
+      await releaseAnnouncedWith(tx, delivery.alertEventId)
+      return true
+    })
   },
 
   async countByStatuses(alertEventId: string): Promise<Record<AlertDeliveryStatus, number>> {

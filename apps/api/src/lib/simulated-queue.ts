@@ -98,6 +98,7 @@ export class SimulatedQueue {
       const countAll = args[8] === '1'
       const until = Number(args[9])
       const now = Number(args[10])
+      const slotMs = Number(args[12])
       const held = this.paused || this.limited ? 1 : 0
       if (held && !countAll) return [0, 1, 1, '', 0, 0, 0, []]
       const counts = new Map<number, [number, number]>()
@@ -108,7 +109,7 @@ export class SimulatedQueue {
         newest ||= at
         if (!countAll) break
         if (at >= until) continue
-        const minute = Math.floor((now - at) / MINUTE)
+        const minute = Math.floor((now - at) / slotMs)
         const entry = counts.get(minute) ?? [0, 0]
         entry[event === 'failed' ? 0 : 1] += 1
         counts.set(minute, entry)

@@ -512,6 +512,73 @@ describe('alert rules over their whole window', () => {
     expect(log).toEqual([])
   })
 
+  it('leaves a failure rate undecided if there are neither events nor metrics', async () => {
+    const { addRule, run, log } = await setUp({ maxEvents: 0, removeOnComplete: true })
+    await addRule('rate', 'failure_rate', { rate: 0.5, windowMinutes: 5, minSample: 10 })
+    await run(40, (at) => queue.finish('failed', at, 10))
+    expect(log).toEqual([])
+  })
+
+  describe.each([
+    { seconds: 5, metrics: false },
+    { seconds: 5, metrics: true },
+    { seconds: 30, metrics: false },
+    { seconds: 30, metrics: true },
+  ])('polls every $seconds s, metrics: $metrics', ({ seconds, metrics }) => {
+    it.each([
+      // Per minute, the window, and whether 10 failures per minute of the window are reached.
+      [12, 1, true],
+      [8, 1, false],
+      [12, 5, true],
+      [8, 5, false],
+      [12, 15, true],
+      [8, 15, false],
+    ])('%i failures a minute, window of %i min', async (rate, windowMinutes, fires) => {
+      const { addRule, poll, log } = await setUp({ metrics }, { interval: seconds / 60 })
+      await addRule('failures', 'failure_threshold', { count: 10 * windowMinutes, windowMinutes })
+      const end = (windowMinutes * 2 + 3) * 60
+      let failed = 0
+      for (let second = seconds; second <= end; second += seconds) {
+        const now = START + second * 1_000
+        while (((failed + 1) * 60) / rate <= second) {
+          failed += 1
+          queue.finish('failed', START + (failed * 60_000) / rate - 1)
+        }
+        // Polls are never exactly on time.
+        setSystemTime(now + ((second * 137) % 300))
+        await poll()
+      }
+      // Once, and it stays.
+      expect(log.map(({ status }) => status)).toEqual(fires ? ['firing'] : [])
+    })
+  })
+
+  it.each([
+    [8, []],
+    [12, ['firing']],
+  ])('counts %i failures a minute the same while events are read every 5 s', async (rate, expected) => {
+    const { addRule, poll, log } = await setUp({ removeOnComplete: true }, { interval: 5 / 60 })
+    await addRule('failures', 'failure_threshold', { count: 10, windowMinutes: 1 })
+    await addRule('rate', 'failure_rate', { rate: 0.4, windowMinutes: 15, minSample: 10 })
+    let failed = 0
+    for (let second = 5; second <= 25 * 60; second += 5) {
+      while (((failed + 1) * 60) / rate <= second) {
+        failed += 1
+        queue.finish('failed', START + (failed * 60_000) / rate - 1)
+        queue.finish('completed', START + (failed * 60_000) / rate - 1)
+      }
+      setSystemTime(START + second * 1_000 + ((second * 137) % 300))
+      await poll()
+    }
+    expect(log.filter(({ rule }) => rule === 'failures').map(({ status }) => status)).toEqual(
+      expected
+    )
+    const stored = (await alertCheckCursorRepository.findByConnectionQueue(connectionId, QUEUE))
+      ?.lastMetricsSnapshot
+    expect(queue.scans).toBeGreaterThan(100)
+    expect(JSON.stringify(stored).length).toBeLessThan(1_200)
+  })
+
   describe('an outage of the monitor longer than the window', () => {
     it.each([
       10_000, 0,

@@ -130,6 +130,15 @@ export function buildDeliveryInputs(
   )
 }
 
+/** What tells the deliveries of an incident apart, as in `findActiveFiringScopes`. */
+export function deliveryKey(channel: NotificationChannel): string {
+  return `${channel.type}:${
+    'destinationId' in channel
+      ? getSavedWebhookDeliveryTarget(channel.destinationId)
+      : getDeliveryTarget(channel)
+  }`
+}
+
 async function buildDeliveryInput(
   channel: NotificationChannel,
   alertEventId: string,
@@ -211,8 +220,6 @@ export async function processAlertDeliveries(
         })
       )
     )
-    // Its message would have announced other incidents too.
-    await alertEventRepository.releaseAnnouncedWith(event)
     return
   }
 
