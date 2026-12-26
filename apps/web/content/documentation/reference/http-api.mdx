@@ -139,22 +139,6 @@ When `DURABULL_ENV_CONNECTIONS=true`, create/update/delete routes return `403`. 
 still available. Connection payloads support `name`, `url`, `environment`, `isDefault`, `prefix`,
 and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (default `bull`).
 
-A private connection has `kind: "connector"` and no `url`. It exists only with
-`DURABULL_CONNECTOR_ENABLED=true`:
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `POST` | `/api/connectors` | Create a private connection; returns its token once |
-| `GET` | `/api/connectors/:id` | `waiting`, `online`, `reconnecting`, `offline` or `revoked`, and when it was last seen |
-| `POST` | `/api/connectors/:id/check` | Send `PING` to Redis through the connector |
-| `POST` | `/api/connectors/:id/rotate` | Replace the token; returns the new one once |
-| `POST` | `/api/connectors/:id/revoke` | Revoke the token |
-
-Creating, replacing and revoking need the owner or admin role. The connector itself uses the WebSocket
-at `/api/connector/v1/connect`. Requests for a connection whose connector is away return `503` with the
-code `connector_offline`; `connector_redis_unreachable` and `connector_redis_auth` mean that the
-connector is there, but Redis is not usable.
-
 ### Organization resources
 
 | Method | Path | Purpose |

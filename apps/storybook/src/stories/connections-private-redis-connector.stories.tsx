@@ -1,14 +1,17 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import { fn } from 'storybook/test'
+import { ConnectionUnavailable } from '@/components/connection-unavailable'
 import {
   ConnectorDialog,
   ConnectorSetup,
   type RedisNetwork,
   RedisNetworkChoice,
 } from '@/components/connections/private-redis-connector'
+import { ConnectionsSettingsPage } from '@/components/settings/connections-settings-page'
 import { connectorTokenFixture } from '../fixtures/network'
 
+// Not in the public catalog before the launch, see .storybook/main.ts.
 const meta = {
   title: 'Web Components/Connections/Private Redis Connector',
   component: ConnectorSetup,
@@ -42,4 +45,25 @@ export const NetworkChoice: Story = {
     const [value, setValue] = useState<RedisNetwork>('private')
     return <RedisNetworkChoice value={value} onChange={setValue} />
   },
+}
+
+export const SettingsPage: Story = {
+  parameters: { connectorFixture: 'online' },
+  render: () => <ConnectionsSettingsPage />,
+}
+
+export const Unavailable: Story = {
+  render: () => (
+    <ConnectionUnavailable
+      orgSlug="acme"
+      connectionId="demo-staging"
+      connectionName="Staging"
+      reason="connector"
+      connector={{
+        state: 'offline',
+        lastSeenAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+      }}
+      showRulesLink={false}
+    />
+  ),
 }

@@ -17,10 +17,3 @@ export default meta
 type Story = StoryObj<typeof meta>
 export const PausedByPlan: Story = {}
 export const Disabled: Story = { args: { reason: 'disabled' } }
-export const ConnectorOffline: Story = {
-  args: {
-    reason: 'connector',
-    connector: { state: 'offline', lastSeenAt: new Date(Date.now() - 12 * 60_000).toISOString() },
-    showRulesLink: false,
-  },
-}

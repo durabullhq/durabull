@@ -7,7 +7,11 @@ import { mcpAppPlugin } from './mcp-app-plugin'
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const local = (name: string) => path.join(root, 'apps/storybook/src/mocks', name)
 const config: StorybookConfig = {
-  stories: ['../src/stories/**/*.stories.@(ts|tsx)'],
+  // The connector is not launched: its stories name an image and a package that do not exist yet
+  // (docs/launch/private-redis-connector). CI and local builds still include them.
+  stories: process.env.DURABULL_PUBLIC_CATALOG
+    ? ['../src/stories/**/!(connections-private-redis-connector).stories.@(ts|tsx)']
+    : ['../src/stories/**/*.stories.@(ts|tsx)'],
   addons: ['@storybook/addon-docs', '@storybook/addon-a11y'],
   framework: '@storybook/react-vite',
   staticDirs: ['../public', '../../web/public-marketing', '../../web/public'],

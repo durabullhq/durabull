@@ -3,7 +3,10 @@
 Connects a Redis server in a private network to Durabull. It opens outbound connections only: one
 WebSocket to Durabull, and TCP connections to the one Redis in its own configuration.
 
-User documentation: `apps/web/content/documentation/getting-started/private-redis-connector.mdx`.
+**Not released yet.** Neither the image nor the npm package has been published. Until this notice is
+gone, do not install anything under these names; run it from this repository.
+
+User documentation, unpublished as well: `docs/launch/private-redis-connector/`.
 Design, protocol and threat model: `docs/adr/0003-private-redis-connector.md`.
 
 ## Run it
@@ -36,8 +39,9 @@ cd apps/api && bun src/connector/benchmark.ts
 
 ## Publish it (owner)
 
-Nothing publishes this package automatically. The app shows commands with these two names, so publish
-both before setting `DURABULL_CONNECTOR_ENABLED=true` on Durabull Cloud:
+Nothing publishes this package automatically. This is one step of
+`docs/launch/private-redis-connector/README.md`. The app shows commands with these two names, so publish
+both before setting `DURABULL_CONNECTOR_ENABLED=true` anywhere:
 
 1. Set the version in `package.json`. The major version is the tag that the app shows (`:1`, `@1`), so
    raise it only together with `connectorCommand` in
@@ -60,7 +64,7 @@ both before setting `DURABULL_CONNECTOR_ENABLED=true` on Durabull Cloud:
    npm publish --access public
    ```
 
-4. Run both published commands once against a test connection.
+4. Run both published commands once against a test connection, and remove the notice above.
 
 ## Compatibility
 

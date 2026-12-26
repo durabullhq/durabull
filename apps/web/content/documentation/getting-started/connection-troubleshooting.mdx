@@ -20,13 +20,6 @@ Use this guide if you are adding a new Redis connection and the test or create f
 
 ## Common Connection Issues
 
-### Redis in a Private Network
-
-If Durabull cannot reach your Redis at all, because it has no public address or you do not want to open
-a port, run the [Private Redis Connector](/documentation/getting-started/private-redis-connector) next to
-it. For a connection that already uses the connector, see
-[what its messages mean](/documentation/getting-started/private-redis-connector#if-it-does-not-work).
-
 ### TLS Encryption
 
 Use `rediss://` when your Redis provider requires TLS. Use `redis://` only for a connection that does not require TLS.

@@ -39,8 +39,7 @@ contractual SLAs are not part of any plan today.
 - **Connections**: each enabled connection to a Redis logical database counts once, however many
   queues it holds. A disconnected but enabled connection still counts. Disable a connection in
   **Settings → Connections** to stop its polling, alert evaluation, and operational access; disabled
-  connections do not count. A Redis in a private network, connected through the
-  [connector](/documentation/getting-started/private-redis-connector), counts the same on every plan. Different logical databases (or duplicate saved records) count separately.
+  connections do not count. Different logical databases (or duplicate saved records) count separately.
 - **Members**: the owner and active members count. Pending invitations reserve a seat until they are
   accepted, revoked, or expire. A person in two organizations uses a seat in each.
 - **Alert rules and destinations**: enabled rules and saved destinations count. Disabling an extra rule

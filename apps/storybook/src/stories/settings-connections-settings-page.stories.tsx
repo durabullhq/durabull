@@ -12,4 +12,3 @@ export const Default: Story = {}
 export const Empty: Story = { parameters: { fixtureState: 'empty-connections' } }
 export const Loading: Story = { parameters: { fixtureState: 'loading' } }
 export const Unavailable: Story = { parameters: { fixtureState: 'error' } }
-export const PrivateNetwork: Story = { parameters: { connectorFixture: 'online' } }

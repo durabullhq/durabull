@@ -109,6 +109,7 @@ const envSchema = z.object({
   /**
    * Let teams connect a Redis in a private network through the outbound-only connector
    * (docs/adr/0003). Off by default: no route, socket or UI exists without it.
+   * Not released yet, see docs/launch/private-redis-connector.
    */
   DURABULL_CONNECTOR_ENABLED: optionalBoolean,
   /** Disable background jobs for isolated tests or standby deployments. */

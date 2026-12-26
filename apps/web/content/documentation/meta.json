@@ -10,7 +10,6 @@
     "getting-started/authentication-and-organizations",
     "getting-started/connection-management",
     "getting-started/connection-troubleshooting",
-    "getting-started/private-redis-connector",
     "---Self Hosting---",
     "self-hosting/setup",
     "self-hosting/installation",

@@ -15,7 +15,9 @@ new release side by side for about 80 seconds, and only one of them runs the bac
 1. **A stream-multiplexing tunnel.** The connector (`packages/redis-connector`) opens one WebSocket to
    `/api/connector/v1/connect`. Durabull asks it to open streams; each stream is one TCP connection to
    Redis. The `OPEN` frame carries **no address**: the target comes only from the connector's own
-   configuration, so neither a user nor a compromised Durabull can point it at another host.
+   configuration, so neither a user nor a compromised Durabull can point it at another
+   host. Redis itself can still be told to connect elsewhere (`MIGRATE`, `REPLICAOF`) if its user may do
+   that; see the threat model.
 2. **Credentials stay with the customer.** The connector does TLS, `AUTH` and `SELECT` itself and
    reports a stream as open only after Redis answered. Durabull never receives the Redis URL.
 3. **ioredis `Connector`, not a loopback port.** `getRedis()` passes ioredis a `Connector` whose
@@ -33,10 +35,14 @@ new release side by side for about 80 seconds, and only one of them runs the bac
 6. **Request and reply only.** The server accepts a reply only while a command is outstanding and
    parses reply headers to bound them. Pub/sub and `MONITOR` are refused by that rule. Durabull uses
    neither, nor `Worker` or `QueueEvents`. RESP3 is not supported, because ioredis speaks RESP2.
-7. **No runtime dependencies in the connector.** The WebSocket client is about 200 lines on
+7. **At most once.** ioredis repeats commands that had no reply when a connection ends. Redis may have
+   run them already, which added one job twice. So when a tunnel, or the Redis connection behind it, ends
+   with a command unanswered, that client is closed and the command fails. The next request gets a new
+   client.
+8. **No runtime dependencies in the connector.** The WebSocket client is about 200 lines on
    `node:net` and `node:tls`, because Node 20 has no built-in client, Bun replaces the `ws` package with
    its own, and real backpressure needs `pause()` on the socket.
-8. **Every plan.** A connector connection uses one connection slot like any other.
+9. **Every plan.** A connector connection uses one connection slot like any other.
 
 ## Protocol, version 1
 
@@ -75,7 +81,9 @@ Without a socket `getRedis()` throws `RedisUnavailableError`, exactly like a dea
 monitor then evaluates nothing and stores nothing. It never sees an empty queue.
 
 Token and access changes close local sockets at once. The change also raises a counter in every
-`connector_instance` row, which others read within five seconds. Every minute each instance checks its
+`connector_instance` row, which others read within five seconds. If that check fails it is
+repeated five seconds later. A login that overlaps any change is closed before it is used, and tries
+again. Every minute each instance checks its
 sockets against the database, which also covers paths without a hook, such as deleting an organization.
 
 ## Limits
@@ -84,11 +92,11 @@ sockets against the database, which also covers paths without a hook, such as de
 | --- | --- |
 | Sockets per instance | 1,000 |
 | Sockets per connection | 4; the oldest is replaced |
-| Streams per socket | 8 (the connector itself allows 16) |
+| Streams per socket | 8. The connector allows 16 Redis connections, including ones being opened or closed |
 | Frame | 32 KiB payload |
-| Unsent data | 8 MiB per stream, 8 MiB per socket, 32 MiB per process |
-| One Redis reply | 32 MiB, counting 128 bytes of overhead per element |
-| Replies in progress | 64 MiB per stream, 128 MiB per process; the largest is closed |
+| Unsent data | 8 MiB per stream, 8 MiB per socket, 32 MiB per process for both together; the socket with the most is closed |
+| One Redis reply | 32 MiB, counting 128 bytes of overhead per element and 1 KiB per error |
+| Replies in progress or unread | 48 MiB per stream, 64 MiB per process; the largest is closed |
 | Frames | 5,000 per second, burst 50,000 |
 | Connect attempts | burst 30 then one every 2 s per address; burst 10 then one every 5 s per token |
 | Silent socket | closed after 60 s; Bun pings shortly before |
@@ -102,7 +110,7 @@ availability of the shared container.
 
 | Threat | Answer |
 | --- | --- |
-| Someone uses Durabull to reach other hosts in the customer's network | `OPEN` has no address; the target is local configuration |
+| Someone uses Durabull to reach other hosts in the customer's network | `OPEN` has no address; the target is local configuration. An unrestricted Redis user could still run `MIGRATE` or `REPLICAOF`, so only a limited ACL user guarantees it. The documentation says so and gives one |
 | Durabull or its database is compromised | The attacker can send Redis commands through live tunnels, limited by the Redis user's ACL. No Redis credential or network address is stored here. Docs recommend a dedicated ACL user |
 | Token is stolen | The thief can pose as that one connection's Redis: read the commands sent to it and return false data. No other connection, no API access. Rotation ends their socket at once |
 | Token is guessed | 256 random bits, rate limits per address and per token, the same answer for an unknown connection and a wrong secret |
@@ -110,6 +118,8 @@ availability of the shared container.
 | Tenant A reaches tenant B | The session map is keyed by the connection id inside the verified token; callers get that id from an organization-scoped query |
 | Malicious connector: garbage frames, unknown ids, credit overruns, floods | Any violation of the protocol closes the socket; frames are bounded and counted; reconnects are rate limited |
 | Malicious Redis: huge or endless replies, tiny-element arrays, unsolicited replies | The reply guard counts bytes and elements before ioredis buffers them. It ends that stream and its commands, which are not sent again |
+| Rights grow by accident | The connector refuses a `REDIS_URL` with a user name but no password, which would log in as `default`, and one with options it does not read |
+| Compromised Durabull floods the customer's Redis with connections | 16 per socket, counted until each is really closed |
 | Slow Redis or connector | Credit per stream, bounded queues, stall timeout |
 | Half-open sockets | 60 s idle timeout on the server, 90 s on the connector |
 | Man in the middle | `wss://` with certificate checks; plain `ws://` only to loopback unless allowed explicitly |
@@ -132,11 +142,16 @@ Measured with `apps/api/src/connector/benchmark.ts` in Linux with one CPU:
 | Traffic of an idle connector | 2 bytes out and 6 in per minute, plus TLS and TCP |
 | Database, only while there are connectors | one small query every 5 s, two per minute more |
 
+Memory that ioredis needs per array element, measured with 200,000 elements in Bun 1.5: up to 124 bytes at
+the peak for empty and short strings, integers, nulls and nested arrays, and about 570 for an error. Large
+strings take two to three times their bytes, because the raw and the decoded form exist together. RESP3
+types are refused by their first byte.
+
 ## Consequences
 
 - Tokens and instances get two new tables; `redis_connection` itself is unchanged. Code that needs a
   real URL must ask `isConnectorRedisUrl()`.
-- Before turning the switch on, the connector image and package have to be published
-  (`packages/redis-connector/README.md`).
+- The documentation and the public catalog leave the connector out until it is launched. The steps, in
+  order, are in `docs/launch/private-redis-connector/README.md`.
 - Turning the switch off, or going back to an older release, leaves such connections unreachable, not
   broken: rows, rules and tokens stay.

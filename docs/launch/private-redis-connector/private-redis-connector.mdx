@@ -42,7 +42,7 @@ bunx @durabull/redis-connector@1
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DURABULL_CONNECTOR_TOKEN` | Required | The token of this connection. |
-| `REDIS_URL` | Required | `redis://` or `rediss://`, with user name, password and database number if needed. |
+| `REDIS_URL` | Required | `redis://` or `rediss://`, with user name, password and database number if needed. A user name needs a password, and options after `?` are refused. |
 | `DURABULL_URL` | `https://app.durabull.io` | Address of your Durabull. |
 | `REDIS_TLS_CA` | Unset | PEM certificate of a private certificate authority. |
 | `REDIS_TLS_INSECURE` | `false` | Accept any certificate of Redis. |
@@ -58,12 +58,13 @@ address or job data.
 
 ## Security
 
-- **One target.** The connector only connects to the Redis in its own `REDIS_URL`. Durabull can ask it
-  for a connection to that server, never to another address.
+- **One target.** The connector itself only connects to the Redis in its own `REDIS_URL`. Durabull
+  cannot give it another address.
 - **Your Redis password stays with you.** The connector logs in to Redis itself. Durabull does not know
   the address, user name or password.
-- **Durabull can still send any Redis command** that the user in `REDIS_URL` may run. Give it a user of
-  its own:
+- **Use a limited Redis user.** Durabull can send any command that the user in `REDIS_URL` may run. An
+  unrestricted user may also run commands such as `MIGRATE` and `REPLICAOF`, which make Redis itself
+  connect to other addresses. Only a limited user rules that out:
 
 ```text
 ACL SETUSER durabull on >a-long-password ~bull:* +@all -@admin -@dangerous +info +client|list
@@ -95,6 +96,8 @@ update of Durabull it is connected to the old and the new version for a moment. 
 
 ## Good to know
 
+- If the connection is lost while Durabull waits for an answer, the action fails instead of being sent
+  again, because Redis may already have done it. Look at the queue before you repeat it.
 - You may run up to four connectors with the same token, for example on two machines. If one stops,
   Durabull uses another.
 - Each connection needs its own token. For several Redis servers, run one connector for each.
