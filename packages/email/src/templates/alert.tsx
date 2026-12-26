@@ -45,7 +45,11 @@ const neutral = {
 }
 
 function renderContextRows(context: Record<string, unknown>) {
-  const entries = Object.entries(context).slice(0, 8)
+  // The summary already says what lists of details contain, and they would print as [object Object].
+  const isPlain = (value: unknown) => value === null || typeof value !== 'object'
+  const entries = Object.entries(context)
+    .filter(([, value]) => (Array.isArray(value) ? value.every(isPlain) : isPlain(value)))
+    .slice(0, 8)
   if (entries.length === 0) return null
 
   return entries.map(([key, value]) => (

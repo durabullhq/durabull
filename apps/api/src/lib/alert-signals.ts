@@ -17,6 +17,8 @@ const DAY_MS = 24 * 60 * MINUTE_MS
 /** Extra messages one rule and queue may send within the rule's cooldown, or an hour if longer. */
 const MAX_EXTRA_ANNOUNCEMENTS = 3
 const MIN_EXTRA_PERIOD_MS = 60 * MINUTE_MS
+/** Schedules due at about the same time may go late in different polls, and share a message. */
+const MIN_EXTRA_GAP_MS = 5 * MINUTE_MS
 const MAX_REMEMBERED_SCHEDULES = 50
 /** A rate limit that ends this much later than before is a new one. */
 const LIMIT_TOLERANCE_MS = 2_000
@@ -110,8 +112,8 @@ export interface SignalHistory {
   limitedUntil: number | null
   /** A job was started since a worker last showed its name, so there is one that does not. */
   hidden: boolean
-  /** Why workers could not be counted when that was last tried, and when. */
-  problem: { kind: WorkerListProblem; at: number } | null
+  /** When workers were last counted, and why that failed if it did. */
+  listed: { at: number; problem: WorkerListProblem | null } | null
 }
 
 const RUNNING = 'run'
@@ -233,13 +235,13 @@ export function advanceSignals(options: {
     advance(backlogKey(config), signals ? signals.waiting >= config.minWaiting : null)
   }
   if (plan.graceMinutes !== null) advance(RUNNING, signals ? !signals.paused : null)
-  let problem = previous?.problem ?? null
-  if (signals?.workers) {
-    problem = 'problem' in signals.workers ? { kind: signals.workers.problem, at: now } : null
-  }
-  if (plan.workers.length === 0 || (problem && now - problem.at > DAY_MS)) problem = null
+  const listed = signals?.workers
+    ? { at: now, problem: 'problem' in signals.workers ? signals.workers.problem : null }
+    : plan.workers.length > 0
+      ? (previous?.listed ?? null)
+      : null
   const limitedUntil = signals?.limitedUntil ?? previous?.limitedUntil ?? null
-  return { conditions, named, inUse, added, waiting, limitedUntil, hidden, problem }
+  return { conditions, named, inUse, added, waiting, limitedUntil, hidden, listed }
 }
 
 const NOT_WATCHED_YET = 'Durabull has not watched this queue for the whole time yet.'
@@ -253,6 +255,9 @@ export const WORKER_LIST_PROBLEMS: Record<WorkerListProblem, string> = {
     'Workers cannot be checked: this Redis server has more than 2,000 clients, too many to list every minute. Use a Backlog rule instead.',
   failed: 'Workers cannot be checked: Redis did not return its list of clients.',
 }
+
+export const isWorkerListProblem = (value: unknown): value is WorkerListProblem =>
+  typeof value === 'string' && Object.hasOwn(WORKER_LIST_PROBLEMS, value)
 
 function unavailable(summary: string, context: Record<string, unknown>): AlertEvaluation {
   return { triggered: false, available: false, summary, context }
@@ -437,6 +442,7 @@ export interface MissedRuns {
 
 /** What an incident about missed schedules has told, kept in its context. */
 export interface Announcement {
+  at: number
   until: number
   /** Schedules that were news within the last day, and when. */
   recent: Array<[id: string, at: number]>
@@ -445,6 +451,7 @@ export interface Announcement {
 }
 
 const announcementSchema: z.ZodType<Announcement> = z.object({
+  at: z.number(),
   until: z.number(),
   recent: z.array(z.tuple([z.string(), z.number()])),
   extra: z.object({ since: z.number(), count: z.number() }),
@@ -474,12 +481,14 @@ export function planAnnouncement(
       : { since: now, count: 0 }
   const isNews =
     previous !== null &&
+    now - previous.at >= MIN_EXTRA_GAP_MS &&
     extra.count < MAX_EXTRA_ANNOUNCEMENTS &&
     later.some((item) => !known.has(item.id))
   const told = new Set(later.map((item) => item.id))
   return {
     isNews,
     announcement: {
+      at: now,
       until: missed.until,
       recent: [
         ...[...told].map((id): [string, number] => [id, now]),
@@ -492,7 +501,7 @@ export function planAnnouncement(
 
 /** Short, because it is stored on every poll; `lastSeen` is left out unless a poll could not tell. */
 export function serializeSignals(history: SignalHistory): Record<string, unknown> {
-  const { conditions, named, inUse, added, waiting, limitedUntil, hidden, problem } = history
+  const { conditions, named, inUse, added, waiting, limitedUntil, hidden, listed } = history
   return {
     n: named,
     u: inUse ? 1 : 0,
@@ -500,7 +509,8 @@ export function serializeSignals(history: SignalHistory): Record<string, unknown
     ...(waiting === null ? {} : { w: waiting }),
     ...(limitedUntil === null ? {} : { l: limitedUntil }),
     ...(hidden ? { h: 1 } : {}),
-    ...(problem ? { p: problem.kind, t: problem.at } : {}),
+    ...(listed ? { t: listed.at } : {}),
+    ...(listed?.problem ? { p: listed.problem } : {}),
     k: Object.fromEntries(
       Object.entries(conditions).map(([key, { since, known, lastSeen }]) => [
         key,
@@ -537,10 +547,7 @@ export function restoreSignals(value: unknown): SignalHistory | undefined {
     waiting: number(w),
     limitedUntil: number(l),
     hidden: h === 1,
-    problem:
-      typeof p === 'string' && p in WORKER_LIST_PROBLEMS
-        ? { kind: p as WorkerListProblem, at: number(t) ?? 0 }
-        : null,
+    listed: typeof t === 'number' ? { at: t, problem: isWorkerListProblem(p) ? p : null } : null,
   }
 }
 

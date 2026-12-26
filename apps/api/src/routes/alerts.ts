@@ -38,9 +38,9 @@ import { confirmWithEvents, createScanBudget, readQueueSnapshot } from '../lib/a
 import { createWorkerNames, readQueueSignals } from '../lib/alert-signal-sample'
 import {
   backlogConfigSchema,
+  isWorkerListProblem,
   scheduleMissedConfigSchema,
   WORKER_LIST_PROBLEMS,
-  type WorkerListProblem,
   workersMissingConfigSchema,
 } from '../lib/alert-signals'
 import {
@@ -236,12 +236,10 @@ const app = new Hono()
     const listProblem = rules.some((rule) => rule.type === 'workers_missing' && rule.enabled)
       ? await alertCheckCursorRepository.findWorkerListProblem(
           connectionId,
-          new Date(Date.now() - 15 * 60_000)
+          new Date(Date.now() - 24 * 60 * 60_000)
         )
       : null
-    const cannotCheck = listProblem
-      ? (WORKER_LIST_PROBLEMS[listProblem as WorkerListProblem] ?? null)
-      : null
+    const cannotCheck = isWorkerListProblem(listProblem) ? WORKER_LIST_PROBLEMS[listProblem] : null
 
     return c.json({
       rules: rules.map((rule) => ({

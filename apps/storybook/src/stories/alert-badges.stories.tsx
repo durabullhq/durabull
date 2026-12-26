@@ -20,6 +20,7 @@ export const Types: StoryObj<typeof meta> = {
           'schedule_missed',
           'job_failed',
           'redis_health',
+          'unknown',
         ] as const
       ).map((type) => (
         <AlertTypeBadge key={type} type={type} />

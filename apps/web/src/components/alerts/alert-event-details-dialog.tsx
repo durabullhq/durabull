@@ -264,6 +264,8 @@ function formatContextEntries(
   const entries: Array<{ label: string; value: string }> = []
   for (const [key, raw] of Object.entries(context ?? {})) {
     if (raw === null || raw === undefined || raw === '') continue
+    // What the monitor remembers about the message; the summary says the same.
+    if (key === 'announcement') continue
     const value =
       typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean'
         ? String(raw)

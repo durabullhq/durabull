@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import {
   formatAlertDate,
   getAlertTypeMeta,
+  isEditableRule,
   RuleStateBadge,
 } from '@/components/alerts/alert-primitives'
 import { buildSentenceTokens, createAlertRuleDraft } from '@/components/alerts/alert-rule-form'
@@ -16,6 +17,7 @@ import { PausedBadge } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -274,7 +276,11 @@ function RulesTable({
             const TypeIcon = meta.icon
             // Say what the rule actually checks ("≥ 25 new failures within 5 min"),
             // not what its type means in general.
-            const tokens = buildSentenceTokens(createAlertRuleDraft(rule), destinations)
+            const isEditable = isEditableRule(rule)
+            const canOpen = isEditable && !housekeepingOnly
+            const tokens = isEditable
+              ? buildSentenceTokens(createAlertRuleDraft(rule), destinations)
+              : []
             const condition = tokens.find((token) => token.key === 'condition')?.label
             const cooldown = tokens.find((token) => token.key === 'cooldown')?.label
             const routingLabels = rule.notificationChannels.flatMap((channel) => {
@@ -299,14 +305,14 @@ function RulesTable({
                 key={rule.id}
                 data-testid="alert-rule-row"
                 className={cn(
-                  !housekeepingOnly && 'cursor-pointer',
+                  canOpen && 'cursor-pointer',
                   !rule.enabled && 'text-muted-foreground'
                 )}
                 // The rule editor needs the connection, which is not reachable
                 // while it is paused or disabled.
-                onClick={housekeepingOnly ? undefined : () => onRowOpen(rule.id)}
+                onClick={canOpen ? () => onRowOpen(rule.id) : undefined}
                 onKeyDown={(event) => {
-                  if (housekeepingOnly) return
+                  if (!canOpen) return
                   // Ignore keys bubbling from nested action buttons/menus.
                   if (event.target !== event.currentTarget) return
                   if (event.key === 'Enter' || event.key === ' ') {
@@ -314,7 +320,7 @@ function RulesTable({
                     onRowOpen(rule.id)
                   }
                 }}
-                tabIndex={housekeepingOnly ? undefined : 0}
+                tabIndex={canOpen ? 0 : undefined}
               >
                 <TableCell className="min-w-[260px] py-2.5">
                   <div className="flex items-start gap-2.5">
@@ -326,6 +332,9 @@ function RulesTable({
                       <div className="flex min-w-0 items-center gap-2 font-medium">
                         <span className="truncate">{rule.name}</span>
                         {isPaused('alert_rule', rule.id) ? <PausedBadge /> : null}
+                        {rule.cannotCheck && rule.state === 'active' ? (
+                          <CannotCheckBadge reason={rule.cannotCheck} />
+                        ) : null}
                       </div>
                       <div className="mt-0.5 truncate text-xs text-muted-foreground">
                         {condition ?? meta.description}
@@ -415,8 +424,8 @@ function RulesTable({
                         className="w-40"
                         onClick={(event) => event.stopPropagation()}
                       >
-                        {/* Editing and duplicating need a usable connection. */}
-                        {housekeepingOnly ? null : (
+                        {/* Editing and duplicating need a usable connection and a rule type we know. */}
+                        {!canOpen ? null : (
                           <>
                             <DropdownMenuItem onClick={() => onRowOpen(rule.id)}>
                               <Pencil />
@@ -446,6 +455,21 @@ function RulesTable({
         </TableBody>
       </Table>
     </Panel>
+  )
+}
+
+function CannotCheckBadge({ reason }: { reason: string }) {
+  return (
+    <TooltipProvider delayDuration={200}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge variant="warning" aria-label={`Cannot be checked. ${reason}`}>
+            Cannot be checked
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-64">{reason}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 

@@ -223,7 +223,7 @@ describe('alerts routes', () => {
             info: async () => {
               throw denied
             },
-            durabullQueueSignals: async () => [Date.now(), 0, 0, 9, 0, 0, []],
+            durabullQueueSignals: async () => [Date.now(), 0, 0, 9, 0, 0, 0, []],
           }),
         }
       },
@@ -257,6 +257,47 @@ describe('alerts routes', () => {
       })
     }
     expect(asked).toEqual(['b-second', 'b-second'])
+  })
+
+  it('lists workers rules with the reason why the monitor cannot check them', async () => {
+    const rule = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      cooldownMinutes: 30,
+    }
+    const workers = { type: 'workers_missing' as const, config: { missingMinutes: 5 } }
+    await alertRuleRepository.create({ ...rule, ...workers, name: 'on' })
+    await alertRuleRepository.create({ ...rule, ...workers, name: 'off', enabled: false })
+    await alertRuleRepository.create({
+      ...rule,
+      name: 'other',
+      type: 'backlog',
+      config: { minWaiting: 5, backlogMinutes: 5 },
+    })
+    const app = await createAlertsRouteApp()
+    const reasons = async (queueName: string, stored: Record<string, unknown>) => {
+      await alertCheckCursorRepository.upsert({
+        connectionId: TEST_CONNECTION_ID,
+        queueName,
+        lastCheckedAt: new Date(),
+        lastFailedCount: 0,
+        lastCompletedCount: 0,
+        lastMetricsSnapshot: { history: { q: { n: 0, u: 1, k: {}, ...stored } } },
+      })
+      const { rules } = (await (await app.request('/rules')).json()) as {
+        rules: Array<{ name: string; cannotCheck: string | null }>
+      }
+      return Object.fromEntries(rules.map(({ name, cannotCheck }) => [name, cannotCheck]))
+    }
+    const none = { on: null, off: null, other: null }
+    expect(await reasons('a', {})).toEqual(none)
+    const now = Date.now()
+    expect(await reasons('b', { t: now - 1_000, p: 'forbidden' })).toEqual({
+      ...none,
+      on: expect.stringContaining('may not run CLIENT LIST'),
+    })
+    expect(await reasons('c', { t: now - 500, p: 'from_a_newer_release' })).toEqual(none)
+    expect(await reasons('d', { t: now })).toEqual(none)
   })
 
   it('rejects invalid rule configs on create', async () => {

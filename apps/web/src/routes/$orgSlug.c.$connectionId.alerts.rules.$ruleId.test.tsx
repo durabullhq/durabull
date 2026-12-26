@@ -223,6 +223,17 @@ describe('EditAlertRuleRoute', () => {
     expect(screen.getByText('Alert rule not found')).toBeInTheDocument()
   })
 
+  it('does not open a rule of an unknown type, which saving would convert', () => {
+    const [rule] = rulesQueryState.current.data?.rules ?? []
+    rulesQueryState.current = {
+      isLoading: false,
+      data: { rules: [{ ...rule, type: 'unknown' }] },
+    } as typeof rulesQueryState.current
+    render(<EditAlertRuleRoute />)
+    expect(screen.getByText('This rule cannot be edited here')).toBeInTheDocument()
+    expect(builderPropsSpy).not.toHaveBeenCalled()
+  })
+
   it('wires test and save actions into the edit mutations and navigation', async () => {
     const user = userEvent.setup()
 

@@ -1,6 +1,7 @@
 import {
   BellRing,
   CalendarX2,
+  CircleHelp,
   GaugeCircle,
   Layers,
   Moon,
@@ -13,13 +14,15 @@ import { Badge } from '@/components/ui/badge'
 import type {
   AlertEventRecord,
   AlertEventStatus,
+  AlertRuleRecord,
   AlertRuleState,
-  AlertRuleType,
+  EditableAlertRule,
+  StoredAlertRuleType,
 } from '@/hooks/use-alerts'
 import { cn, formatDateWithTimezone } from '@/lib/utils'
 
 const ALERT_TYPE_META: Record<
-  AlertRuleType,
+  StoredAlertRuleType,
   {
     label: string
     shortLabel: string
@@ -75,9 +78,31 @@ const ALERT_TYPE_META: Record<
     icon: ServerCog,
     description: 'Fires when Redis memory, CPU, client, or resource pressure crosses a limit.',
   },
+  unknown: {
+    label: 'Unknown Type',
+    shortLabel: 'Unknown',
+    icon: CircleHelp,
+    description: 'This version of Durabull does not know this type of rule and does not check it.',
+  },
 }
 
-export function getAlertTypeMeta(type: AlertRuleType) {
+export function isEditableRule(rule: AlertRuleRecord): rule is EditableAlertRule {
+  return rule.type !== 'unknown'
+}
+
+export function UnknownRuleTypeNotice() {
+  return (
+    <div className="rounded-lg border border-border/70 bg-background px-6 py-8">
+      <h2 className="text-xl font-semibold">This rule cannot be edited here</h2>
+      <p className="mt-2 text-sm text-muted-foreground">
+        It was created by a newer version of Durabull. This version does not know its type and does
+        not check it. You can still mute or delete it in the list of rules.
+      </p>
+    </div>
+  )
+}
+
+export function getAlertTypeMeta(type: StoredAlertRuleType) {
   return ALERT_TYPE_META[type]
 }
 
@@ -85,7 +110,7 @@ export function AlertTypeBadge({
   type,
   compact = false,
 }: {
-  type: AlertRuleType
+  type: StoredAlertRuleType
   compact?: boolean
 }) {
   const meta = getAlertTypeMeta(type)

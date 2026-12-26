@@ -71,6 +71,7 @@ class SimulatedQueue {
   added = 100
   unreadable = false
   unclear = 0
+  limitedUntil = 0
   schedules: Array<{ id: string; dueAt: number; stopped?: boolean }> = []
   readonly opts = { prefix: 'bull' }
   readonly keys = { '': 'p:', meta: 'm', delayed: 'd', events: 'e', limiter: 'l' }
@@ -98,14 +99,15 @@ class SimulatedQueue {
     durabullQueueSignals: async (...args: Array<string | number>) => {
       this.server.commands.signals += 1
       if (this.unreadable) throw new Error('Connection is closed.')
-      const at = Math.min(Number(args[5]), Date.now() + this.server.redisAhead)
-      const grace = args[8] === '' ? null : Number(args[8])
+      const at = Math.min(Number(args[6]), Date.now() + this.server.redisAhead)
+      const grace = args[9] === '' ? null : Number(args[9])
       const overdue = this.schedules.filter((item) => grace !== null && at - item.dueAt >= grace)
       return [
         at,
         this.paused ? 1 : 0,
         this.working ? 1 : 0,
         this.added,
+        this.limitedUntil > at ? this.limitedUntil : 0,
         overdue.length,
         this.unclear,
         overdue.flatMap(({ id, dueAt, stopped }) => [id, dueAt, stopped ? 1 : 0, dueAt]),
@@ -144,7 +146,8 @@ async function setUp() {
     name: string,
     type: AlertRule['type'],
     config: Record<string, unknown>,
-    queueName = 'orders'
+    queueName = 'orders',
+    cooldownMinutes = 1
   ) => {
     setSystemTime(START + minute * MINUTE)
     const rule = await alertRuleRepository.create({
@@ -154,7 +157,7 @@ async function setUp() {
       name,
       type,
       config,
-      cooldownMinutes: 1,
+      cooldownMinutes,
     })
     rules.push(rule)
     return rule
@@ -417,6 +420,7 @@ describe('rules about work that does not get done', () => {
             waiting: 1,
             working: false,
             added: 0,
+            limitedUntil: 0,
             workers: { problem },
             schedules: null,
           },
@@ -434,7 +438,7 @@ describe('rules about work that does not get done', () => {
       const { addRule, run, log } = await setUp()
       await addRule('workers', 'workers_missing', config)
       queue.waiting = 1
-      server.clients = 5_001
+      server.clients = 2_001
       await run(10)
       expect(server.commands).toMatchObject({ info: 10, list: 0 })
       expect(log).toEqual([])
@@ -458,6 +462,120 @@ describe('rules about work that does not get done', () => {
       await run(1)
       expect(server.commands).toEqual({ info: 4, list: 4, signals: 84 })
     })
+  })
+
+  describe('rate limited queues', () => {
+    const config = { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true }
+    const PERIOD = 15
+    /** A worker that starts one job per period, `late` minutes after the last one is over. */
+    const limitedWorker = (late = 0) => {
+      let elapsed = 0
+      return () => {
+        elapsed += 1
+        if (elapsed % (PERIOD + late) !== 1) return
+        queue.finished += 1
+        queue.limitedUntil = Date.now() - 30_000 + PERIOD * MINUTE
+      }
+    }
+
+    it.each([
+      0, 3,
+    ])('does not take a waiting worker without a name for a missing one', async (late) => {
+      const { addRule, run, log } = await setUp()
+      await addRule('waiting', 'workers_missing', config)
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      queue.waiting = 50
+      await run(120, limitedWorker(late))
+      expect(log).toEqual([])
+      // It dies. Once the limit is over, the time starts.
+      queue.limitedUntil = Date.now() + 10 * MINUTE
+      await run(14)
+      expect(log).toEqual([])
+      await run(3)
+      expect(log.map((entry) => entry.status)).toEqual(['firing', 'firing'])
+    })
+
+    it('does so too when the workers used to show their names', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('waiting', 'workers_missing', config)
+      queue.waiting = 50
+      server.names = [NAME('orders')]
+      await run(5)
+      server.names = []
+      await run(120, limitedWorker())
+      expect(log).toEqual([])
+    })
+
+    it('still reports a worker that did show its name', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('waiting', 'workers_missing', config)
+      queue.waiting = 50
+      server.names = [NAME('orders')]
+      queue.limitedUntil = START + 600 * MINUTE
+      await run(5)
+      server.names = []
+      await run(10)
+      expect(log).toEqual([{ minute: 11, rule: 'waiting', status: 'firing' }])
+    })
+  })
+
+  describe('queues that seem to be abandoned', () => {
+    const config = { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true }
+
+    it('stay so when another rule starts to count more of their jobs', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('schedules', 'schedule_missed', { graceMinutes: 5 })
+      queue.dueDelayed = 5
+      await run(5)
+      await addRule('workers', 'workers_missing', config)
+      await run(20)
+      expect(log).toEqual([])
+    })
+
+    it('stay so when someone cleans up in them', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('workers', 'workers_missing', config)
+      queue.waiting = 500
+      await run(5)
+      queue.waiting = 499
+      await run(20)
+      expect(log).toEqual([])
+    })
+
+    it('stay so when they are paused and resumed', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('workers', 'workers_missing', config)
+      queue.waiting = 500
+      await run(5)
+      queue.paused = true
+      await run(5)
+      queue.paused = false
+      await run(20)
+      expect(log).toEqual([])
+    })
+  })
+
+  it('remembers why workers cannot be counted until they can', async () => {
+    const { addRule, run } = await setUp()
+    const problem = (id = connectionId) =>
+      alertCheckCursorRepository.findWorkerListProblem(id, new Date(Date.now() - 24 * 60 * MINUTE))
+    server.queues.set('idle', new SimulatedQueue(server, 'idle'))
+    await addRule('workers', 'workers_missing', { missingMinutes: 5 })
+    await addRule('idle', 'workers_missing', { missingMinutes: 5 }, 'idle')
+    for (const each of server.queues.values()) each.waiting = 1
+    server.clients = 2_001
+    await run(1)
+    expect(await problem()).toBe('too_many')
+    expect(await problem(crypto.randomUUID())).toBeNull()
+    // Nothing waits, so nobody asks.
+    for (const each of server.queues.values()) each.waiting = 0
+    await run(5)
+    expect(await problem()).toBe('too_many')
+    // One queue is enough to find out that it works again.
+    server.clients = 10
+    queue.waiting = 1
+    await run(1)
+    expect(await problem()).toBeNull()
   })
 
   describe('backlog', () => {
@@ -633,6 +751,130 @@ describe('rules about work that does not get done', () => {
       queue.schedules.push({ id: 'recent', dueAt: START - 60 * MINUTE })
       await run(1)
       expect(log).toHaveLength(1)
+    })
+
+    describe('while others are late already', () => {
+      const HOUR = 60 * MINUTE
+      const dead = (id: string) => ({ id, dueAt: START - 100 * 24 * HOUR, stopped: true })
+      /** Newest first. */
+      const told = async ({ events }: Awaited<ReturnType<typeof setUp>>, rule: AlertRule) =>
+        (await events(rule)).filter((event) => event.status !== 'suppressed')
+
+      it.each([1, 30])('reports a missed run next to %d that ended long ago', async (count) => {
+        const test = await setUp()
+        const rule = await test.addRule('schedules', 'schedule_missed', config, 'orders', 600)
+        queue.schedules = Array.from({ length: count }, (_, index) => dead(`old-${index}`))
+        await test.run(5)
+        queue.added += 1
+        await test.run(10)
+        expect(await told(test, rule)).toHaveLength(1)
+        queue.schedules.push({ id: 'hourly', dueAt: START + 30 * MINUTE })
+        await test.run(60)
+        const events = await told(test, rule)
+        expect(events).toMatchObject([
+          { status: 'firing', context: { schedulerId: 'hourly', missedSchedules: count + 1 } },
+          { status: 'resolved', linearResolutionReason: 'replaced' },
+        ])
+        expect(events[0]?.summary).toStartWith('Scheduled job "hourly" in orders has not started')
+        // It recovers; the others are still late, and known.
+        queue.schedules.pop()
+        await test.run(60)
+        expect(await told(test, rule)).toHaveLength(2)
+      })
+
+      it('sends one message about many that go late together', async () => {
+        const test = await setUp()
+        const rule = await test.addRule('schedules', 'schedule_missed', config)
+        queue.schedules = Array.from({ length: 200 }, (_, index) => ({
+          id: `job-${index}`,
+          dueAt: START + 5 * MINUTE,
+        }))
+        await test.run(60)
+        expect(await told(test, rule)).toMatchObject([
+          { status: 'firing', context: { missedSchedules: 200 } },
+        ])
+        // Even if they are due within a few minutes rather than at once, there is only one more.
+        for (let index = 0; index < 200; index += 1) {
+          queue.schedules.push({ id: `later-${index}`, dueAt: Date.now() + index * 1_000 })
+        }
+        await test.run(60)
+        const events = await told(test, rule)
+        expect(events.length).toBeLessThanOrEqual(3)
+        expect(events[0]).toMatchObject({ status: 'firing', context: { missedSchedules: 400 } })
+      })
+
+      it('reports a schedule that recovers and fails again once a day', async () => {
+        const test = await setUp()
+        const rule = await test.addRule('schedules', 'schedule_missed', config)
+        queue.schedules = [{ id: 'dead', dueAt: START }]
+        await test.run(20)
+        let minute = 0
+        await test.run(480, () => {
+          minute += 1
+          // Every half hour a run starts 20 minutes late.
+          if (minute % 30 === 1) queue.schedules[1] = { id: 'flaky', dueAt: Date.now() }
+          if (minute % 30 === 21) queue.schedules.pop()
+        })
+        expect(await told(test, rule)).toHaveLength(2)
+      })
+
+      it('spreads the messages when one after the other goes late', async () => {
+        const test = await setUp()
+        const rule = await test.addRule('schedules', 'schedule_missed', config)
+        await test.run(180, () => {
+          const next = queue.schedules.length
+          if (next < 60) queue.schedules.push({ id: `job-${next}`, dueAt: Date.now() })
+        })
+        const events = await told(test, rule)
+        expect(events.length).toBeGreaterThan(4)
+        expect(events.length).toBeLessThanOrEqual(8)
+        expect(events[0]).toMatchObject({
+          status: 'firing',
+          context: { schedulerId: 'job-59', missedSchedules: 60 },
+        })
+      })
+
+      it('does not hold back another schedule for the cooldown', async () => {
+        const test = await setUp()
+        const rule = await test.addRule('schedules', 'schedule_missed', config, 'orders', 600)
+        const miss = async (id: string) => {
+          queue.schedules = [{ id, dueAt: Date.now() }]
+          await test.run(15)
+          queue.schedules = []
+          await test.run(5)
+        }
+        await miss('a')
+        await miss('a')
+        expect(await told(test, rule)).toHaveLength(1)
+        await miss('b')
+        expect(await told(test, rule)).toMatchObject([
+          { context: { schedulerId: 'b' } },
+          { context: { schedulerId: 'a' } },
+        ])
+      })
+
+      it('loses nothing if the process stops between the two incidents', async () => {
+        const test = await setUp()
+        const rule = await test.addRule('schedules', 'schedule_missed', config, 'orders', 600)
+        queue.schedules = [{ id: 'a', dueAt: START }]
+        await test.run(20)
+        queue.schedules.push({ id: 'b', dueAt: START + 15 * MINUTE })
+        const createOrGetActive = alertEventRepository.createOrGetActive
+        alertEventRepository.createOrGetActive = async () => {
+          throw new Error('the process stopped here')
+        }
+        try {
+          await test.run(5)
+        } finally {
+          alertEventRepository.createOrGetActive = createOrGetActive
+        }
+        expect(await told(test, rule)).toMatchObject([{ status: 'resolved' }])
+        await test.run(1)
+        expect(await told(test, rule)).toMatchObject([
+          { status: 'firing', context: { schedulerId: 'b' } },
+          { status: 'resolved' },
+        ])
+      })
     })
 
     it('applies the grace period of each rule', async () => {

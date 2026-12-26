@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, gte, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { alertCheckCursor } from '../db/schemas/alert-check-cursor/schema'
 import type { AlertCheckCursor } from '../db/schemas/alert-check-cursor/types'
@@ -64,20 +64,21 @@ export const alertCheckCursorRepository = {
     return current
   },
 
-  /** Why the workers of this connection could not be counted, if a poll since then says so. */
+  /**
+   * Why the workers of this connection could not be counted the last time that was tried, unless
+   * that was before `since`. The list of workers is the same for all queues of a connection.
+   */
   async findWorkerListProblem(connectionId: string, since: Date): Promise<string | null> {
     const db = await getDb()
-    const problem = sql<string>`${alertCheckCursor.lastMetricsSnapshot}->'history'->'q'->>'p'`
+    const signals = sql`${alertCheckCursor.lastMetricsSnapshot}->'history'->'q'`
+    const listedAt = sql`(${signals}->>'t')::float8`
     const [row] = await db
-      .select({ problem })
+      .select({ problem: sql<string | null>`${signals}->>'p'` })
       .from(alertCheckCursor)
       .where(
-        and(
-          eq(alertCheckCursor.connectionId, connectionId),
-          gte(alertCheckCursor.lastCheckedAt, since),
-          sql`${problem} IS NOT NULL`
-        )
+        and(eq(alertCheckCursor.connectionId, connectionId), sql`${listedAt} >= ${since.getTime()}`)
       )
+      .orderBy(sql`${listedAt} DESC`)
       .limit(1)
     return row?.problem ?? null
   },

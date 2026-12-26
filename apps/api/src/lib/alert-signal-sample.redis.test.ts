@@ -108,6 +108,25 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
     expect(await read()).toMatchObject({ paused: false, waiting: 3 })
   })
 
+  it('sees a rate limit, which hides a worker whose name Redis refuses', async () => {
+    expect(await read()).toMatchObject({ limitedUntil: 0 })
+    let done = 0
+    work({ name: 'Worker 1', limiter: { max: 1, duration: 5_000 } }, async () => {
+      done += 1
+    })
+    await queue.addBulk(
+      Array.from({ length: 3 }, (_, index) => ({ name: `job ${index}`, data: {} }))
+    )
+    await until(async () => done === 1 && (await queue.getActiveCount()) === 0)
+    const signals = await read()
+    expect(signals).toMatchObject({ workers: { count: 0 }, working: false, waiting: 2 })
+    const left = (signals?.limitedUntil ?? 0) - Date.now()
+    expect(left).toBeGreaterThan(0)
+    expect(left).toBeLessThanOrEqual(5_100)
+    // Only read for the rules that need it.
+    expect(await read({ workers: [] })).toMatchObject({ limitedUntil: 0 })
+  })
+
   it('sees that a job is being processed', async () => {
     let finish = () => {}
     work(
@@ -157,7 +176,8 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       ])
       // The first run of an `every` schedule is due at once and waits already.
       const waiting = await age('ended later', 30)
-      expect((await overdue())?.[0]).toMatchObject({ id: 'ended later', dueAt: waiting })
+      // Newest first.
+      expect((await overdue())?.[1]).toMatchObject({ id: 'ended later', dueAt: waiting })
       await queue.removeJobScheduler('hourly')
       expect(await overdue()).toHaveLength(1)
     })
@@ -274,6 +294,22 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       const signals = await read()
       expect(performance.now() - startedAt).toBeLessThan(1_000)
       expect(signals?.schedules).toEqual({ overdue: [], truncated: true, unclear: 0 })
+      // One that was missed since is found all the same.
+      await queue.upsertJobScheduler('hourly', { pattern: '0 * * * *' })
+      const due = await age('hourly', 11)
+      expect(await overdue()).toMatchObject([{ id: 'hourly', dueAt: due }])
+    })
+
+    it('finds a run that was just missed behind many old ones', async () => {
+      const add = async (id: string, minutes: number) => {
+        await queue.upsertJobScheduler(id, { pattern: '0 * * * *' })
+        await age(id, minutes)
+      }
+      for (let index = 0; index < 30; index += 1) await add(`old ${index}`, 100 * 24 * 60 + index)
+      await add('recent', 11)
+      const found = await overdue()
+      expect(found).toHaveLength(31)
+      expect(found?.[0]).toMatchObject({ id: 'recent' })
     })
   })
 

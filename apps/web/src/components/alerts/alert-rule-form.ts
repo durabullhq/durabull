@@ -1,8 +1,8 @@
 import { z } from 'zod'
 import type {
   AlertRuleMutationInput,
-  AlertRuleRecord,
   AlertRuleType,
+  EditableAlertRule,
   QueueFilterMode,
 } from '@/hooks/use-alerts'
 
@@ -124,7 +124,7 @@ export interface AlertRuleDraft {
   redisHealthThreshold: string
 }
 
-export function createAlertRuleDraft(rule?: AlertRuleRecord | null): AlertRuleDraft {
+export function createAlertRuleDraft(rule?: EditableAlertRule | null): AlertRuleDraft {
   const config = (rule?.config ?? {}) as Record<string, unknown>
 
   let queueFilterMode: QueueFilterMode = 'include'
@@ -168,7 +168,7 @@ export function createAlertRuleDraft(rule?: AlertRuleRecord | null): AlertRuleDr
   }
 }
 
-function extractNotificationRoutes(rule?: AlertRuleRecord | null): NotificationRouteDraft[] {
+function extractNotificationRoutes(rule?: EditableAlertRule | null): NotificationRouteDraft[] {
   if (!rule?.notificationChannels || !Array.isArray(rule.notificationChannels)) {
     return [createNotificationRouteDraft()]
   }
