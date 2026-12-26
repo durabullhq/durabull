@@ -8,21 +8,49 @@ async function read(value: string) {
       '-e',
       "const { env } = await import('@durabull/env'); console.log(JSON.stringify(env.DURABULL_CONNECTOR_ENABLED ?? null))",
     ],
-    { env: { ...process.env, DURABULL_CONNECTOR_ENABLED: value }, stdout: 'pipe', stderr: 'pipe' }
+    {
+      // The package is resolved from here, wherever the tests are started.
+      cwd: import.meta.dir,
+      env: { ...process.env, DURABULL_CONNECTOR_ENABLED: value },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    }
   )
-  const output = await new Response(child.stdout).text()
-  return (await child.exited) === 0 ? JSON.parse(output.trim().split('\n').at(-1) ?? '') : 'refused'
+  const [output, errors, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  if (code === 0) return JSON.parse(output.trim().split('\n').at(-1) ?? '')
+  expect(errors).toContain(
+    'DURABULL_CONNECTOR_ENABLED: must be true, false or a comma-separated list of organization ids'
+  )
+  return 'refused'
 }
 
+const ID = 'Zk3vQ9xT1bLm7PfRw2YcN8dHs5JgA4eU'
+
 test('the switch is a boolean or a list of organizations', async () => {
-  const values = ['true', 'off', '', 'org_1', ' Abc1, d-2 ,', 'a b', ',']
+  const values = ['true', 'off', '', ID, ` ${ID}, authless-org ,`]
   expect(await Promise.all(values.map(read))).toEqual([
     true,
     false,
     null,
-    ['org_1'],
-    ['Abc1', 'd-2'],
-    'refused',
-    'refused',
+    [ID],
+    [ID, 'authless-org'],
   ])
+})
+
+// Taken for an organization, such a word would turn the connector on for nobody without a word.
+test.each([
+  'ture',
+  'none',
+  'null',
+  'disabled',
+  `${ID},true`,
+  `true,${ID}`,
+  `a b${ID}`,
+  ',',
+])('the switch refuses %p at the start', async (value) => {
+  expect(await read(value)).toBe('refused')
 })

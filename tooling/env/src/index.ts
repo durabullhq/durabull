@@ -46,16 +46,31 @@ const optionalBoolean = z.preprocess((value) => {
   return value
 }, z.boolean().optional())
 
-/** A boolean, or a comma-separated list of the organizations a feature is on for. */
-const optionalSwitch = z.preprocess((value) => {
-  if (typeof value !== 'string') return value
-  const flag = optionalBoolean.safeParse(value)
-  if (flag.success) return flag.data
-  return value
-    .split(',')
-    .map((id) => id.trim())
-    .filter(Boolean)
-}, z.union([z.boolean(), z.array(z.string().regex(/^[\w-]{1,64}$/)).min(1)]).optional())
+/**
+ * A boolean, or a comma-separated list of the organizations a feature is on for. Their ids have 32
+ * characters ("authless-org" has 12), so a mistyped `true` or a word such as `none` is refused.
+ */
+const optionalSwitch = z.preprocess(
+  (value) => {
+    if (typeof value !== 'string') return value
+    const flag = optionalBoolean.safeParse(value)
+    if (flag.success) return flag.data
+    return value
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+  },
+  z
+    .custom<boolean | string[]>(
+      (value) =>
+        typeof value === 'boolean' ||
+        (Array.isArray(value) &&
+          value.length > 0 &&
+          value.every((id) => /^[\w-]{12,64}$/.test(String(id)))),
+      'must be true, false or a comma-separated list of organization ids'
+    )
+    .optional()
+)
 
 const nodeEnvSchema = z.preprocess(
   emptyToUndefined,
