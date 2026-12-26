@@ -6,6 +6,7 @@ import {
   type EventScan,
   type FinishedBucket,
   type HistoryPlan,
+  MAX_WINDOW_MINUTES,
   MINUTE_MS,
   toSecond,
 } from './alert-history'
@@ -38,6 +39,7 @@ local countAll = ARGV[6] == '1'
 local untilAt = tonumber(ARGV[7])
 local now = tonumber(ARGV[8])
 local maxBytes = tonumber(ARGV[9])
+local slotMs = tonumber(ARGV[10])
 
 local held = 0
 if rcall('HEXISTS', KEYS[2], 'paused') == 1 then
@@ -76,8 +78,8 @@ while seen < limit and bytes < maxBytes and done == 0 do
       if newest == 0 then newest = ms + skew end
       if not countAll then done = 1 break end
       if ms + skew < untilAt then
-        -- Whole minutes before now, as the polls count them.
-        local minute = math.max(0, math.floor((now - ms - skew) / 60000))
+        -- Whole slots of a poll or minute before now, as the polls count them.
+        local minute = math.max(0, math.floor((now - ms - skew) / slotMs))
         if minutes[#minutes] ~= minute then
           minutes[#minutes + 1] = minute
           failed[#minutes] = 0
@@ -264,7 +266,13 @@ export async function confirmWithEvents(
   const continues = history.scan && (history.scan.trimmed || history.scan.from <= wanted)
   const from = continues && history.scan ? history.scan.until : wanted
   try {
-    const scan = await scanEvents(queue, from, snapshot.readAt ?? now, now, countAll, budget)
+    // As fine as the polls, but not in more slots than the longest window has minutes.
+    const slotMs = Math.min(
+      MINUTE_MS,
+      Math.max(history.pollIntervalMs ?? MINUTE_MS, (now - from) / MAX_WINDOW_MINUTES)
+    )
+    const until = snapshot.readAt ?? now
+    const scan = await scanEvents(queue, from, until, now, countAll, budget, slotMs)
     return scan ? { ...snapshot, history: applyEventScan(history, scan, now, plan) } : snapshot
   } catch (error) {
     // For example a Redis user without access to streams. The other rules must go on.
@@ -283,7 +291,8 @@ async function scanEvents(
   until: number,
   now: number,
   countAll: boolean,
-  budget: ScanBudget
+  budget: ScanBudget,
+  slotMs: number
 ): Promise<EventScan | null> {
   const client = (await queue.client) as unknown as ScanClient
   if (!client.durabullScanQueueEvents) {
@@ -313,7 +322,8 @@ async function scanEvents(
       countAll ? '1' : '0',
       until,
       now,
-      SCAN_BYTES_PER_CALL
+      SCAN_BYTES_PER_CALL,
+      slotMs
     )
     if (!reply) return null
     const [
@@ -333,7 +343,7 @@ async function scanEvents(
     oldest = replyOldest || oldest
     for (let index = 0; index < counts.length; index += 3) {
       buckets.push({
-        at: toSecond(now - (counts[index] ?? 0) * MINUTE_MS),
+        at: toSecond(now - (counts[index] ?? 0) * slotMs),
         failed: counts[index + 1] ?? 0,
         completed: counts[index + 2] ?? 0,
       })
