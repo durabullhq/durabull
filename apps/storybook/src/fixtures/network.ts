@@ -18,6 +18,7 @@ import {
   user,
   workers,
 } from './data'
+import { failedJobGroupsFixture } from './failed-job-groups'
 import { jobDependenciesFixture } from './job-dependencies'
 
 export type FixtureState = 'ready' | 'empty' | 'empty-connections' | 'loading' | 'error'
@@ -293,6 +294,9 @@ function readFixture(path: string, url: URL): unknown {
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))
     return { canDelete: true, reason: null, jobCounts: counts, workers: [], totalJobs: 0 }
+  if (path.endsWith('/failed-groups/retry'))
+    return { matched: 412, retried: 409, skipped: 3, failed: 0, remaining: 0, errors: [] }
+  if (path.endsWith('/failed-groups')) return failedJobGroupsFixture(state === 'empty')
   if (/\/jobs\/[^/]+\/dependencies$/.test(path))
     return jobDependenciesFixture(url, state === 'empty')
   if (path.endsWith('/stacktraces'))

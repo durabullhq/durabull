@@ -26,6 +26,41 @@ API route:
 
 - `GET /api/c/:connectionId/queues/:queueName/jobs`
 
+## Failed jobs by error
+
+Hundreds of failed jobs often have only a few causes. Click the **Failed** count of a queue and
+choose **By error** to see the failed jobs grouped by job name and failure reason, the most frequent
+first. Each row shows how many jobs failed that way, when it was first and last seen, and a link to
+the newest of them.
+
+Parts that differ from job to job are replaced, so `Order 1042 not found` and `Order 1043 not found`
+are both `Order <n> not found`. This covers numbers, IDs, UUIDs, hashes, email and IP addresses,
+timestamps, URL queries, and quoted values. HTTP status codes, error codes, hosts, ports, and names
+of columns, properties, or modules stay, because they tell causes apart. Jobs that failed without a
+reason have a group of their own. Two reasons that differ only after about 1,000 characters are
+counted as the same.
+
+The view examines the newest 1,000 failed jobs and says so when there are more. It loads when you open
+it, when you choose **Refresh**, and after you change jobs in the queue. It never loads on a timer.
+The 50 largest groups are listed and the others are summed up in one row.
+
+### Retry one group
+
+Fix a cause, then choose **Retry these** on its row and confirm. Only the jobs you saw in that group
+are retried, oldest first. A job that was retried, removed, or failed again in the meantime is skipped,
+so asking twice does not run a job twice. The result says how many jobs were retried, skipped, could
+not be retried, or were not attempted. Jobs of a paused queue wait until you resume it.
+
+Retrying a group of several jobs is bulk recovery, like every retry of many jobs at once. See
+[Plans and Billing](/documentation/deployment/plans-and-billing). The view itself, and retrying a
+group with one job, are part of every plan.
+
+API routes:
+
+- `GET /api/c/:connectionId/queues/:queueName/failed-groups`
+- `POST /api/c/:connectionId/queues/:queueName/failed-groups/retry` with `{ "groupId": "...", "window": { ... } }`,
+  both taken from the `GET` response
+
 ## Job Detail
 
 Job detail route:

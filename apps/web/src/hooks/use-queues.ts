@@ -33,6 +33,7 @@ type ScheduledJobEndpoint = QueueScheduledJobsEndpoint[':schedulerId']
 type MetricsEndpoint = (typeof api.c)[':connectionId']['metrics']
 type WorkersEndpoint = (typeof api.c)[':connectionId']['workers']
 type CanDeleteEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['can-delete']
+type FailedGroupsEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['failed-groups']
 type PurgeQueueEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['purge']
 type FlowControlsEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['flow-controls']
 
@@ -47,6 +48,12 @@ type ListMetricsResponse = InferResponseType<MetricsEndpoint['$get'], 200>
 type ListWorkersResponse = InferResponseType<WorkersEndpoint['$get'], 200>
 type CanDeleteQueueResponse = InferResponseType<CanDeleteEndpoint['$get'], 200>
 type PurgeQueueResponse = InferResponseType<PurgeQueueEndpoint['$post'], 200>
+export type FailedJobGroupsResponse = InferResponseType<FailedGroupsEndpoint['$get'], 200>
+export type FailedJobGroup = FailedJobGroupsResponse['groups'][number]
+export type RetryFailedJobGroupResponse = InferResponseType<
+  FailedGroupsEndpoint['retry']['$post'],
+  200
+>
 export type QueueFlowControlsResponse = InferResponseType<FlowControlsEndpoint['$get'], 200>
 
 export interface QueueMetricsPoint {
@@ -251,6 +258,9 @@ export const queryKeys = {
     queueName: string,
     filters?: { status?: string; name?: string; jobId?: string; data?: string; pageSize?: number }
   ) => ['jobs', connectionId, queueName, filters] as const,
+  // Under 'jobs', so retrying, removing or purging jobs refreshes an open listing once.
+  failedJobGroups: (connectionId: string, queueName: string) =>
+    ['jobs', connectionId, queueName, 'failed-groups'] as const,
   job: (connectionId: string, queueName: string, jobId: string) =>
     ['job', connectionId, queueName, jobId] as const,
   jobLogs: (connectionId: string, queueName: string, jobId: string) =>
@@ -448,6 +458,29 @@ export function useJobs(
     },
     initialPageParam: undefined as string | undefined,
     enabled: !!queueName && !!connectionId,
+  })
+}
+
+/**
+ * Failed jobs by cause. Each load reads up to a thousand jobs from Redis, so it runs when the view
+ * opens, when somebody asks and after they change jobs, never on a timer or on focus.
+ */
+export function useFailedJobGroups(queueName: string) {
+  const connectionId = useConnectionIdFromContextOrRoute()
+
+  return useQuery({
+    queryKey: queryKeys.failedJobGroups(connectionId ?? '', queueName),
+    queryFn: async () => {
+      const res = await api.c[':connectionId'].queues[':queueName']['failed-groups'].$get({
+        param: { connectionId: connectionId!, queueName },
+      })
+      return handleRes<FailedJobGroupsResponse>(res)
+    },
+    enabled: !!queueName && !!connectionId,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
   })
 }
 
@@ -1044,6 +1077,48 @@ export function useRetryJobs() {
         job_count: jobIds.length,
         success: false,
       })
+    },
+  })
+}
+
+export function useRetryFailedJobGroup() {
+  const queryClient = useQueryClient()
+  const connectionId = useConnectionIdFromContextOrRoute()
+
+  return useMutation({
+    mutationFn: async ({
+      queueName,
+      groupId,
+      window,
+    }: {
+      queueName: string
+      groupId: string
+      window: NonNullable<FailedJobGroupsResponse['window']>
+    }) => {
+      const res = await api.c[':connectionId'].queues[':queueName']['failed-groups'].retry.$post({
+        param: { connectionId: connectionId!, queueName },
+        json: { groupId, window },
+      })
+      return handleRes<RetryFailedJobGroupResponse>(res)
+    },
+    // Counts only: neither the reason nor the ids of customers' jobs belong in analytics.
+    onSuccess: (data, { queueName }) => {
+      trackEvent(AnalyticsEvents.JOBS_RETRIED, {
+        [AnalyticsProperties.QUEUE_NAME]: queueName,
+        [AnalyticsProperties.JOB_COUNT]: data.matched,
+        [AnalyticsProperties.SUCCESS]: data.failed === 0 && data.remaining === 0,
+      })
+    },
+    onError: (_, { queueName }) => {
+      trackEvent(AnalyticsEvents.JOBS_RETRIED, {
+        [AnalyticsProperties.QUEUE_NAME]: queueName,
+        [AnalyticsProperties.SUCCESS]: false,
+      })
+    },
+    // Also after an error: a request that timed out here may have retried jobs.
+    onSettled: (_data, _error, { queueName }) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.queue(connectionId ?? '', queueName) })
+      queryClient.invalidateQueries({ queryKey: ['jobs', connectionId, queueName] })
     },
   })
 }
