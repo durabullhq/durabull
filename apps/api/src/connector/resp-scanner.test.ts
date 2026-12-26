@@ -17,7 +17,7 @@ describe('RESP scanner', () => {
   test('counts the same replies however the bytes are cut', () => {
     const bytes = Buffer.from(SAMPLE.join(''))
     for (let size = 1; size <= bytes.length; size += 1) {
-      const scanner = new RespScanner(10_000)
+      const scanner = new RespScanner(100_000)
       for (let at = 0; at < bytes.length; at += size) scanner.push(bytes.subarray(at, at + size))
       expect(scanner.completed).toBe(SAMPLE.length)
     }
@@ -85,6 +85,48 @@ describe('RESP scanner', () => {
     // One megabyte on the wire would take more than 150 MB.
     const attack = Buffer.from(`*250000\r\n${'-E\r\n'.repeat(250_000)}`)
     expect(() => new RespScanner(48 * 1024 * 1024).push(attack)).toThrow('too large')
+  })
+
+  test('charges for the size of the pieces, but not for pieces of a normal size', () => {
+    const size = 20 * 1024 * 1024
+    const pieces = (piece: number) => {
+      const scanner = new RespScanner(32 * 1024 * 1024)
+      const head = Buffer.from(`$${size}\r\n`)
+      scanner.push(head)
+      const body = Buffer.alloc(piece, 'x')
+      for (let left = size; left > 0; left -= piece) scanner.push(body.subarray(0, left))
+      scanner.push(Buffer.from('\r\n'))
+      return scanner
+    }
+    // One TCP segment, one TLS record, one full frame.
+    for (const piece of [536, 1_448, 16_384, 32_768]) {
+      expect(pieces(piece).totalCost).toBeLessThan(size + 2_000)
+    }
+    expect(() => pieces(64)).toThrow('too large')
+  })
+
+  test('charges a line for being copied and searched again with every piece', () => {
+    const scanner = new RespScanner(32 * 1024 * 1024)
+    let sent = 0
+    expect(() => {
+      scanner.push(Buffer.from('+'))
+      for (; sent < 60_000; sent += 1) scanner.push(Buffer.from('x'))
+    }).toThrow('too large')
+    // The parser went over the sum of 1 to n bytes.
+    expect((sent * sent) / 2).toBeLessThan(32 * 1024 * 1024)
+    // The longest line in ordinary segments is fine.
+    const line = Buffer.from(`+${'x'.repeat(65_000)}\r\n`)
+    const ordinary = new RespScanner(32 * 1024 * 1024)
+    for (let at = 0; at < line.length; at += 1_448) ordinary.push(line.subarray(at, at + 1_448))
+    expect(ordinary.completed).toBe(1)
+  })
+
+  test('starts every reply from zero', () => {
+    const scanner = new RespScanner(1_000)
+    for (let i = 0; i < 10; i += 1) {
+      scanner.push(Buffer.from(`$900\r\n${'x'.repeat(900)}\r\n`))
+      expect(scanner.cost).toBe(0)
+    }
   })
 
   // Types of RESP3 (maps, sets, attributes, big numbers, ...), which nobody asks Redis for.

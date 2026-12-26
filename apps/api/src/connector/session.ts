@@ -26,14 +26,16 @@ export class ConnectorSession implements TunnelTransport {
   private lastStream = 0
   private ended = false
   /** Bytes the WebSocket holds because the connector does not take them. */
-  queuedBytes = 0
+  unsentCost = 0
 
   constructor(
     readonly connectionId: string,
     readonly tokenHash: string,
     readonly version: string,
     private readonly socket: ConnectorSocket,
-    private readonly budget: TunnelBudget
+    private readonly budget: TunnelBudget,
+    /** The organization, which shares what it uses among its connections. */
+    readonly owner: string
   ) {
     budget.sockets.add(this)
   }
@@ -59,13 +61,27 @@ export class ConnectorSession implements TunnelTransport {
   }
 
   receive(message: string | Buffer): void {
+    this.guard(() => {
+      if (typeof message === 'string') throw new ProtocolError('Text message')
+      this.handle(message)
+    })
+  }
+
+  /** A ping or pong. The WebSocket answers a ping by itself, and the answer may have to wait. */
+  receiveControl(): void {
+    this.guard(() => {
+      this.trackQueued()
+      this.budget.enforceUnsent()
+    })
+  }
+
+  private guard(handle: () => void): void {
     if (this.ended) return
     try {
-      if (typeof message === 'string') throw new ProtocolError('Text message')
       if (!this.frames.take('', this.budget.limits.frames).allowed) {
         throw new ProtocolError('Too many frames')
       }
-      this.handle(message)
+      handle()
     } catch (error) {
       if (!(error instanceof ProtocolError)) throw error
       console.warn(`[connector] ${this.connectionId} closed: ${error.message}`)
@@ -109,8 +125,8 @@ export class ConnectorSession implements TunnelTransport {
   /** The shared budget has to know about these bytes: streams stop counting what they hand over. */
   trackQueued(): void {
     const bytes = this.ended ? 0 : this.socket.getBufferedAmount()
-    this.budget.unsent += bytes - this.queuedBytes
-    this.queuedBytes = bytes
+    this.budget.unsent += bytes - this.unsentCost
+    this.unsentCost = bytes
   }
 
   /** Not a normal close, which would wait for the queue that cannot be sent. */

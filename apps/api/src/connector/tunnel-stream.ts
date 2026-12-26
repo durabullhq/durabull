@@ -11,10 +11,11 @@ import {
   WINDOW_UPDATE_BYTES,
 } from '@durabull/redis-connector/protocol'
 import type { ConnectorLimits } from './limits'
-import { RespScanner, StreamAbortError } from './resp-scanner'
+import { MIN_CHUNK_COST, RespScanner, StreamAbortError } from './resp-scanner'
 
 export type ConnectorProblem =
   | 'connector_offline'
+  | 'connector_busy'
   | 'connector_redis_unreachable'
   | 'connector_redis_auth'
 
@@ -31,6 +32,13 @@ export class ConnectorError extends Error {
 
 export function offlineError(): ConnectorError {
   return new ConnectorError('connector_offline', 'The private Redis connector is offline.')
+}
+
+export function busyError(): ConnectorError {
+  return new ConnectorError(
+    'connector_busy',
+    'The connector is online, but all of its Redis connections are in use. Try again in a moment.'
+  )
 }
 
 function closeError(reason: number, connecting: boolean): Error | undefined {
@@ -55,43 +63,63 @@ function closeError(reason: number, connecting: boolean): Error | undefined {
   )
 }
 
+interface BudgetUser {
+  /** The organization. */
+  readonly owner: string
+  readonly unsentCost: number
+  overloaded(): void
+}
+
+/**
+ * Who has to go when a shared limit is reached: the largest user of the organization that uses the
+ * most, so that one organization with many small users cannot push out another.
+ */
+function heaviest<T extends BudgetUser>(users: Iterable<T>, cost: (user: T) => number): T | null {
+  const owners = new Map<string, { total: number; largest: T }>()
+  for (const user of users) {
+    const own = cost(user)
+    if (own <= 0) continue
+    const owner = owners.get(user.owner)
+    if (!owner) owners.set(user.owner, { total: own, largest: user })
+    else {
+      owner.total += own
+      if (own > cost(owner.largest)) owner.largest = user
+    }
+  }
+  let most: { total: number; largest: T } | null = null
+  for (const owner of owners.values()) if (!most || owner.total > most.total) most = owner
+  return most?.largest ?? null
+}
+
 /** Memory shared by all streams of the process. */
 export class TunnelBudget {
   /** Commands in streams and frames in WebSockets. */
   unsent = 0
   held = 0
   readonly streams = new Set<TunnelStream>()
-  readonly sockets = new Set<{ readonly queuedBytes: number; overloaded(): void }>()
+  readonly sockets = new Set<BudgetUser>()
 
   constructor(readonly limits: ConnectorLimits) {}
 
-  /** The same for frames that a WebSocket cannot get rid of. */
   enforceUnsent(): void {
     while (this.unsent > this.limits.unsentTotal) {
-      let largest: { readonly queuedBytes: number; overloaded(): void } | undefined
-      for (const socket of this.sockets) {
-        if (socket.queuedBytes > (largest?.queuedBytes ?? 0)) largest = socket
-      }
-      if (!largest) return
-      largest.overloaded()
+      const user = heaviest([...this.streams, ...this.sockets], ({ unsentCost }) => unsentCost)
+      if (!user) return
+      user.overloaded()
     }
   }
 
-  /** Over the shared limit the largest user goes, not whoever came last. */
   enforceHeld(): void {
     while (this.held > this.limits.heldTotal) {
-      let largest: TunnelStream | undefined
-      for (const stream of this.streams) {
-        if (!largest || stream.heldCost > largest.heldCost) largest = stream
-      }
-      if (!largest) return
-      largest.destroy(new StreamAbortError('Too much reply data in progress'))
-      this.streams.delete(largest)
+      const stream = heaviest(this.streams, ({ heldCost }) => heldCost)
+      if (!stream) return
+      stream.destroy(new StreamAbortError('Too much reply data in progress'))
     }
   }
 }
 
 export interface TunnelTransport {
+  readonly owner: string
   sendFrame(frame: Buffer): void
   /** The stream is gone and its id is free to forget. */
   released(stream: TunnelStream): void
@@ -104,6 +132,9 @@ export interface TunnelTransport {
 export class TunnelStream extends Duplex {
   connecting = true
   heldCost = 0
+  unsentCost = 0
+  /** It ended by itself with commands that Redis may have run, though nobody knows. */
+  lostCommands = false
   readonly remoteAddress = 'connector'
   readonly remotePort = 0
 
@@ -111,7 +142,8 @@ export class TunnelStream extends Duplex {
   private received = 0
   private credited = 0
   private waiting: { chunk: Buffer; callback: (error?: Error | null) => void } | null = null
-  private unsentBytes = 0
+  /** Writes that have not been sent completely. */
+  private pendingWrites = 0
   private remoteClosed = false
   private timer: ReturnType<typeof setTimeout> | null = null
   private lastProgress = Date.now()
@@ -121,6 +153,9 @@ export class TunnelStream extends Duplex {
   private heldBefore = 0
   private epochStart = 0
   private epochTarget = 0
+  private epochAt = Date.now()
+  /** Total cost of the replies when the reader last had taken everything. */
+  private readUpTo = 0
 
   constructor(
     readonly id: number,
@@ -135,6 +170,10 @@ export class TunnelStream extends Duplex {
     budget.streams.add(this)
     // ioredis removes its listener after the first error; a later one must not be uncaught.
     this.on('error', () => {})
+  }
+
+  get owner(): string {
+    return this.transport.owner
   }
 
   private get outstanding(): number {
@@ -208,7 +247,12 @@ export class TunnelStream extends Duplex {
 
   /** Ends a stream whose Redis accepted a command and then said nothing. */
   checkStalled(now: number): void {
-    const { stallMs, openMs } = this.budget.limits
+    const { stallMs, openMs, replyMs } = this.budget.limits
+    if (this.outstanding > 0 && now - this.epochAt >= replyMs) {
+      // A byte now and then is progress, but keeps everything before it in memory.
+      this.destroy(new StreamAbortError('A reply took too long to arrive through the connector.'))
+      return
+    }
     const waitingFor = this.connecting ? openMs : this.outstanding > 0 ? stallMs : null
     if (waitingFor === null || now - this.lastProgress < waitingFor) return
     const message = 'Redis did not answer through the connector in time.'
@@ -219,6 +263,10 @@ export class TunnelStream extends Duplex {
     )
   }
 
+  overloaded(): void {
+    this.destroy(new StreamAbortError('The connector does not take data fast enough'))
+  }
+
   // --- Duplex ---
 
   override write(
@@ -226,18 +274,14 @@ export class TunnelStream extends Duplex {
     encoding?: BufferEncoding | ((error?: Error | null) => void),
     callback?: (error?: Error | null) => void
   ): boolean {
+    this.pendingWrites += 1
     const accepted =
       typeof encoding === 'function'
         ? super.write(chunk, encoding)
         : super.write(chunk, encoding ?? 'utf8', callback)
     this.trackUnsent()
-    const { limits } = this.budget
-    if (
-      this.unsentBytes > limits.unsentPerStream ||
-      (this.budget.unsent > limits.unsentTotal && this.unsentBytes > 0)
-    ) {
-      this.destroy(new StreamAbortError('The connector does not take data fast enough'))
-    }
+    if (this.unsentCost > this.budget.limits.unsentPerStream) this.overloaded()
+    this.budget.enforceUnsent()
     return accepted
   }
 
@@ -246,7 +290,10 @@ export class TunnelStream extends Duplex {
     _encoding: BufferEncoding,
     callback: (error?: Error | null) => void
   ): void {
-    if (this.outstanding === 0) this.lastProgress = Date.now()
+    if (this.outstanding === 0) {
+      this.lastProgress = Date.now()
+      this.epochAt = this.lastProgress
+    }
     try {
       this.commands.push(chunk)
     } catch (error) {
@@ -259,7 +306,10 @@ export class TunnelStream extends Duplex {
 
   override read(size?: number): unknown {
     const chunk = super.read(size)
-    if (this.heldCost > 0 && this.outstanding === 0) this.setHeld(this.readableLength)
+    if (this.readableLength === 0) {
+      this.readUpTo = this.replies.totalCost
+      if (this.heldCost > 0 && this.outstanding === 0) this.setHeld(0)
+    }
     return chunk
   }
 
@@ -279,12 +329,14 @@ export class TunnelStream extends Duplex {
 
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
     this.connecting = false
+    // Before the first reply ioredis has sent only its own greeting, which it may repeat.
+    this.lostCommands = !this.writableEnded && this.outstanding > 0 && this.replies.completed > 0
     this.setTimeout(0)
     this.budget.streams.delete(this)
     this.budget.held -= this.heldCost
     this.heldCost = 0
-    this.budget.unsent -= this.unsentBytes
-    this.unsentBytes = 0
+    this.budget.unsent -= this.unsentCost
+    this.unsentCost = 0
     const { waiting } = this
     this.waiting = null
     if (!this.remoteClosed) this.transport.sendFrame(encodeClose(this.id, CloseReason.Normal))
@@ -305,6 +357,7 @@ export class TunnelStream extends Duplex {
         this.waiting = { chunk: chunk.subarray(size), callback }
       } else {
         this.waiting = null
+        this.pendingWrites -= 1
         callback()
       }
     }
@@ -313,9 +366,9 @@ export class TunnelStream extends Duplex {
 
   private trackUnsent(): void {
     if (this.destroyed) return
-    const bytes = this.writableLength
-    this.budget.unsent += bytes - this.unsentBytes
-    this.unsentBytes = bytes
+    const cost = Math.max(this.writableLength, this.pendingWrites * MIN_CHUNK_COST)
+    this.budget.unsent += cost - this.unsentCost
+    this.unsentCost = cost
   }
 
   private setHeld(cost: number): void {
@@ -334,12 +387,14 @@ export class TunnelStream extends Duplex {
       this.heldBefore = this.replies.totalCost - this.epochStart
       this.epochStart = this.replies.totalCost
       this.epochTarget = this.commands.completed
+      this.epochAt = Date.now()
     }
+    if (this.readableLength === 0) this.readUpTo = this.replies.totalCost
     const idle = this.outstanding === 0
     if (idle) this.heldBefore = 0
     const replies = idle ? 0 : this.heldBefore + this.replies.totalCost - this.epochStart
     // A finished reply still takes memory until somebody reads it.
-    const held = Math.max(replies, this.readableLength)
+    const held = Math.max(replies, this.replies.totalCost - this.readUpTo)
     this.setHeld(held)
     if (held > this.budget.limits.heldPerStream) {
       this.destroy(new StreamAbortError('Too much reply data in progress'))

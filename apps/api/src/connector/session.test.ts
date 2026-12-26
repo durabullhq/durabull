@@ -15,7 +15,11 @@ import { CONNECTOR_LIMITS, type ConnectorLimits } from './limits'
 import { ConnectorSession } from './session'
 import { TunnelBudget, type TunnelStream } from './tunnel-stream'
 
-function setup(limits: Partial<ConnectorLimits> = {}, budget?: TunnelBudget) {
+function setup(
+  limits: Partial<ConnectorLimits> = {},
+  budget?: TunnelBudget,
+  organization = 'organization'
+) {
   const sent: Frame[] = []
   const closes: number[] = []
   const shared = budget ?? new TunnelBudget({ ...CONNECTOR_LIMITS, ...limits })
@@ -30,7 +34,7 @@ function setup(limits: Partial<ConnectorLimits> = {}, budget?: TunnelBudget) {
     close: (code?: number) => void closes.push(code ?? 0),
     terminate: () => void closes.push(-1),
   }
-  const session = new ConnectorSession('connection', 'hash', '1.0.0', socket, shared)
+  const session = new ConnectorSession('connection', 'hash', '1.0.0', socket, shared, organization)
   const open = () => {
     const stream = session.openStream()
     session.receive(encodeFrame(FrameType.Opened, stream.id))
@@ -215,6 +219,109 @@ describe('a hostile or broken Redis', () => {
     expect(budget.held).toBe(small.heldCost)
   })
 
+  test('a reply in tiny frames is charged for the buffers, and released with them', async () => {
+    const { open, data, budget } = setup({ replyCost: 1_000_000 })
+    const { stream, errors } = open()
+    stream.resume()
+    stream.write(PING)
+    data(stream, '$900000\r\n')
+    for (let i = 0; i < 1_000; i += 1) data(stream, 'x')
+    expect(budget.held).toBeGreaterThan(1_000 * 220)
+    for (let i = 0; i < 2_000 && !stream.destroyed; i += 1) data(stream, 'x')
+    await tick()
+    expect(errors[0]?.message).toContain('too large')
+    expect(budget.held).toBe(0)
+
+    const small = open().stream
+    small.resume()
+    small.write(PING)
+    for (const byte of `$500\r\n${'x'.repeat(500)}\r`) data(small, byte)
+    expect(budget.held).toBeGreaterThan(500 * 220)
+    data(small, '\n')
+    await tick()
+    expect(budget.held).toBe(0)
+  })
+
+  test('finished replies in tiny frames count in full until they are read', async () => {
+    const { open, data, budget } = setup()
+    const { stream } = open()
+    stream.write(PING)
+    for (const byte of `$1000\r\n${'x'.repeat(1_000)}\r\n`) data(stream, byte)
+    expect(budget.held).toBeGreaterThan(1_000 * 220)
+    stream.read(10)
+    expect(budget.held).toBeGreaterThan(1_000 * 220)
+    stream.resume()
+    await tick()
+    expect(budget.held).toBe(0)
+  })
+
+  test('a drip of bytes does not keep a reply alive', async () => {
+    const { open, data, budget } = setup()
+    const { stream, errors } = open()
+    stream.resume()
+    const clock = Date.now
+    const start = clock()
+    try {
+      // An hour without commands before does not count.
+      Date.now = () => start + 3_600_000
+      stream.write(PING)
+      data(stream, `$${5 * 1024 * 1024}\r\n`)
+      let minutes = 0
+      for (; minutes < 60 && !stream.destroyed; minutes += 0.5) {
+        const now = start + 3_600_000 + minutes * 60_000
+        Date.now = () => now
+        data(stream, 'x')
+        stream.checkStalled(now)
+      }
+      expect(minutes).toBeGreaterThan(4.9)
+      expect(minutes).toBeLessThan(6)
+    } finally {
+      Date.now = clock
+    }
+    await tick()
+    expect(errors[0]?.message).toContain('took too long')
+    expect(budget.held).toBe(0)
+  })
+
+  test('a busy stream whose replies all arrive has no time limit', () => {
+    const { open, data } = setup()
+    const { stream } = open()
+    stream.resume()
+    const clock = Date.now
+    const start = clock()
+    try {
+      stream.write(PING)
+      for (let minute = 0; minute < 60; minute += 1) {
+        const now = start + minute * 60_000
+        Date.now = () => now
+        // There is always one command open.
+        stream.write(PING)
+        data(stream, '+PONG\r\n')
+        stream.checkStalled(now)
+      }
+    } finally {
+      Date.now = clock
+    }
+    expect(stream.destroyed).toBe(false)
+  })
+
+  test('over the shared limit the organization that uses the most pays', () => {
+    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, heldTotal: 64_000 })
+    const start = (organization: string, bytes: number) => {
+      const { open, data } = setup({}, budget, organization)
+      const { stream } = open()
+      stream.resume()
+      stream.write(PING)
+      data(stream, `$30000\r\n${'x'.repeat(bytes)}`)
+      return stream
+    }
+    const hoard = Array.from({ length: 12 }, () => start('hoarder', 5_000))
+    const honest = start('other', 20_000)
+    expect(honest.destroyed).toBe(false)
+    expect(hoard.filter(({ destroyed }) => destroyed).length).toBeGreaterThan(0)
+    expect(budget.held).toBeLessThanOrEqual(64_000)
+  })
+
   test('silence after a command ends the stream, silence without one does not', async () => {
     const { open } = setup()
     const waiting = open()
@@ -277,6 +384,34 @@ describe('flow control', () => {
     // A connector that ignores the limit is cut off.
     for (let i = 0; i < 30; i += 1) data(stream, 'x'.repeat(10_000))
     expect(closes).toEqual([SocketClose.ProtocolError])
+  })
+
+  test('small commands that wait for credit count for the memory they take', async () => {
+    const { open, budget } = setup({ unsentPerStream: 1_000_000 })
+    const { stream, errors } = open()
+    stream.write(
+      Buffer.from(`*1\r\n$${STREAM_WINDOW_BYTES}\r\n${'x'.repeat(STREAM_WINDOW_BYTES)}\r\n`)
+    )
+    for (let i = 0; i < 1_000; i += 1) stream.write(PING)
+    expect(budget.unsent).toBeGreaterThan(1_000 * 220)
+    for (let i = 0; i < 4_000 && !stream.destroyed; i += 1) stream.write(PING)
+    await tick()
+    expect(errors.length).toBe(1)
+    expect(budget.unsent).toBe(0)
+  })
+
+  test('unsent commands of one organization do not end the stream of another', () => {
+    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, unsentTotal: 3_500_000 })
+    const command = (size: number) => Buffer.from(`*1\r\n$${size}\r\n${'x'.repeat(size)}\r\n`)
+    const start = (organization: string, size: number) => {
+      const { stream } = setup({}, budget, organization).open()
+      stream.write(command(STREAM_WINDOW_BYTES + size))
+      return stream
+    }
+    const hoard = Array.from({ length: 9 }, () => start('hoarder', 100_000))
+    const honest = start('other', 150_000)
+    expect(honest.destroyed).toBe(false)
+    expect(hoard.filter(({ destroyed }) => destroyed).length).toBe(1)
   })
 
   test('a socket that stops sending is closed', () => {

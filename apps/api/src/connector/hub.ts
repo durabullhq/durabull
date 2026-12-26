@@ -152,6 +152,7 @@ export class ConnectorHub {
   sweep(now = Date.now()): void {
     for (const stream of [...this.budget.streams]) stream.checkStalled(now)
     for (const session of this.all()) session.trackQueued()
+    this.budget.enforceUnsent()
     for (const [connectionId, at] of this.lostAt) {
       if (now - at >= this.limits.graceMs) this.lostAt.delete(connectionId)
     }

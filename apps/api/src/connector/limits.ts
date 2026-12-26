@@ -19,6 +19,8 @@ export const CONNECTOR_LIMITS = {
   frames: { capacity: 50_000, refillPerSecond: 5_000 },
   silenceSeconds: 60,
   stallMs: 60_000,
+  /** For all replies to commands sent together, so 32 MiB need 0.9 Mbit/s and 1 MiB 28 kbit/s. */
+  replyMs: 300_000,
   openMs: 15_000,
   /** Requests waiting for a connector that is expected back. */
   waiters: 200,

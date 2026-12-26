@@ -38,7 +38,8 @@ new release side by side for about 80 seconds, and only one of them runs the bac
 7. **At most once.** ioredis repeats commands that had no reply when a connection ends. Redis may have
    run them already, which added one job twice. So when a tunnel, or the Redis connection behind it, ends
    with a command unanswered, that client is closed and the command fails. The next request gets a new
-   client.
+   client. The `Connector` itself refuses to reconnect in that case, so it also holds for clients made with
+   `duplicate()`.
 8. **No runtime dependencies in the connector.** The WebSocket client is about 200 lines on
    `node:net` and `node:tls`, because Node 20 has no built-in client, Bun replaces the `ws` package with
    its own, and real backpressure needs `pause()` on the socket.
@@ -82,8 +83,8 @@ monitor then evaluates nothing and stores nothing. It never sees an empty queue.
 
 Token and access changes close local sockets at once. The change also raises a counter in every
 `connector_instance` row, which others read within five seconds. If that check fails it is
-repeated five seconds later. A login that overlaps any change is closed before it is used, and tries
-again. Every minute each instance checks its
+repeated five seconds later. A login that overlaps any change, made here or read from the counter, is
+closed before it is used, and tries again. Every minute each instance checks its
 sockets against the database, which also covers paths without a hook, such as deleting an organization.
 
 ## Limits
@@ -94,10 +95,12 @@ sockets against the database, which also covers paths without a hook, such as de
 | Sockets per connection | 4; the oldest is replaced |
 | Streams per socket | 8. The connector allows 16 Redis connections, including ones being opened or closed |
 | Frame | 32 KiB payload |
-| Unsent data | 8 MiB per stream, 8 MiB per socket, 32 MiB per process for both together; the socket with the most is closed |
-| One Redis reply | 32 MiB, counting 128 bytes of overhead per element and 1 KiB per error |
-| Replies in progress or unread | 48 MiB per stream, 64 MiB per process; the largest is closed |
-| Frames | 5,000 per second, burst 50,000 |
+| Unsent data | 8 MiB per stream, 8 MiB per socket, 32 MiB per process for both together. A write counts at least 512 bytes |
+| One Redis reply | 32 MiB, counting 128 bytes of overhead per element, 1 KiB per error, at least 512 bytes per frame, and an unfinished line again with every frame that continues it |
+| Replies in progress or unread | 48 MiB per stream, 64 MiB per process |
+| Over a limit per process | the organization that uses the most loses its largest stream or socket |
+| Time for all replies to commands sent together | 5 minutes: 32 MiB need 0.9 Mbit/s, 5 MiB 140 kbit/s, 1 MiB 28 kbit/s |
+| Frames, pings and pongs | 5,000 per second, burst 50,000 |
 | Connect attempts | burst 30 then one every 2 s per address; burst 10 then one every 5 s per token |
 | Silent socket | closed after 60 s; Bun pings shortly before |
 | Command without any reply data | stream closed after 60 s |
@@ -120,6 +123,8 @@ availability of the shared container.
 | Malicious Redis: huge or endless replies, tiny-element arrays, unsolicited replies | The reply guard counts bytes and elements before ioredis buffers them. It ends that stream and its commands, which are not sent again |
 | Rights grow by accident | The connector refuses a `REDIS_URL` with a user name but no password, which would log in as `default`, and one with options it does not read |
 | Compromised Durabull floods the customer's Redis with connections | 16 per socket, counted until each is really closed |
+| Replies cut into tiny frames | Every frame has a minimum charge, because the parser keeps each as a buffer of its own (about 200 bytes) and searches an unfinished line again every time |
+| One organization fills the shared limits, for example with replies that never end | It is the one that loses a stream, not another organization; a reply also has a time limit |
 | Slow Redis or connector | Credit per stream, bounded queues, stall timeout |
 | Half-open sockets | 60 s idle timeout on the server, 90 s on the connector |
 | Man in the middle | `wss://` with certificate checks; plain `ws://` only to loopback unless allowed explicitly |
@@ -146,6 +151,12 @@ Memory that ioredis needs per array element, measured with 200,000 elements in B
 the peak for empty and short strings, integers, nulls and nested arrays, and about 570 for an error. Large
 strings take two to three times their bytes, because the raw and the decoded form exist together. RESP3
 types are refused by their first byte.
+
+A reply of 30 MB sent one byte per frame, by 10 and by 20 connectors at once: the charge stays at 64 MiB and
+the process grew by 87 to 182 MB at the peak, which includes buffers of ended streams that were not collected
+yet (at most 54 MB after a collection). Without the minimum charge it grew by 227 MB in 16 seconds with 10
+connectors, charged as 1 MiB, so nothing limited it. The same with a status line blocked the event loop for 6.9 s, now 11 ms.
+Fragments of an unfinished WebSocket message are joined by Bun and limited to one frame.
 
 ## Consequences
 

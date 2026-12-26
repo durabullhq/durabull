@@ -119,6 +119,7 @@ export class MemoryRepository {
   allow(connectionId: string, secret = SECRET, extra: Partial<ConnectorAccess> = {}): string {
     this.rows.set(connectionId, {
       connectionId,
+      organizationId: connectionId,
       tokenHash: hashConnectorSecret(secret),
       enabled: true,
       suspended: false,

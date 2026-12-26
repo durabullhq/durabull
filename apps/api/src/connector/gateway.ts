@@ -25,6 +25,7 @@ const RECONCILE_TICKS = 12
 export interface ConnectorSocketData {
   connectionId: string
   tokenHash: string
+  organizationId: string
   version: string
   changes: number
   session: ConnectorSession | null
@@ -160,6 +161,7 @@ export class ConnectorGateway {
       const data: ConnectorSocketData = {
         connectionId: token.connectionId,
         tokenHash: hash,
+        organizationId: access.organizationId,
         version: /^[\w.+-]{1,32}$/.test(version) ? version : 'unknown',
         changes,
         session: null,
@@ -187,6 +189,8 @@ export class ConnectorGateway {
       perMessageDeflate: false,
       open: (socket) => this.opened(socket),
       message: (socket, message) => socket.data.session?.receive(message),
+      ping: (socket) => socket.data.session?.receiveControl(),
+      pong: (socket) => socket.data.session?.receiveControl(),
       drain: (socket) => socket.data.session?.trackQueued(),
       close: (socket) => {
         const { session } = socket.data
@@ -200,14 +204,21 @@ export class ConnectorGateway {
 
   private opened(socket: ServerWebSocket<ConnectorSocketData>): void {
     const { hub } = this.options
-    const { connectionId, tokenHash, version, changes } = socket.data
+    const { connectionId, tokenHash, organizationId, version, changes } = socket.data
     // A token was replaced or a connection disabled while this one was logging in, maybe its own.
     // It comes back at once, and is then judged by what the database says after the change.
     if (this.draining || changes !== hub.changes) {
       socket.close(SocketClose.Restart)
       return
     }
-    const session = new ConnectorSession(connectionId, tokenHash, version, socket, hub.budget)
+    const session = new ConnectorSession(
+      connectionId,
+      tokenHash,
+      version,
+      socket,
+      hub.budget,
+      organizationId
+    )
     socket.data.session = session
     session.welcome(this.instanceId)
     if (this.peers.length > 0) session.announcePeers(this.peers)
@@ -242,6 +253,8 @@ export class ConnectorGateway {
       if (hub.size === 0) return
       const revision = await this.lookForInstances()
       if (this.stopped) return
+      // A login in progress may have read the database before that change.
+      if (revision !== this.revision) hub.changes += 1
       if (revision !== this.revision || this.ticks % RECONCILE_TICKS === 0) {
         // Remembered only after the check worked, so a failed one is repeated by the next tick.
         if (await this.reconcile(hub.connectionIds)) this.revision = revision

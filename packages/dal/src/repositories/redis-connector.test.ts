@@ -113,7 +113,13 @@ describe.each(TEST_DATABASES)('private connections on $database', ({ url }) => {
     await redisConnectionRepository.update(three.id, ORG, { url: 'redis://example.com:6379' })
     const access = await redisConnectorRepository.findAccess(ids)
     expect(access).toEqual([
-      { connectionId: one.id, tokenHash: HASH, enabled: true, suspended: false },
+      {
+        connectionId: one.id,
+        organizationId: ORG,
+        tokenHash: HASH,
+        enabled: true,
+        suspended: false,
+      },
     ])
   })
 

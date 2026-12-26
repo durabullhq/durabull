@@ -7,6 +7,11 @@ const DEPTH_LIMIT = 32
 export const ELEMENT_COST = 128
 /** An error reply of four bytes becomes an Error object with a stack trace, about 600 bytes. */
 export const ERROR_COST = 1024
+/**
+ * The least any piece of data costs. Each stays a buffer of its own until its reply is complete, about
+ * 200 bytes for a single one. Pieces of a normal size are charged by their bytes alone.
+ */
+export const MIN_CHUNK_COST = 512
 
 /** Durabull gave up on a stream. Sending its commands again would only end the same way. */
 export class StreamAbortError extends Error {
@@ -24,7 +29,7 @@ export class StreamAbortError extends Error {
 export class RespScanner {
   /** Finished top-level values. */
   completed = 0
-  /** Cost of the current top-level value so far. */
+  /** Cost of the unfinished top-level value so far. */
   cost = 0
   /** Cost of everything so far. */
   totalCost = 0
@@ -42,6 +47,9 @@ export class RespScanner {
   ) {}
 
   push(chunk: Buffer): void {
+    this.add(Math.max(0, MIN_CHUNK_COST - chunk.length))
+    // The parser copies the unfinished line together with every new piece and searches it again.
+    this.add(this.lineBytes)
     let i = 0
     while (i < chunk.length) {
       if (this.skip > 0) {
@@ -61,7 +69,6 @@ export class RespScanner {
         continue
       }
       if (this.lineBytes === 0 && this.open.length === 0) {
-        this.cost = 0
         this.onStart?.()
       }
       const cr = chunk.indexOf(CR, i)
@@ -148,5 +155,6 @@ export class RespScanner {
       this.open.pop()
     }
     this.completed += 1
+    this.cost = 0
   }
 }

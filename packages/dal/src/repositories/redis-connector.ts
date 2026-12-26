@@ -12,6 +12,7 @@ import { redisConnectionRepository } from './redis-connection'
 
 export interface ConnectorAccess {
   connectionId: string
+  organizationId: string
   tokenHash: string
   enabled: boolean
   suspended: boolean
@@ -21,6 +22,7 @@ const INSTANCE_TTL = sql`interval '90 seconds'`
 
 const accessColumns = {
   connectionId: redisConnector.connectionId,
+  organizationId: redisConnection.organizationId,
   tokenHash: redisConnector.tokenHash,
   url: redisConnection.url,
   enabled: redisConnection.enabled,

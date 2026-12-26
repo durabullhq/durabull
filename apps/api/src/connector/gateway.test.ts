@@ -122,6 +122,31 @@ describe('login', () => {
     expect((await attempt('b', 99)).code).toBe('invalid_token')
   })
 
+  test('WebSocket pings count as frames', async () => {
+    const repository = new MemoryRepository()
+    const { url, hub } = await start(repository, {
+      limits: { frames: { capacity: 100, refillPerSecond: 1 } },
+    })
+    const socket = new WebSocket(`${url.replace('http', 'ws')}${CONNECT_PATH}`, {
+      headers: {
+        [HEADER_PROTOCOL]: '1',
+        authorization: `Bearer ${repository.allow(CONNECTION_A)}`,
+      },
+    } as never)
+    cleanup.push(() => socket.close())
+    let code = 0
+    socket.onclose = (event) => {
+      code = event.code
+    }
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    for (let i = 0; i < 50; i += 1) socket.ping()
+    await Bun.sleep(50)
+    expect(hub.isOnline(CONNECTION_A)).toBe(true)
+    for (let i = 0; i < 100; i += 1) socket.ping()
+    await until(() => code !== 0, 'closed')
+    expect(code).toBe(SocketClose.ProtocolError)
+  })
+
   test('has a limit on connectors in total', async () => {
     const repository = new MemoryRepository()
     const redis = await redisServer()
@@ -166,6 +191,42 @@ describe('login', () => {
     await Bun.sleep(50)
     expect(hub.size).toBe(0)
     expect(online).toBe(0)
+  })
+})
+
+describe('two instances', () => {
+  test('a token revoked on one does not survive a login that waits on the other', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const a = await start(repository)
+    const b = await start(repository)
+    // B has somebody else online, so it looks at the counter with every tick.
+    connect(b.url, repository.allow(CONNECTION_B, 'b'.repeat(43)), redis.url)
+    await until(() => b.hub.isOnline(CONNECTION_B), 'other connector')
+
+    let release = () => {}
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let waiting = false
+    repository.beforeAccess = async () => {
+      if (waiting) return
+      waiting = true
+      await delayed
+    }
+    const online: string[] = []
+    b.hub.onOnline((id) => online.push(id))
+    connect(b.url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => waiting, 'login in progress')
+    repository.rows.delete(CONNECTION_A)
+    a.hub.revoke(CONNECTION_A, SocketClose.TokenRevoked)
+    await until(() => repository.instances.get(b.gateway.instanceId) === 1, 'announced')
+    await b.gateway.tick()
+    release()
+    await Bun.sleep(200)
+    expect(online).toEqual([])
+    expect(b.hub.isOnline(CONNECTION_A)).toBe(false)
+    expect(b.hub.isOnline(CONNECTION_B)).toBe(true)
   })
 })
 
@@ -256,6 +317,64 @@ describe('Redis through the tunnel', () => {
     expect(errors[0]).toMatchObject({ problem: 'connector_redis_auth' })
     expect(log.join('\n')).toContain('refused the user name or password')
     expect(log.join('\n')).not.toContain('pw')
+  })
+
+  test('says that all connections are busy, not that the connector is offline', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub } = await start(repository, { limits: { streamsPerSession: 2 } })
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    await Promise.all([client(hub).ping(), client(hub).ping()])
+    const errors: Error[] = []
+    const third = client(hub)
+    third.on('error', (error) => errors.push(error))
+    await expect(third.connect()).rejects.toThrow()
+    expect(errors[0]).toMatchObject({ problem: 'connector_busy' })
+    expect(errors[0]?.message).toContain('online, but all of its Redis connections are in use')
+  })
+
+  test.each([
+    'tunnel',
+    'redis',
+  ])('a derived client does not repeat a command when the %s goes', async (what) => {
+    const repository = new MemoryRepository()
+    let adds = 0
+    const redis = await redisServer((args, socket) => {
+      if (args[0] !== 'incr') return undefined
+      adds += 1
+      if (what === 'redis') socket.end()
+      else for (const session of hub.all()) session.close(SocketClose.Restart)
+      return null
+    })
+    const { url, hub } = await start(repository)
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    const derived = client(hub).duplicate({ retryStrategy: () => 50 })
+    derived.on('error', () => {})
+    cleanup.push(() => derived.disconnect())
+    await derived.ping()
+    const result = await Promise.race([
+      derived.incr('x').catch((error: Error) => error),
+      Bun.sleep(1_000),
+    ])
+    expect(adds).toBe(1)
+    expect(result).toBeInstanceOf(Error)
+  })
+
+  test('a derived client that had nothing open connects again', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub } = await start(repository)
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    const derived = client(hub).duplicate({ retryStrategy: () => 50 })
+    derived.on('error', () => {})
+    cleanup.push(() => derived.disconnect())
+    await derived.ping()
+    for (const socket of redis.sockets) socket.end()
+    await until(() => derived.status !== 'ready', 'closed')
+    expect(await derived.ping()).toBe('PONG')
   })
 
   test('a malicious Redis loses its stream, not the connector', async () => {
