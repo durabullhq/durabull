@@ -117,6 +117,20 @@ async function setUp(
 
 const open = (events: AlertEvent[]) => events.filter((event) => event.status === 'firing')
 
+/** Adds a schedule whose run was due at the start, for the script in alert-signal-sample.ts. */
+function missesRun(queue: SimulatedQueue, name: string) {
+  Object.assign(queue, { name, opts: { prefix: 'bull' } })
+  Object.assign(queue.keys, { '': 'p:' })
+  queue.client = queue.client.then((client) =>
+    Object.assign(client, {
+      durabullQueueSignals: async (...args: Array<string | number>) => {
+        const late = Number(args[6]) - START >= Number(args[9])
+        return [args[6], 0, 0, 1, 0, 0, 0, late ? ['nightly', START, 0, START] : []]
+      },
+    })
+  )
+}
+
 const mockEmail = () =>
   mock.module('@durabull/email', () => ({
     ...realEmail,
@@ -554,6 +568,74 @@ describe('one rule for many queues', () => {
       expect(await covered()).toBe(0)
       expect(told).toHaveLength(4)
       expect(told[3]).toContain('also fired for 2 other queues')
+    }, 60_000)
+
+    it('one channel refuses while another is still retried, for missed schedules', async () => {
+      const { id } = await destination('email')
+      const working = 'working@example.test'
+      const simulation = await setUp(10, {
+        type: 'schedule_missed',
+        config: { graceMinutes: 5 },
+        notificationChannels: [
+          { type: 'email', target: DEAD },
+          { type: 'email', target: working },
+          { type: 'destination', destinationId: id },
+        ],
+      })
+      const { poll, sweep, events } = simulation
+      for (const [name, queue] of queues) missesRun(queue, name)
+      for (let index = 0; index < 5; index += 1) expect(await poll()).toEqual([])
+      const reached: Array<{ to: string; queueName: string; summary: string }> = []
+      dead = new Set([DEAD, 'a@example.test'])
+      for (let index = 0; index < 3; index += 1) reached.push(...(await poll()))
+      const byChannel = (to: string) => reached.filter((mail) => mail.to === to)
+      expect(byChannel(working)).toHaveLength(4)
+      const carrier = (await events()).find((event) => 'alsoFiredFor' in Object(event.context))
+      if (!carrier) throw new Error('No incident carries the message')
+      expect(carrier.summary).toContain('. The rule also fired for 6 other queues')
+
+      mock.module('../billing/entitlements', () => ({
+        ...realEntitlements,
+        isResourceSuspended: async (kind: string) => kind === 'alert_destination',
+      }))
+      try {
+        await sweepLater(sweep)
+      } finally {
+        mock.module('../billing/entitlements', () => realEntitlements)
+      }
+      const cut = (await events()).find((event) => event.id === carrier.id)
+      expect(cut?.status).toBe('firing')
+      expect(cut?.summary).toBe(carrier.summary.split('. The rule also')[0] ?? '')
+      const { alsoFiredFor, alsoFiredQueues, ...context } = Object(carrier.context)
+      expect([alsoFiredFor, alsoFiredQueues.length]).toEqual([6, 6])
+      expect(cut?.context).toEqual(context)
+      // What was announced must stay, or the next schedule that goes late is not told as news.
+      expect(context.announcement).toBeDefined()
+
+      dead = new Set([DEAD])
+      for (let index = 0; index < 6; index += 1) {
+        const messages = await poll()
+        expect(messages.length).toBeLessThanOrEqual(3)
+        reached.push(...messages)
+      }
+      const all = [...queues.keys()]
+      const named = (to: string) =>
+        all.filter((name) => byChannel(to).some((mail) => mail.summary.includes(name)))
+      expect(named(working)).toEqual(all)
+      expect(byChannel(working)).toHaveLength(4)
+      // It refused the first three and the carrier for good, and gets the six others.
+      const covered = Object(carrier.context).alsoFiredQueues
+      expect(named('a@example.test')).toEqual(covered)
+      expect(byChannel('a@example.test')).toHaveLength(6)
+
+      // The address that was retried all the time works again.
+      dead = new Set()
+      sent = []
+      await sweepLater(sweep, 24 * 60)
+      reached.push(...sent)
+      expect(named(DEAD)).toEqual(all)
+      const own = byChannel(DEAD).filter((mail) => mail.summary.includes(carrier.queueName))
+      expect(own.map((mail) => mail.summary)).toEqual([cut?.summary ?? ''])
     }, 60_000)
 
     it('the destination is deleted', async () => {
