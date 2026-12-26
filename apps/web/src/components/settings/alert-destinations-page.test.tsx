@@ -173,6 +173,26 @@ describe('AlertDestinationsPage', () => {
     expect(screen.queryByRole('button', { name: /add destination/i })).not.toBeInTheDocument()
   })
 
+  it('closes an open form when the role is lost, so it cannot be sent again', async () => {
+    const { rerender } = render(<AlertDestinationsPage />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    useAlertDestinationsMock.mockReturnValue({
+      data: { destinations: [buildDestination()], canManage: false },
+      isLoading: false,
+      isError: false,
+    })
+    rerender(<AlertDestinationsPage />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('does not claim a role while the organization is not known yet', () => {
+    // A disabled query is neither loading nor failed.
+    useAlertDestinationsMock.mockReturnValue({ data: undefined, isLoading: false, isError: false })
+    render(<AlertDestinationsPage />)
+    expect(screen.queryByText(/Ask an organization owner or admin/)).not.toBeInTheDocument()
+  })
+
   it('keeps the add button hidden, but its space reserved, until the role is known', () => {
     useAlertDestinationsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false })
     render(<AlertDestinationsPage />)

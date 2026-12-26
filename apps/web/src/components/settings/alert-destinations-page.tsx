@@ -225,7 +225,7 @@ export function AlertDestinationsPage() {
               </Button>
             }
           />
-        ) : destinationsQuery.isLoading ? (
+        ) : canManage === undefined ? (
           <div className="divide-y">
             {Array.from({ length: 3 }, (_, index) => (
               <div key={index} className="flex items-center gap-4 px-4 py-3">
@@ -273,7 +273,8 @@ export function AlertDestinationsPage() {
       </Panel>
 
       <CreateDestinationDialog
-        open={createOpen}
+        // Closes if the role is lost meanwhile; the refusal is shown as a toast.
+        open={createOpen && canManage !== false}
         onOpenChange={setCreateOpen}
         linearConnected={linearConnected}
         slack={slack}
@@ -292,7 +293,7 @@ export function AlertDestinationsPage() {
         }}
       />
 
-      {editTarget ? (
+      {editTarget && canManage !== false ? (
         <EditDestinationDialog
           key={editTarget.id}
           destination={editTarget}
@@ -317,7 +318,7 @@ export function AlertDestinationsPage() {
       ) : null}
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={deleteTarget !== null && canManage !== false}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   canManage: true as boolean | undefined,
+  failed: false,
+  refetch: vi.fn(),
   connectLinearIntegrationMutateAsync: vi.fn(),
   deleteLinearIntegrationMutateAsync: vi.fn(),
   linearIntegration: null as null | {
@@ -29,6 +31,8 @@ vi.mock('@/hooks/use-alerts', () => ({
       mocks.canManage === undefined
         ? undefined
         : { integration: mocks.linearIntegration, canManage: mocks.canManage },
+    isError: mocks.failed,
+    refetch: mocks.refetch,
   }),
   useConnectLinearIntegration: () => ({
     mutateAsync: mocks.connectLinearIntegrationMutateAsync,
@@ -79,6 +83,7 @@ import { IntegrationsSettingsPanel } from '@/components/settings/integrations-se
 describe('IntegrationsSettingsPanel', () => {
   beforeEach(() => {
     mocks.canManage = true
+    mocks.failed = false
     mocks.connectLinearIntegrationMutateAsync.mockReset()
     mocks.connectLinearIntegrationMutateAsync.mockResolvedValue({
       authorizationUrl: 'https://linear.app/oauth/authorize?state=test',
@@ -101,6 +106,16 @@ describe('IntegrationsSettingsPanel', () => {
     render(<IntegrationsSettingsPanel orgSlug="acme" />)
     expect(screen.queryByRole('button', { name: /connect linear/i })).not.toBeInTheDocument()
     expect(screen.queryByTestId('admin-only-note')).not.toBeInTheDocument()
+  })
+
+  it('offers a retry when the Linear status could not be loaded', () => {
+    mocks.canManage = undefined
+    mocks.failed = true
+    render(<IntegrationsSettingsPanel orgSlug="acme" />)
+    expect(screen.getByText('The Linear status could not be loaded.')).toBeInTheDocument()
+    expect(screen.queryByText('Not connected')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(mocks.refetch).toHaveBeenCalledTimes(1)
   })
 
   it('lets members test Linear but not change or remove it', () => {

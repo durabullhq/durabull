@@ -6,7 +6,7 @@ import {
 import { AnalyticsEvents } from '@durabull/analytics/events'
 import { isBillingErrorBody } from '@durabull/api-client/billing'
 import { organization } from '@durabull/auth/client'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ApiError, announceBillingDenial, api, handleRes, type InferResponseType } from '@/lib/api'
 import { PLAN_USAGE_META } from '@/lib/plan-usage'
@@ -307,6 +307,16 @@ export function useCreateOrganization() {
 }
 
 /**
+ * Call after every switch of the active organization. Connections, and whether
+ * the user may change them, belong to the organization: the previous one's are
+ * dropped instead of being shown until a refetch replaces them.
+ */
+export function resetActiveOrganizationData(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: organizationKeys.active })
+  void queryClient.resetQueries({ queryKey: ['connections'] })
+}
+
+/**
  * Hook to set the active organization
  */
 export function useSetActiveOrganization() {
@@ -329,10 +339,7 @@ export function useSetActiveOrganization() {
       return result.data
     },
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: organizationKeys.active })
-      // Connections, and whether the user may change them, belong to the
-      // organization: drop the previous one's instead of showing them meanwhile.
-      queryClient.resetQueries({ queryKey: ['connections'] })
+      resetActiveOrganizationData(queryClient)
 
       // Track organization switch and identify in PostHog
       if (data) {

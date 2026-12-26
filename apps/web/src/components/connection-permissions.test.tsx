@@ -32,6 +32,11 @@ vi.mock('@tanstack/react-router', () => ({
       {children}
     </a>
   ),
+  Navigate: ({ to, params }: { to: string; params: { connectionId: string } }) => (
+    <div data-testid="navigate">
+      {to} {params.connectionId}
+    </div>
+  ),
   useNavigate: () => vi.fn(),
   useParams: () => ({ orgSlug: 'acme' }),
 }))
@@ -150,13 +155,58 @@ describe('connection controls by role', () => {
     expect(screen.getByRole('menuitem', { name: label })).toBeInTheDocument()
   })
 
-  it('tells members to ask an admin on pages that need a connection', async () => {
-    serve({ connections: [], canManage: false })
-    show(<NoConnectionConfigured orgSlug="acme" area="Queues" icon={Database} />)
-    expect(
-      await screen.findByText(/Ask an organization owner or admin to connect one/)
-    ).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Connect a Redis/ })).not.toBeInTheDocument()
+  describe('pages opened directly without a connection', () => {
+    const page = (
+      <NoConnectionConfigured
+        orgSlug="acme"
+        area="Workers"
+        icon={Database}
+        connectionPage="workers"
+      />
+    )
+    const askAdmin = () => screen.queryByText(/Ask an organization owner or admin/)
+
+    it('says nothing about roles while the connections load', () => {
+      listMock.mockImplementation(() => new Promise(() => {}))
+      show(page)
+      expect(screen.getByText('Loading connections…')).toBeInTheDocument()
+      expect(askAdmin()).not.toBeInTheDocument()
+      expect(screen.queryByText('No Redis connection')).not.toBeInTheDocument()
+    })
+
+    it('shows a failed request as a failure, and recovers on retry', async () => {
+      listMock.mockImplementation(async () => Response.json({ error: 'Boom' }, { status: 500 }))
+      show(page)
+      expect(await screen.findByText('Connections failed to load')).toBeInTheDocument()
+      expect(screen.getByText('Boom')).toBeInTheDocument()
+      expect(askAdmin()).not.toBeInTheDocument()
+
+      serve({ connections: [], canManage: true })
+      await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByRole('link', { name: /Connect a Redis/ })).toBeInTheDocument()
+    })
+
+    it('offers owners the way to connect one', async () => {
+      serve({ connections: [], canManage: true })
+      show(page)
+      expect(await screen.findByRole('link', { name: /Connect a Redis/ })).toBeInTheDocument()
+      expect(askAdmin()).not.toBeInTheDocument()
+    })
+
+    it('tells members whom to ask', async () => {
+      serve({ connections: [], canManage: false })
+      show(page)
+      expect(await screen.findByText(/Ask an organization owner or admin/)).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /Connect a Redis/ })).not.toBeInTheDocument()
+    })
+
+    it('opens the page of the connection when there is one', async () => {
+      serve({ connections: CONNECTIONS, canManage: false })
+      show(page)
+      expect(await screen.findByTestId('navigate')).toHaveTextContent(
+        '/$orgSlug/c/$connectionId/workers c0'
+      )
+    })
   })
 
   it('replaces the onboarding form with the next step for members', async () => {
