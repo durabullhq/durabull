@@ -6,8 +6,10 @@ import {
   type EventScan,
   type FinishedBucket,
   type HistoryPlan,
+  longestPoll,
   MAX_WINDOW_MINUTES,
   MINUTE_MS,
+  scanBoundaries,
   toSecond,
 } from './alert-history'
 
@@ -37,9 +39,12 @@ local cursor = ARGV[4]
 local limit = tonumber(ARGV[5])
 local countAll = ARGV[6] == '1'
 local untilAt = tonumber(ARGV[7])
-local now = tonumber(ARGV[8])
+local slotsEnd = tonumber(ARGV[8])
 local maxBytes = tonumber(ARGV[9])
 local slotMs = tonumber(ARGV[10])
+-- Where earlier polls ended, oldest first.
+local ends = {}
+for i = 11, #ARGV do ends[#ends + 1] = tonumber(ARGV[i]) end
 
 local held = 0
 if rcall('HEXISTS', KEYS[2], 'paused') == 1 then
@@ -50,9 +55,10 @@ elseif rcall('PTTL', KEYS[3]) > 0 then
   local max = tonumber(rcall('HGET', KEYS[2], 'max') or '') or 9007199254740991
   if tonumber(rcall('GET', KEYS[3]) or '0') >= max then held = 1 end
 end
-if held == 1 and not countAll then return {skew, held, 1, '', 0, 0, 0, {}} end
+if held == 1 and not countAll then return {skew, held, 1, '', 0, 0, 0, {}, 0, 0, 0, 0, 0} end
 
 local minutes, failed, completed = {}, {}, {}
+local earlyUntil, earlyFailed, earlyCompleted, lateFailed, lateCompleted = 0, 0, 0, 0, 0
 local newest, oldest, seen, done, bytes, size = 0, 0, 0, 0, 0, 10
 local first = string.format('%.0f', startAt - skew)
 while seen < limit and bytes < maxBytes and done == 0 do
@@ -78,15 +84,29 @@ while seen < limit and bytes < maxBytes and done == 0 do
       if newest == 0 then newest = ms + skew end
       if not countAll then done = 1 break end
       if ms + skew < untilAt then
-        -- Whole slots of a poll or minute before now, as the polls count them.
-        local minute = math.max(0, math.floor((now - ms - skew) / slotMs))
+        -- Whole slots of a poll or minute, as the polls count them.
+        local minute = math.max(0, math.floor((slotsEnd - ms - skew) / slotMs))
         if minutes[#minutes] ~= minute then
           minutes[#minutes + 1] = minute
           failed[#minutes] = 0
           completed[#minutes] = 0
         end
-        if event == 'failed' then failed[#minutes] = failed[#minutes] + 1
-        else completed[#minutes] = completed[#minutes] + 1 end
+        -- Only the poll that the scan ends in is of interest, so the count starts again at each.
+        while #ends > 0 and ms + skew <= ends[#ends] do
+          earlyUntil, earlyFailed, earlyCompleted = table.remove(ends), 0, 0
+        end
+        local early = earlyUntil > 0 and 1 or 0
+        if event == 'failed' then
+          failed[#minutes] = failed[#minutes] + 1
+          earlyFailed = earlyFailed + early
+        else
+          completed[#minutes] = completed[#minutes] + 1
+          earlyCompleted = earlyCompleted + early
+        end
+      elseif event == 'failed' then
+        lateFailed = lateFailed + 1
+      else
+        lateCompleted = lateCompleted + 1
       end
     end
   end
@@ -110,7 +130,8 @@ for i = 1, #minutes do
   flat[#flat + 1] = failed[i]
   flat[#flat + 1] = completed[i]
 end
-return {skew, held, done, cursor, reaches, newest, oldest, flat}
+return {skew, held, done, cursor, reaches, newest, oldest, flat,
+  earlyUntil, earlyFailed, earlyCompleted, lateFailed, lateCompleted}
 `
 
 type ScanReply = [
@@ -122,6 +143,11 @@ type ScanReply = [
   newest: number,
   oldest: number,
   counts: number[],
+  earlyUntil?: number,
+  earlyFailed?: number,
+  earlyCompleted?: number,
+  lateFailed?: number,
+  lateCompleted?: number,
 ]
 
 interface ScanClient {
@@ -172,14 +198,11 @@ export async function readQueueSnapshot(
     completed: jobCounts.completed ?? 0,
   }
   const idle = counts.waiting + counts.active === 0
-  const { signals } = watch?.plan ?? {}
-  const countsWaiting = signals ? signals.workers.length + signals.backlogs.length > 0 : false
-  const needsOverdue = countsWaiting || (watch?.plan.trackWork === true && idle)
   const [newFailures, overdue] = await Promise.all([
     watch && watch.plan.failureMinutes > 0
       ? readNewFailures(queue, counts.failed, watch.newestFailure)
       : undefined,
-    needsOverdue && (jobCounts.delayed ?? 0) > 0 ? countOverdue(queue, readAt) : 0,
+    watch?.plan.trackWork && idle && (jobCounts.delayed ?? 0) > 0 ? countOverdue(queue, readAt) : 0,
   ])
   return {
     queueName,
@@ -262,7 +285,8 @@ export async function confirmWithEvents(
   }
   if (windowMinutes === 0) return snapshot
 
-  const wanted = now - windowMinutes * MINUTE_MS
+  // At least all of the last poll, or nobody could tell which of its jobs are in a shorter window.
+  const wanted = now - Math.max(windowMinutes * MINUTE_MS, longestPoll(history.pollIntervalMs))
   // An earlier scan that ended before the window would leave a gap that nobody has read.
   if (history.scan && history.scan.until < wanted) history = { ...history, scan: null }
   // Read on from the last scan if it covers the start, or if the stream had nothing older.
@@ -275,7 +299,22 @@ export async function confirmWithEvents(
       Math.max(history.pollIntervalMs ?? MINUTE_MS, (now - from) / MAX_WINDOW_MINUTES)
     )
     const until = snapshot.readAt ?? now
-    const scan = await scanEvents(queue, from, until, now, countAll, budget, slotMs)
+    // Slots end where a gap did, so that each one is either in it or not.
+    const gapEnd = history.gap?.to ?? now
+    const slotsEnd = gapEnd + Math.ceil((now - gapEnd) / slotMs) * slotMs
+    const continued = Boolean(continues)
+    const boundaries = scanBoundaries(history, from, continued)
+    const read = await scanEvents(
+      queue,
+      from,
+      until,
+      slotsEnd,
+      countAll,
+      budget,
+      slotMs,
+      boundaries
+    )
+    const scan = read && { ...read, continued }
     return scan ? { ...snapshot, history: applyEventScan(history, scan, now, plan) } : snapshot
   } catch (error) {
     // For example a Redis user without access to streams. The other rules must go on.
@@ -292,11 +331,12 @@ async function scanEvents(
   startAt: number,
   /** When the totals were read. Later events belong to the next poll, or they count twice. */
   until: number,
-  now: number,
+  slotsEnd: number,
   countAll: boolean,
   budget: ScanBudget,
-  slotMs: number
-): Promise<EventScan | null> {
+  slotMs: number,
+  boundaries: number[]
+): Promise<Omit<EventScan, 'continued'> | null> {
   const client = (await queue.client) as unknown as ScanClient
   if (!client.durabullScanQueueEvents) {
     client.defineCommand('durabullScanQueueEvents', {
@@ -311,6 +351,8 @@ async function scanEvents(
   let skew: number | '' = ''
   let cursor = '+'
   let held = false
+  let early = { until: 0, failed: 0, completed: 0 }
+  const late = { failed: 0, completed: 0 }
   for (let call = 0; call < SCAN_CALLS_PER_QUEUE && budget.calls > 0; call += 1) {
     budget.calls -= 1
     const reply: ScanReply | undefined = await client.durabullScanQueueEvents?.(
@@ -324,9 +366,10 @@ async function scanEvents(
       SCAN_ENTRIES_PER_CALL,
       countAll ? '1' : '0',
       until,
-      now,
+      slotsEnd,
       SCAN_BYTES_PER_CALL,
-      slotMs
+      slotMs,
+      ...boundaries.filter((end) => early.until === 0 || end <= early.until)
     )
     if (!reply) return null
     const [
@@ -338,7 +381,22 @@ async function scanEvents(
       replyNewest,
       replyOldest,
       counts,
+      earlyUntil = 0,
+      earlyFailed = 0,
+      earlyCompleted = 0,
+      lateFailed = 0,
+      lateCompleted = 0,
     ]: ScanReply = reply
+    if (earlyUntil > 0) {
+      const same = earlyUntil === early.until ? early : { failed: 0, completed: 0 }
+      early = {
+        until: earlyUntil,
+        failed: same.failed + earlyFailed,
+        completed: same.completed + earlyCompleted,
+      }
+    }
+    late.failed += lateFailed
+    late.completed += lateCompleted
     skew = replySkew
     cursor = nextCursor
     held = replyHeld === 1
@@ -346,12 +404,12 @@ async function scanEvents(
     oldest = replyOldest || oldest
     for (let index = 0; index < counts.length; index += 3) {
       buckets.push({
-        at: toSecond(now - (counts[index] ?? 0) * slotMs),
+        at: toSecond(Math.min(until, slotsEnd - (counts[index] ?? 0) * slotMs)),
         failed: counts[index + 1] ?? 0,
         completed: counts[index + 2] ?? 0,
       })
     }
-    const base = { held, until, newestFinishAt: newest || null, buckets, empty: false }
+    const base = { held, until, newestFinishAt: newest || null, buckets, early, late, empty: false }
     if (!countAll && (held || newest > 0)) {
       return { ...base, from: newest || until, trimmed: false, counted: false }
     }
@@ -368,6 +426,8 @@ async function scanEvents(
     until,
     newestFinishAt: newest || null,
     buckets,
+    early,
+    late,
     from: oldest,
     trimmed: true,
     empty: false,

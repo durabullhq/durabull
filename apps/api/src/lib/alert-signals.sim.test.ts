@@ -70,6 +70,7 @@ class SimulatedQueue {
   working = false
   added = 100
   unreadable = false
+  countFails = false
   unclear = 0
   limitedUntil = 0
   schedules: Array<{ id: string; dueAt: number; stopped?: boolean; ended?: boolean }> = []
@@ -95,7 +96,10 @@ class SimulatedQueue {
     defineCommand: () => {},
     info: () => this.server.info(),
     client: () => this.server.client(),
-    zcount: async () => this.dueDelayed,
+    zcount: async () => {
+      if (this.countFails) throw new Error('Connection is closed.')
+      return this.dueDelayed
+    },
     durabullQueueSignals: async (...args: Array<string | number>) => {
       this.server.commands.signals += 1
       if (this.unreadable) throw new Error('Connection is closed.')
@@ -119,6 +123,7 @@ class SimulatedQueue {
         Math.min(past.length, limit),
         this.unclear,
         overdue.flatMap(({ id, dueAt, stopped }) => [id, dueAt, stopped ? 1 : 0, dueAt]),
+        this.paused ? 0 : this.waiting + this.prioritized + this.dueDelayed,
       ]
     },
   })
@@ -337,6 +342,22 @@ describe('rules about work that does not get done', () => {
         [126, 'firing'],
         [126, 'firing'],
       ])
+    })
+
+    it('does not count time in which idle workers without a name may have been back', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('always', 'workers_missing', { ...config, onlyWhenWaiting: false })
+      await run(1)
+      queue.added += 5
+      queue.waiting = 5
+      await run(4)
+      queue.paused = true
+      await run(3)
+      queue.paused = false
+      await run(5)
+      expect(log).toEqual([])
+      await run(5)
+      expect(log).toEqual([{ minute: 14, rule: 'always', status: 'firing' }])
     })
 
     it('stops trusting names when a queue moves to workers without them', async () => {
@@ -626,6 +647,37 @@ describe('rules about work that does not get done', () => {
       queue.prioritized = 0
       await run(2)
       expect(log.slice(1)).toEqual([{ minute: 61, rule: 'backlog', status: 'clear' }])
+    })
+
+    it('misses no job that is promoted while the queue is read', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('backlog', 'backlog', { minWaiting: 1, backlogMinutes: 10 })
+      const getJobCounts = queue.getJobCounts
+      queue.getJobCounts = async () => {
+        const counts = await getJobCounts()
+        queue.waiting += queue.dueDelayed
+        queue.dueDelayed = 0
+        return counts
+      }
+      let minute = 0
+      await run(40, () => {
+        minute += 1
+        // One job after the other comes due, and waits until the next one does.
+        if (minute % 4 === 1) [queue.waiting, queue.dueDelayed] = [0, 1]
+      })
+      expect(log).toEqual([{ minute: 11, rule: 'backlog', status: 'firing' }])
+    })
+
+    it('does not resolve because overdue jobs could not be counted', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('backlog', 'backlog', config)
+      queue.waiting = 50
+      queue.dueDelayed = 50
+      await run(15)
+      expect(log).toHaveLength(1)
+      queue.countFails = true
+      await run(5)
+      expect(log).toHaveLength(1)
     })
 
     it('ignores a paused queue and gives it the full time afterwards', async () => {
@@ -936,6 +988,30 @@ describe('rules about work that does not get done', () => {
         expect(log).toHaveLength(1)
         queue.schedules.shift()
         await run(2)
+        expect(log).toHaveLength(2)
+      })
+
+      it('keeps an incident while some of its schedules cannot be seen', async () => {
+        const { addRule, run, log } = await setUp()
+        await addRule('schedules', 'schedule_missed', { graceMinutes: 10 })
+        const late = Array.from({ length: 60 }, (_, index) => ({
+          id: `late-${index}`,
+          dueAt: START + (60 - index) * 1_000,
+        }))
+        queue.schedules = [...late]
+        await run(15)
+        expect(log).toHaveLength(1)
+        for (let index = 0; index < 600; index += 1) {
+          queue.schedules.push({ id: `ended-${index}`, dueAt: START + 2 * MINUTE, ended: true })
+        }
+        await run(15)
+        // The newest 50 are the ones that are followed.
+        queue.schedules.splice(0, 50)
+        await run(5)
+        expect(log).toHaveLength(1)
+        // With fewer ended ones, every schedule is seen again.
+        queue.schedules.splice(0, 200)
+        await run(5)
         expect(log).toHaveLength(2)
       })
 

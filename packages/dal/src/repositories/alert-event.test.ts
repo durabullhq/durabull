@@ -10,7 +10,7 @@ import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { organization } from '../db/schemas/organization/schema'
 import { user } from '../db/schemas/user/schema'
 import { alertCheckCursorRepository } from './alert-check-cursor'
-import { alertDeliveryRepository } from './alert-delivery'
+import { ALSO_FIRED_FOR, alertDeliveryRepository } from './alert-delivery'
 import { alertEventRepository } from './alert-event'
 import { alertRuleRepository } from './alert-rule'
 import { linearIssueResolutionRepository } from './linear-issue-resolution'
@@ -133,7 +133,10 @@ describe('alertEventRepository', () => {
       await alertEventRepository.announceTogether(
         carrier,
         [other.id],
-        { summary: 'Two queues', context: { alsoFiredFor: 1 } },
+        {
+          summary: `a is stalled${ALSO_FIRED_FOR}1 other queue: b.`,
+          context: { alsoFiredFor: 1, alsoFiredQueues: ['b'], waiting: 1 },
+        },
         [delivery('works'), delivery('down')]
       )
       const claims = await alertDeliveryRepository.claimDueForEvent(carrier.id)
@@ -191,8 +194,38 @@ describe('alertEventRepository', () => {
           },
         ],
       }
-      return { deliver, fail, resolve, state, waits, released }
+      const text = async () => {
+        const event = await alertEventRepository.findById(carrier.id, TEST_ORG_ID)
+        return { summary: event?.summary, context: event?.context }
+      }
+      return { deliver, fail, resolve, state, text, waits, released }
     }
+
+    it('does not wait for a channel that is retried, which then hears of each once', async () => {
+      const { fail, state, text } = await announce()
+      await fail('works', true)
+      expect((await text()).context).toMatchObject({ alsoFiredFor: 1 })
+      await fail('down', false)
+      expect(await state()).toEqual({ announced: false, context: {}, deliveries: [] })
+      expect(await text()).toEqual({ summary: 'a is stalled', context: { waiting: 1 } })
+    })
+
+    it('keeps the text of a resolved incident, which is not sent any more', async () => {
+      const { fail, resolve, state, text } = await announce()
+      const before = await text()
+      await fail('works', true)
+      await resolve()
+      await fail('down', false)
+      expect((await state()).announced).toBe(false)
+      expect(await text()).toEqual(before)
+    })
+
+    it('speaks for itself again although a channel got the text, for channels to come', async () => {
+      const { deliver, fail, text } = await announce()
+      await deliver('works')
+      await fail('down', false)
+      expect(await text()).toEqual({ summary: 'a is stalled', context: { waiting: 1 } })
+    })
 
     it('waits for a delivery that is on its way when the incident is resolved', async () => {
       const { deliver, fail, resolve, state, waits, released } = await announce()

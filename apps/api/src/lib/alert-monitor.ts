@@ -766,12 +766,12 @@ async function processConnection(
         newestFailure: previous?.newestFailure ?? null,
       })
       if (plan.signals) {
-        const { waiting } = sampled.jobCounts
-        const follow = replayableRules.flatMap((rule) =>
-          followedSchedules(lastAnnouncements.get(`${rule.id}:${queueName}`))
+        const open = replayableRules.flatMap(
+          (rule) => lastAnnouncements.get(`${rule.id}:${queueName}`) ?? []
         )
-        const signals = await readQueueSignals(queue, plan.signals, waiting, workerNames, {
-          follow,
+        const signals = await readQueueSignals(queue, plan.signals, workerNames, {
+          follow: open.flatMap(followedSchedules),
+          followsAll: open.length > 0 && open.every(followsAllSchedules),
         })
         sampled = { ...sampled, signals }
       }
@@ -1267,6 +1267,9 @@ function followedSchedules(announcement: unknown): string[] {
   const follow = objectValue(announcement)?.follow
   return Array.isArray(follow) ? follow.filter((id) => typeof id === 'string') : []
 }
+
+const followsAllSchedules = (announcement: unknown): boolean =>
+  followedSchedules(announcement).length > 0 && objectValue(announcement)?.followsSome !== true
 
 function hasNews(rule: AlertRule, evaluation: AlertEvaluation, last: unknown): boolean {
   return (

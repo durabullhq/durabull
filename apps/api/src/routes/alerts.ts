@@ -617,9 +617,8 @@ const app = new Hono()
           newestFailure: previous?.newestFailure ?? null,
         })
         if (plan.signals) {
-          const { waiting } = sampled.jobCounts
           const names = createWorkerNames()
-          const signals = await readQueueSignals(queue, plan.signals, waiting, names, {
+          const signals = await readQueueSignals(queue, plan.signals, names, {
             alwaysList: true,
           })
           sampled = { ...sampled, signals }
