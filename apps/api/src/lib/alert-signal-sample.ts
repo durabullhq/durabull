@@ -1,6 +1,7 @@
 /** Reads from Redis what the rules in `alert-signals.ts` need. Only for queues with such a rule. */
 import type { Queue } from 'bullmq'
 import type { OverdueSchedule, QueueSignals, SignalPlan, WorkerListProblem } from './alert-signals'
+import { storableText } from './storable-text'
 
 /**
  * `CLIENT LIST` returns every client of the server, about 460 bytes each, and Redis does nothing else
@@ -48,12 +49,7 @@ local overdue, checked, unclear = {}, 0, 0
 if ARGV[4] ~= '' then
   local limit = tonumber(ARGV[5])
   local grace = tonumber(ARGV[4])
-  local entries = rcall('ZREVRANGEBYSCORE', KEYS[4], string.format('%.0f', at - grace), '(0',
-    'WITHSCORES', 'LIMIT', 0, limit)
-  checked = #entries / 2
-  for i = 1, #entries, 2 do
-    local id = entries[i]
-    local due = tonumber(entries[i + 1])
+  local function check(id, due)
     local dueText = string.format('%.0f', due)
     local job = rcall('HMGET', KEYS[4] .. ':' .. id .. ':' .. dueText, 'timestamp', 'processedOn')
     local started = tonumber(job[2] or '')
@@ -90,6 +86,21 @@ if ARGV[4] ~= '' then
           overdue[#overdue + 1] = lateSince
         end
       end
+    end
+  end
+  local entries = rcall('ZREVRANGEBYSCORE', KEYS[4], string.format('%.0f', at - grace), '(0',
+    'WITHSCORES', 'LIMIT', 0, limit)
+  checked = #entries / 2
+  local seen = {}
+  for i = 1, #entries, 2 do
+    seen[entries[i]] = true
+    check(entries[i], tonumber(entries[i + 1]))
+  end
+  -- An open incident can only end if the state of its schedules is known.
+  if checked >= limit then
+    for i = 6, #ARGV do
+      local due = tonumber(rcall('ZSCORE', KEYS[4], ARGV[i]) or '')
+      if due and due > 0 and due <= at - grace and not seen[ARGV[i]] then check(ARGV[i], due) end
     end
   end
 end
@@ -169,14 +180,19 @@ export async function readQueueSignals(
   /** `jobCounts.waiting` of the queue's snapshot. */
   waitingJobs: number,
   workerNames: (queue: SignalQueue) => Promise<WorkerNames>,
-  /** Lists the clients even if no rule needs them now, to find out whether that works. */
-  alwaysList = false
+  options: {
+    /** Lists the clients even if no rule needs them now, to find out whether that works. */
+    alwaysList?: boolean
+    /** Schedules to look at even if there are too many others, see `Announcement.follow`. */
+    follow?: string[]
+  } = {}
 ): Promise<QueueSignals | null> {
   try {
     const client = (await queue.client) as unknown as SignalsClient
     if (!client.durabullQueueSignals) {
       client.defineCommand('durabullQueueSignals', { numberOfKeys: 6, lua: QUEUE_SIGNALS_SCRIPT })
     }
+    const follow = options.follow ?? []
     const wantsWorkers = plan.workers.length > 0
     const { meta, delayed, active, repeat, id, limiter } = queue.keys
     const reply = await client.durabullQueueSignals?.(
@@ -190,7 +206,8 @@ export async function readQueueSignals(
       queue.keys[''] ?? '',
       wantsWorkers ? '1' : '0',
       plan.graceMinutes === null ? '' : plan.graceMinutes * 60_000,
-      MAX_SCHEDULES_CHECKED
+      MAX_SCHEDULES_CHECKED,
+      ...follow
     )
     if (!reply) return null
     const [at, paused, working, added, limitedUntil, checked, unclear, flat]: SignalsReply = reply
@@ -198,7 +215,7 @@ export async function readQueueSignals(
     // The list is the largest reply by far, so it is left out while its content does not matter.
     const needsNames =
       wantsWorkers &&
-      (alwaysList || waiting > 0 || plan.workers.some((config) => !config.onlyWhenWaiting))
+      (options.alwaysList || waiting > 0 || plan.workers.some((config) => !config.onlyWhenWaiting))
     const names = needsNames ? await workerNames(queue) : null
     const name = `${queue.opts.prefix}:${Buffer.from(queue.name).toString('base64')}`
     return {
@@ -217,7 +234,11 @@ export async function readQueueSignals(
       schedules:
         plan.graceMinutes === null
           ? null
-          : { overdue: readSchedules(flat), truncated: checked >= MAX_SCHEDULES_CHECKED, unclear },
+          : {
+              overdue: readSchedules(flat),
+              truncated: checked >= MAX_SCHEDULES_CHECKED && follow.length === 0,
+              unclear,
+            },
     }
   } catch (error) {
     console.warn(
@@ -231,9 +252,11 @@ export async function readQueueSignals(
 function readSchedules(flat: Array<string | number>): OverdueSchedule[] {
   const schedules: OverdueSchedule[] = []
   for (let index = 0; index < flat.length; index += 4) {
-    const id = String(flat[index]).replace(/\s+/g, ' ')
+    const raw = String(flat[index])
+    const id = storableText(raw.replace(/\s+/g, ' '), MAX_SCHEDULE_ID_LENGTH)
     schedules.push({
-      id: id.length > MAX_SCHEDULE_ID_LENGTH ? `${id.slice(0, MAX_SCHEDULE_ID_LENGTH - 1)}…` : id,
+      id,
+      ...(id === raw ? {} : { altered: true }),
       dueAt: Number(flat[index + 1]),
       state: flat[index + 2] === 1 ? 'stopped' : 'waiting',
       lateSince: Number(flat[index + 3]),

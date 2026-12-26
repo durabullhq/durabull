@@ -47,7 +47,7 @@ import {
   syncLinearIssuesForResolvedEvents,
 } from './alert-resolution'
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
-import { planAnnouncement, restoreQueueSignals } from './alert-signals'
+import { compactSignals, planAnnouncement, restoreQueueSignals } from './alert-signals'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
@@ -65,12 +65,14 @@ import {
 } from './redis-health-history'
 import { forgetOldScans, settleFailedJob, withoutSettledJobs } from './settled-failed-jobs'
 import { syncSlackAlertMessages } from './slack/alerts'
+import { storableText } from './storable-text'
 
 const DEFAULT_DELIVERY_SWEEP_INTERVAL_MS = 15_000
 const MAX_STARTUP_JITTER_MS = 30_000
 const CONNECTION_TIMEOUT_MS = 30_000
 const REDIS_INFO_TIMEOUT_MS = 20_000
 const MAX_CONCURRENT_CONNECTIONS = 3
+const MAX_FAILURES_IN_A_ROW = 10
 const MAX_CONCURRENT_QUEUES = 5
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 const EVENT_RETENTION_DAYS = 90
@@ -765,7 +767,12 @@ async function processConnection(
       })
       if (plan.signals) {
         const { waiting } = sampled.jobCounts
-        const signals = await readQueueSignals(queue, plan.signals, waiting, workerNames)
+        const follow = replayableRules.flatMap((rule) =>
+          followedSchedules(lastAnnouncements.get(`${rule.id}:${queueName}`))
+        )
+        const signals = await readQueueSignals(queue, plan.signals, waiting, workerNames, {
+          follow,
+        })
         sampled = { ...sampled, signals }
       }
       // Counter deltas must use the time the values were actually observed,
@@ -835,7 +842,7 @@ async function processConnection(
           failedMetrics: snapshot.failedMetrics,
           completedMetrics: snapshot.completedMetrics,
           history: storedHistory,
-          signals: snapshot.signals,
+          signals: snapshot.signals && compactSignals(snapshot.signals),
           evaluationApplied: false,
           evaluationBaseline,
           applicableRuleRevisions: capturedRuleRevisions(replayableRules),
@@ -1256,6 +1263,11 @@ async function processAlertEvaluation(
 const announcementOf = (event: Pick<AlertEvent, 'context'> | null): unknown =>
   objectValue(event?.context)?.announcement
 
+function followedSchedules(announcement: unknown): string[] {
+  const follow = objectValue(announcement)?.follow
+  return Array.isArray(follow) ? follow.filter((id) => typeof id === 'string') : []
+}
+
 function hasNews(rule: AlertRule, evaluation: AlertEvaluation, last: unknown): boolean {
   return (
     evaluation.missed !== undefined &&
@@ -1348,7 +1360,7 @@ async function scanFailedJobsAndMaybeAlert(
     Math.max(1, requestedMax)
   )
 
-  const toDedupeKey = (jobId: string) => `job:${connection.id}:${queueName}:${jobId}`
+  const toDedupeKey = (jobId: string) => `job:${connection.id}:${queueName}:${storableText(jobId)}`
   const jobIds = await queue.getRanges(['failed'], 0, maxIssuesPerPoll - 1, false)
   const openJobIds = await withoutSettledJobs(rule, queueName, jobIds, {
     toDedupeKey,
@@ -1432,10 +1444,13 @@ function normalizeFailedJob(rawJob: unknown): {
         : null
 
   return {
-    id: typeof source.id === 'string' || typeof source.id === 'number' ? String(source.id) : null,
-    name: typeof source.name === 'string' ? source.name : null,
+    id:
+      typeof source.id === 'string' || typeof source.id === 'number'
+        ? storableText(String(source.id))
+        : null,
+    name: typeof source.name === 'string' ? storableText(source.name) : null,
     failedReason:
-      typeof source.failedReason === 'string' ? source.failedReason.slice(0, 500) : null,
+      typeof source.failedReason === 'string' ? storableText(source.failedReason, 500) : null,
     attemptsMade: typeof source.attemptsMade === 'number' ? source.attemptsMade : null,
     attempts: typeof opts.attempts === 'number' ? opts.attempts : null,
     failedAt: failedAtMs ? new Date(failedAtMs).toISOString() : null,
@@ -1598,19 +1613,30 @@ async function processWithConcurrency<T>(
   if (items.length === 0) return
 
   const queue = [...items]
+  let failure: { reason: unknown } | undefined
+  let failuresInARow = 0
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (queue.length > 0) {
       const item = queue.shift()
       if (!item) return
-      await worker(item)
+      try {
+        await worker(item)
+        failuresInARow = 0
+      } catch (reason) {
+        failure ??= { reason }
+        failuresInARow += 1
+        // One bad item must not hold up the others. If everything fails, trying the rest is no use.
+        if (reason instanceof RedisUnavailableError || failuresInARow >= MAX_FAILURES_IN_A_ROW) {
+          queue.length = 0
+        }
+      }
     }
   })
 
   // Keep ownership of the cycle until every sibling worker settles, even if
   // one fails; releasing it early can overlap a later cycle with live siblings.
-  const results = await Promise.allSettled(workers)
-  const failure = results.find((result) => result.status === 'rejected')
-  if (failure?.status === 'rejected') throw failure.reason
+  await Promise.all(workers)
+  if (failure) throw failure.reason
 }
 
 export const __alertMonitorTestUtils = {

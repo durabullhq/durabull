@@ -543,7 +543,9 @@ const app = new Hono()
         if (plan.signals) {
           const { waiting } = sampled.jobCounts
           const names = createWorkerNames()
-          const signals = await readQueueSignals(queue, plan.signals, waiting, names, true)
+          const signals = await readQueueSignals(queue, plan.signals, waiting, names, {
+            alwaysList: true,
+          })
           sampled = { ...sampled, signals }
         }
         const capturedAt = new Date()

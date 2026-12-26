@@ -1349,6 +1349,51 @@ describe('alert monitor', () => {
     expect(await listRuleEvents(rule.id)).toHaveLength(0)
   })
 
+  it('stores failed jobs with texts that Postgres would refuse', async () => {
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: testConnectionId,
+      queueName: 'email-send',
+      name: 'Failed jobs',
+      type: 'job_failed',
+      config: {},
+      notificationChannels: [],
+    })
+    const jobs = new Map([
+      ['nul', { id: 'nul', name: 'a\0b', failedReason: 'bad\0input' }],
+      ['emoji', { id: 'emoji', name: 'mail', failedReason: `${'x'.repeat(499)}😀` }],
+    ])
+    await __alertMonitorTestUtils.scanFailedJobsAndMaybeAlert(
+      rule,
+      { getRanges: async () => [...jobs.keys()], getJob: async (id) => jobs.get(id) },
+      createConnection(),
+      'email-send'
+    )
+    const events = await listRuleEvents(rule.id)
+    expect(events).toHaveLength(2)
+    expect(events.map((event) => event.context)).toContainEqual(
+      expect.objectContaining({ jobName: 'ab', failedReason: 'badinput' })
+    )
+  })
+
+  it('gives up on the rest only if everything fails', async () => {
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const items = Array.from({ length: 100 }, (_, index) => index + 1)
+    const attempt = async (isBad: (item: number) => boolean) => {
+      const tried: number[] = []
+      const result = __alertMonitorTestUtils.processWithConcurrency(items, 5, async (item) => {
+        tried.push(item)
+        await Promise.resolve()
+        if (isBad(item)) throw new Error(`Item ${item} failed`)
+      })
+      await expect(result).rejects.toThrow('failed')
+      return tried.length
+    }
+    expect(await attempt((item) => item % 3 === 0)).toBe(100)
+    expect(await attempt(() => true)).toBeLessThan(20)
+  })
+
   it('creates at most one job_failed event per failed job id', async () => {
     const dispatchAlertNotificationMock = mock(async () => {})
     mock.module('./alert-notifier', () => ({
