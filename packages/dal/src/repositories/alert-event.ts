@@ -3,6 +3,7 @@ import { uuidv7 } from '@durabull/utils/uuid'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { alertCheckCursor } from '../db/schemas/alert-check-cursor/schema'
+import { alertDelivery } from '../db/schemas/alert-delivery/schema'
 import {
   type AlertEventStatus,
   type AlertResolutionReason,
@@ -12,6 +13,7 @@ import type { AlertEvent, NewAlertEvent } from '../db/schemas/alert-event/types'
 import { alertRule } from '../db/schemas/alert-rule/schema'
 import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { user } from '../db/schemas/user/schema'
+import type { AlertDeliveryInput } from './alert-delivery'
 
 export type AlertEventWithAckUser = AlertEvent & { acknowledgedByName: string | null }
 
@@ -351,15 +353,97 @@ export const alertEventRepository = {
     return rows[0] ?? null
   },
 
-  /** Which of `alertRuleIds` have an open incident where, as `ruleId:queueName`. */
-  async findActiveFiringScopes(alertRuleIds: string[]): Promise<Set<string>> {
-    if (alertRuleIds.length === 0) return new Set()
+  /**
+   * Which of `alertRuleIds` have an open incident where, as `ruleId:queueName`. The value is true
+   * once evaluation has nothing left to announce: its deliveries exist, and retries are up to the
+   * delivery sweep. If the rule was edited since, it may have new channels.
+   */
+  async findActiveFiringScopes(alertRuleIds: string[]): Promise<Map<string, boolean>> {
+    if (alertRuleIds.length === 0) return new Map()
     const db = await getDb()
     const rows = await db
-      .select({ ruleId: alertEvent.alertRuleId, queueName: alertEvent.queueName })
+      .select({
+        ruleId: alertEvent.alertRuleId,
+        queueName: alertEvent.queueName,
+        announced: sql<boolean>`(${alertEvent.notificationSentAt} IS NOT NULL OR EXISTS (
+          SELECT 1 FROM ${alertDelivery}
+          WHERE ${alertDelivery.alertEventId} = ${alertEvent.id}
+            AND ${alertDelivery.createdAt} >= ${alertRule.updatedAt}
+        ))`,
+      })
       .from(alertEvent)
+      .innerJoin(alertRule, eq(alertRule.id, alertEvent.alertRuleId))
       .where(and(inArray(alertEvent.alertRuleId, alertRuleIds), eq(alertEvent.status, 'firing')))
-    return new Set(rows.map((row) => `${row.ruleId}:${row.queueName}`))
+    return new Map(rows.map((row) => [`${row.ruleId}:${row.queueName}`, row.announced === true]))
+  },
+
+  /**
+   * Lets the message of one incident announce others as well. All of it is stored at once, so a
+   * crash leaves either every incident unannounced or the message queued. Null if the incident is
+   * no longer open and unannounced; then nothing has changed.
+   */
+  async announceTogether(
+    carrier: Pick<AlertEvent, 'id' | 'organizationId'>,
+    otherIds: string[],
+    content: { summary: string; context: Record<string, unknown> },
+    deliveries: AlertDeliveryInput[]
+  ): Promise<AlertEvent | null> {
+    const db = await getDb()
+    return db.transaction(async (tx) => {
+      const now = new Date()
+      const unannounced = and(
+        eq(alertEvent.organizationId, carrier.organizationId),
+        eq(alertEvent.status, 'firing'),
+        isNull(alertEvent.notificationSentAt)
+      )
+      const [event] = await tx
+        .update(alertEvent)
+        .set({ ...content, updatedAt: now })
+        .where(and(eq(alertEvent.id, carrier.id), unannounced))
+        .returning()
+      if (!event) return null
+      if (otherIds.length > 0) {
+        await tx
+          .update(alertEvent)
+          .set({
+            notificationSentAt: now,
+            context: sql`coalesce(${alertEvent.context}, '{}'::jsonb) || ${JSON.stringify({ announcedWith: carrier.id })}::jsonb`,
+            updatedAt: now,
+          })
+          .where(and(inArray(alertEvent.id, otherIds), unannounced))
+      }
+      if (deliveries.length > 0) {
+        await tx.insert(alertDelivery).values(deliveries).onConflictDoNothing()
+      }
+      return event
+    })
+  },
+
+  /** Undoes `announceTogether` for the others if the message reached nobody. */
+  async releaseAnnouncedWith(
+    carrier: Pick<AlertEvent, 'id' | 'alertRuleId' | 'context'>
+  ): Promise<void> {
+    if (!(carrier.context as Record<string, unknown> | null)?.alsoFiredFor) return
+    const db = await getDb()
+    await db
+      .update(alertEvent)
+      .set({
+        notificationSentAt: null,
+        context: sql`${alertEvent.context} - 'announcedWith'`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(alertEvent.alertRuleId, carrier.alertRuleId),
+          eq(alertEvent.status, 'firing'),
+          sql`${alertEvent.context}->>'announcedWith' = ${carrier.id}`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${alertDelivery}
+            WHERE ${alertDelivery.alertEventId} = ${carrier.id}
+              AND ${alertDelivery.status} = 'delivered'
+          )`
+        )
+      )
   },
 
   /**

@@ -28,6 +28,7 @@ import {
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import * as redisModule from './redis'
+import { SimulatedQueue, type SimulatedQueueOptions } from './simulated-queue'
 
 const realRedisModule = { ...redisModule }
 const ORG = 'alert-windows-org'
@@ -35,120 +36,12 @@ const QUEUE = 'orders'
 const MINUTE = 60_000
 const START = Date.parse('2026-03-02T08:00:20.000Z')
 
-type Finish = 'completed' | 'failed'
-interface QueueOptions {
-  metrics?: boolean
-  removeOnComplete?: boolean
-  removeOnFail?: boolean
-  maxEvents?: number
+const mutableEnv = env as {
+  DATABASE_URL?: string
+  DURABULL_ALERT_POLL_INTERVAL_MS?: number
 }
-
-class SimulatedQueue {
-  waiting = 0
-  active = 0
-  paused = false
-  limited = false
-  kept = { completed: 0, failed: 0 }
-  events: Array<{ at: number; event: string }> = []
-  metrics = { completed: emptyMetrics(), failed: emptyMetrics() }
-  scans = 0
-  readonly keys = { events: 'events', meta: 'meta', limiter: 'limiter' }
-
-  constructor(readonly options: QueueOptions = {}) {}
-
-  emit(event: string, at: number) {
-    this.events.push({ at, event })
-    const max = this.options.maxEvents ?? 10_000
-    if (this.events.length > max) this.events.splice(0, this.events.length - max)
-  }
-
-  add(count: number, at: number) {
-    this.waiting += count
-    for (let index = 0; index < count; index += 1) this.emit('waiting', at)
-  }
-
-  finish(kind: Finish, at: number, count = 1) {
-    for (let index = 0; index < count; index += 1) {
-      this.emit('active', at)
-      this.emit(kind, at)
-      const removed =
-        kind === 'completed' ? this.options.removeOnComplete : this.options.removeOnFail
-      if (!removed) this.kept[kind] += 1
-      if (this.options.metrics) collect(this.metrics[kind], at)
-    }
-  }
-
-  getJobCounts = async () => ({
-    failed: this.kept.failed,
-    completed: this.kept.completed,
-    active: this.active,
-    waiting: this.paused ? 0 : this.waiting,
-    paused: this.paused ? this.waiting : 0,
-  })
-
-  getMetrics = async (kind: Finish, start: number, end: number) => {
-    const { count, prevTS, prevCount, data } = this.metrics[kind]
-    return { meta: { count, prevTS, prevCount }, data: data.slice(start, end + 1), count }
-  }
-
-  /** The reply of the script in alert-queue-sample.ts, which is tested against a real Redis. */
-  client = Promise.resolve({
-    defineCommand: () => {},
-    durabullScanQueueEvents: async (...args: Array<string | number>) => {
-      this.scans += 1
-      const startAt = Number(args[5])
-      const countAll = args[8] === '1'
-      const held = this.paused || this.limited ? 1 : 0
-      if (held && !countAll) return [0, 1, 1, '', 0, 0, 0, []]
-      const counts = new Map<number, [number, number]>()
-      let newest = 0
-      for (const { at, event } of [...this.events].reverse()) {
-        if (at < startAt) break
-        if (event !== 'completed' && event !== 'failed') continue
-        newest ||= at
-        if (!countAll) break
-        const minute = Math.floor(at / MINUTE)
-        const entry = counts.get(minute) ?? [0, 0]
-        entry[event === 'failed' ? 0 : 1] += 1
-        counts.set(minute, entry)
-      }
-      const head = this.events[0]?.at
-      const reaches = head !== undefined && head <= startAt
-      return [
-        0,
-        held,
-        1,
-        '',
-        reaches ? 1 : 0,
-        newest,
-        reaches ? 0 : (head ?? 0),
-        [...counts].flatMap(([minute, [failed, completed]]) => [minute, failed, completed]),
-      ]
-    },
-  })
-}
-
-function emptyMetrics() {
-  return { count: 0, prevTS: 0, prevCount: 0, data: [] as number[] }
-}
-
-/** BullMQ's collectMetrics.lua. */
-function collect(meta: ReturnType<typeof emptyMetrics>, at: number) {
-  meta.count += 1
-  const count = meta.count - 1
-  if (!meta.prevTS) {
-    meta.prevTS = at
-    return
-  }
-  const points = Math.floor(at / MINUTE) - Math.floor(meta.prevTS / MINUTE)
-  if (points <= 0) return
-  meta.data.unshift(...Array(points - 1).fill(0), count - meta.prevCount)
-  meta.prevCount = count
-  meta.prevTS = at
-}
-
-const mutableEnv = env as { DATABASE_URL?: string }
 const original = {
+  interval: mutableEnv.DURABULL_ALERT_POLL_INTERVAL_MS,
   url: mutableEnv.DATABASE_URL,
   processUrl: process.env.DATABASE_URL,
   dir: process.env.DURABULL_PGLITE_DIR,
@@ -157,7 +50,12 @@ let directory = ''
 let connectionId = ''
 let queue = new SimulatedQueue()
 
-async function setUp(options: QueueOptions = {}) {
+/** Polls happen every `interval` minutes, `offset` later than usual. */
+async function setUp(
+  options: SimulatedQueueOptions = {},
+  { interval = 1, offset = 0 }: { interval?: number; offset?: number } = {}
+) {
+  mutableEnv.DURABULL_ALERT_POLL_INTERVAL_MS = interval * MINUTE
   queue = new SimulatedQueue(options)
   mock.module('./redis', () => ({ ...realRedisModule, getQueue: async () => queue }))
   const { __alertMonitorTestUtils } = await import('./alert-monitor')
@@ -202,8 +100,8 @@ async function setUp(options: QueueOptions = {}) {
     for (let index = 0; index < minutes; index += 1) {
       work(START + minute * MINUTE + 25_000, minute)
       minute += 1
-      setSystemTime(START + minute * MINUTE + ((minute * 137) % 400))
-      if (polling) await poll()
+      setSystemTime(START + offset + minute * MINUTE + ((minute * 137) % 400))
+      if (polling && minute % interval === 0) await poll()
     }
   }
   return {
@@ -222,7 +120,7 @@ const complete =
   (at: number) =>
     queue.finish('completed', at, count)
 
-const variants: Array<{ name: string; options: QueueOptions }> = [
+const variants: Array<{ name: string; options: SimulatedQueueOptions }> = [
   { name: 'without metrics', options: {} },
   { name: 'with metrics', options: { metrics: true } },
   { name: 'without metrics, removing completed jobs', options: { removeOnComplete: true } },
@@ -260,6 +158,7 @@ describe('alert rules over their whole window', () => {
 
   afterEach(async () => {
     setSystemTime()
+    mutableEnv.DURABULL_ALERT_POLL_INTERVAL_MS = original.interval
     await alertCheckCursorRepository.deleteByConnection(connectionId)
     mock.module('./redis', () => realRedisModule)
   })
@@ -355,7 +254,7 @@ describe('alert rules over their whole window', () => {
       { minute: 161, rule: 'stalled 5', status: 'clear' },
       { minute: 161, rule: 'stalled 60', status: 'clear' },
       { minute: 170, rule: 'rate 30', status: 'firing' },
-      { minute: 201, rule: 'failures 240', status: 'firing' },
+      { minute: 200, rule: 'failures 240', status: 'firing' },
     ])
   })
 
@@ -385,7 +284,8 @@ describe('alert rules over their whole window', () => {
       prepare()
       await run(90)
       expect(log).toEqual([])
-      expect(queue.scans).toBeLessThanOrEqual(9)
+      // One cheap question per poll, to notice when it resumes.
+      expect(queue.scans).toBeLessThanOrEqual(90)
     })
 
     it('resolves the incident once it is paused, and gives it the full time afterwards', async () => {
@@ -403,6 +303,20 @@ describe('alert rules over their whole window', () => {
         { minute: 26, rule: 'stalled', status: 'clear' },
         { minute: 66, rule: 'stalled', status: 'firing' },
       ])
+    })
+
+    it('gets its full time after a rate limit, however long that held it up', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('stalled', 'queue_stalled', { stalledMinutes: 10 })
+      queue.add(5, START)
+      await run(1, complete())
+      queue.limited = true
+      await run(18)
+      queue.limited = false
+      await run(9)
+      expect(log).toEqual([])
+      await run(3)
+      expect(log).toEqual([{ minute: 31, rule: 'stalled', status: 'firing' }])
     })
 
     it('has just received work after hours of nothing', async () => {
@@ -479,6 +393,138 @@ describe('alert rules over their whole window', () => {
         queue.kept.failed = 0
       })
       expect(log).toEqual([{ minute: 5, rule: 'failures', status: 'firing' }])
+    })
+  })
+
+  describe('the edges of a window', () => {
+    // Just after a poll, and around the full minute, where two polls can share one.
+    const offsets = [0, -20_200]
+    const cases = [
+      { window: 1, count: 10, below: 9, enough: 10, clear: 81 },
+      { window: 5, count: 15, below: 2, enough: 4, clear: 82 },
+    ]
+    for (const offset of offsets) {
+      for (const { window, count, below, enough, clear } of cases) {
+        for (const metrics of [false, true]) {
+          it(`${count} in ${window} min, offset ${offset}, metrics ${metrics}`, async () => {
+            const { addRule, run, log } = await setUp({ metrics }, { offset })
+            await addRule('failures', 'failure_threshold', { count, windowMinutes: window })
+            await run(60, (at) => queue.finish('failed', at + offset, below))
+            expect(log).toEqual([])
+            await run(20, (at) => queue.finish('failed', at + offset, enough))
+            expect(log).toHaveLength(1)
+            await run(20)
+            expect(log.at(-1)).toMatchObject({ minute: clear, status: 'clear' })
+          })
+        }
+      }
+    }
+
+    it('counts since the last poll if polls are further apart than the window', async () => {
+      const { addRule, run, log } = await setUp({}, { interval: 5 })
+      await addRule('one', 'failure_threshold', { count: 10, windowMinutes: 1 })
+      await addRule('fifteen', 'failure_threshold', { count: 40, windowMinutes: 15 })
+      await run(60, (at) => queue.finish('failed', at))
+      expect(log).toEqual([])
+      await run(30, (at) => queue.finish('failed', at, 3))
+      expect(log.map(({ rule }) => rule).sort()).toEqual(['fifteen', 'one'])
+      await run(60)
+      expect(log).toHaveLength(4)
+      expect(queue.scans).toBe(0)
+    })
+  })
+
+  describe('a queue that keeps only its last failed jobs', () => {
+    it.each([5, 50])('still counts its failures if it keeps %i', async (keepFailed) => {
+      const { addRule, run, log } = await setUp({ keepFailed })
+      queue.finish('failed', START - 5 * MINUTE, 200)
+      queue.add(1, START)
+      await addRule('failures', 'failure_threshold', { count: 40, windowMinutes: 15 })
+      await run(30, (at) => queue.finish('failed', at, 2))
+      expect(log).toEqual([])
+      await run(60, (at) => queue.finish('failed', at, 12))
+      expect(log).toHaveLength(1)
+      expect(log[0]?.minute).toBeLessThanOrEqual(33)
+      await run(20)
+      expect(log).toHaveLength(2)
+      expect(log[1]?.minute).toBeGreaterThanOrEqual(90 + 11)
+    })
+
+    it('does not call it healthy if the events do not tell either', async () => {
+      const { addRule, run, log, cursor, rules } = await setUp({ keepFailed: 5, maxEvents: 4 })
+      queue.finish('failed', START - 5 * MINUTE, 200)
+      const rule = await addRule('failures', 'failure_threshold', { count: 100, windowMinutes: 15 })
+      await run(30, (at) => queue.finish('failed', at, 12))
+      expect(log).toHaveLength(0)
+      expect(rules).toHaveLength(1)
+      const { evaluateRule } = await import('./alert-evaluator')
+      const { restoreHistory } = await import('./alert-history')
+      const { readQueueSnapshot } = await import('./alert-queue-sample')
+      const row = await cursor()
+      const stored = (row?.lastMetricsSnapshot as { history: unknown }).history
+      const snapshot = {
+        ...(await readQueueSnapshot(queue as never, QUEUE, 'Redis')),
+        history: restoreHistory(stored) ?? undefined,
+      }
+      expect(evaluateRule(rule, snapshot, null, row?.lastCheckedAt)).toMatchObject({
+        triggered: false,
+        available: false,
+        summary: expect.stringContaining('last few failed jobs'),
+      })
+    })
+  })
+
+  describe('work that is not in the waiting list', () => {
+    it('sees prioritized jobs', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('stalled', 'queue_stalled', { stalledMinutes: 10 })
+      await run(5, complete())
+      queue.prioritized = 4
+      await run(20)
+      expect(log).toEqual([{ minute: 16, rule: 'stalled', status: 'firing' }])
+    })
+
+    it('sees delayed jobs that nobody picks up when they are due', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('stalled', 'queue_stalled', { stalledMinutes: 10 })
+      await run(5, complete())
+      queue.delayed = [START + 30 * MINUTE]
+      await run(80)
+      expect(log).toEqual([{ minute: 40, rule: 'stalled', status: 'firing' }])
+    })
+  })
+
+  it('relies on metrics if the queue keeps no events', async () => {
+    const { addRule, run, log } = await setUp({ maxEvents: 0, metrics: true })
+    await addRule('stalled', 'queue_stalled', { stalledMinutes: 10 })
+    queue.add(5, START)
+    await run(30, (at, minute) => minute % 9 === 0 && queue.finish('completed', at))
+    expect(log).toEqual([])
+    await run(20)
+    expect(log).toEqual([{ minute: 39, rule: 'stalled', status: 'firing' }])
+  })
+
+  it('leaves a stall undecided if there are neither events nor metrics', async () => {
+    const { addRule, run, log } = await setUp({ maxEvents: 0, removeOnComplete: true })
+    await addRule('stalled', 'queue_stalled', { stalledMinutes: 10 })
+    queue.add(5, START)
+    await run(40, complete())
+    expect(log).toEqual([])
+  })
+
+  describe('an outage of the monitor longer than the window', () => {
+    it.each([
+      10_000, 0,
+    ])('keeps the incident while failures go on, with %i events', async (maxEvents) => {
+      const { addRule, run, log } = await setUp({ maxEvents })
+      await addRule('failures', 'failure_threshold', { count: 10, windowMinutes: 15 })
+      await run(20, (at) => queue.finish('failed', at))
+      expect(log).toEqual([{ minute: 11, rule: 'failures', status: 'firing' }])
+      await run(40, (at) => queue.finish('failed', at), false)
+      await run(30, (at) => queue.finish('failed', at))
+      expect(log).toHaveLength(1)
+      await run(30)
+      expect(log.slice(1)).toMatchObject([{ status: 'clear' }])
     })
   })
 

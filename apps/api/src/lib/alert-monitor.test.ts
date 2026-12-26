@@ -1681,7 +1681,7 @@ describe('alert monitor', () => {
       expect((await cursor('email-send'))?.lastMetricsSnapshot).toEqual({
         kind: 'queue',
         evaluationApplied: true,
-        history: { v: 1, f: expect.any(Number) },
+        history: { v: 2, f: expect.any(Number), h: expect.any(String) },
       })
     })
 

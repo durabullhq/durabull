@@ -57,7 +57,7 @@ describe('alert history', () => {
     for (const minutes of [1, 5, 15, 20, 21, 45, 60, 90, 240, 700, 1000, 1440]) {
       const { failed, completed } = countInWindow(history, now, minutes)
       expect(failed).toBeGreaterThanOrEqual(12 * minutes)
-      expect(failed).toBeLessThanOrEqual(12 * (minutes * (minutes > 20 ? 1.1 : 1) + 1))
+      expect(failed).toBeLessThanOrEqual(12 * minutes * (minutes > 20 ? 1.1 : 1))
       expect(completed / failed).toBe(345 / 12)
     }
     expect(bytes).toBeLessThan(1_300)
@@ -84,10 +84,10 @@ describe('alert history', () => {
       null,
       'text',
       {},
-      { v: 2, f: START },
-      { v: 1, f: START, b: [1, 2] },
-      { v: 1, f: START, b: [1, 2, 'x'] },
-      { v: 1, f: START, b: Array(3_000).fill(1) },
+      { v: 1, f: START },
+      { v: 2, f: START, b: [1, 2] },
+      { v: 2, f: START, b: [1, 2, 'x'] },
+      { v: 2, f: START, b: Array(3_000).fill(1) },
     ]) {
       expect(restoreHistory(value)).toBeNull()
     }

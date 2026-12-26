@@ -7,12 +7,16 @@ import {
   type FinishedBucket,
   type HistoryPlan,
   MINUTE_MS,
-  minuteOf,
+  toSecond,
 } from './alert-history'
 
 const METRICS_WINDOW_MINUTES = 60
-/** Entries one script call may read, so that it never keeps Redis busy for long. */
+/**
+ * What one script call may read, so that it never keeps Redis busy for long. Entries hold return
+ * values, so their size counts as well.
+ */
 const SCAN_ENTRIES_PER_CALL = 1_000
+const SCAN_BYTES_PER_CALL = 2_000_000
 /** BullMQ keeps about 10,000 events per queue unless told otherwise. */
 const SCAN_CALLS_PER_QUEUE = 10
 const SCAN_CALLS_PER_POLL = 200
@@ -31,21 +35,27 @@ local startAt = tonumber(ARGV[3])
 local cursor = ARGV[4]
 local limit = tonumber(ARGV[5])
 local countAll = ARGV[6] == '1'
+local untilAt = tonumber(ARGV[7])
+local now = tonumber(ARGV[8])
+local maxBytes = tonumber(ARGV[9])
 
 local held = 0
 if rcall('HEXISTS', KEYS[2], 'paused') == 1 then
   held = 1
 elseif rcall('PTTL', KEYS[3]) > 0 then
-  local max = tonumber(rcall('HGET', KEYS[2], 'max') or '')
-  if not max or tonumber(rcall('GET', KEYS[3]) or '0') >= max then held = 1 end
+  -- Without a limit of the queue itself, the key can be the counter of a worker's own limit, which
+  -- only that worker knows. Then only the value that rateLimit() writes is certain.
+  local max = tonumber(rcall('HGET', KEYS[2], 'max') or '') or 9007199254740991
+  if tonumber(rcall('GET', KEYS[3]) or '0') >= max then held = 1 end
 end
 if held == 1 and not countAll then return {skew, held, 1, '', 0, 0, 0, {}} end
 
 local minutes, failed, completed = {}, {}, {}
-local newest, oldest, seen, done = 0, 0, 0, 0
+local newest, oldest, seen, done, bytes, size = 0, 0, 0, 0, 0, 10
 local first = string.format('%.0f', startAt - skew)
-while seen < limit and done == 0 do
-  local page = rcall('XREVRANGE', KEYS[1], cursor, first, 'COUNT', 50)
+while seen < limit and bytes < maxBytes and done == 0 do
+  local page = rcall('XREVRANGE', KEYS[1], cursor, first, 'COUNT', size)
+  local before = bytes
   for _, entry in ipairs(page) do
     local dash = string.find(entry[1], '-', 1, true)
     local ms = tonumber(string.sub(entry[1], 1, dash - 1))
@@ -59,22 +69,28 @@ while seen < limit and done == 0 do
     end
     local event
     for i = 1, #entry[2], 2 do
-      if entry[2][i] == 'event' then event = entry[2][i + 1] break end
+      if entry[2][i] == 'event' then event = entry[2][i + 1] end
+      bytes = bytes + #entry[2][i + 1]
     end
     if event == 'completed' or event == 'failed' then
       if newest == 0 then newest = ms + skew end
       if not countAll then done = 1 break end
-      local minute = math.floor((ms + skew) / 60000)
-      if minutes[#minutes] ~= minute then
-        minutes[#minutes + 1] = minute
-        failed[#minutes] = 0
-        completed[#minutes] = 0
+      if ms + skew < untilAt then
+        -- Whole minutes before now, as the polls count them.
+        local minute = math.max(0, math.floor((now - ms - skew) / 60000))
+        if minutes[#minutes] ~= minute then
+          minutes[#minutes + 1] = minute
+          failed[#minutes] = 0
+          completed[#minutes] = 0
+        end
+        if event == 'failed' then failed[#minutes] = failed[#minutes] + 1
+        else completed[#minutes] = completed[#minutes] + 1 end
       end
-      if event == 'failed' then failed[#minutes] = failed[#minutes] + 1
-      else completed[#minutes] = completed[#minutes] + 1 end
     end
   end
-  if #page < 50 then done = 1 end
+  if #page < size then done = 1 end
+  -- Large pages save time, but only as long as they are light.
+  if bytes - before < 100000 then size = 50 else size = 10 end
 end
 
 -- Whether anything older than the start is left tells if the stream still covers all of it.
@@ -120,13 +136,24 @@ export interface ScanBudget {
 
 export const createScanBudget = (): ScanBudget => ({ calls: SCAN_CALLS_PER_POLL })
 
+type CountClient = {
+  zcount(key: string, min: string, max: string): Promise<number>
+  zrevrange(key: string, start: number, stop: number, scores: 'WITHSCORES'): Promise<string[]>
+}
+
+/**
+ * `watch` says what the queue's rules need beyond the totals. That costs a second round trip, but
+ * only while the queue has failed jobs, or nothing but delayed ones.
+ */
 export async function readQueueSnapshot(
-  queue: Pick<Queue, 'getJobCounts' | 'getMetrics'>,
+  queue: Pick<Queue, 'getJobCounts' | 'getMetrics'> & Partial<Pick<Queue, 'client' | 'keys'>>,
   queueName: string,
-  connectionName: string
+  connectionName: string,
+  watch?: { plan: HistoryPlan; newestFailure: number | null }
 ): Promise<QueueSnapshot> {
+  const readAt = Date.now()
   const [jobCounts, failed, completed] = await Promise.all([
-    queue.getJobCounts('failed', 'waiting', 'active', 'completed'),
+    queue.getJobCounts('failed', 'waiting', 'active', 'completed', 'prioritized', 'delayed'),
     queue.getMetrics('failed', 0, METRICS_WINDOW_MINUTES),
     queue.getMetrics('completed', 0, METRICS_WINDOW_MINUTES),
   ])
@@ -136,17 +163,71 @@ export async function readQueueSnapshot(
     prevTS: meta.prevTS,
     prevCount: meta.prevCount,
   })
+  const counts = {
+    failed: jobCounts.failed ?? 0,
+    waiting: (jobCounts.waiting ?? 0) + (jobCounts.prioritized ?? 0),
+    active: jobCounts.active ?? 0,
+    completed: jobCounts.completed ?? 0,
+  }
+  const idle = counts.waiting + counts.active === 0
+  const [newFailures, overdue] = await Promise.all([
+    watch && watch.plan.failureMinutes > 0
+      ? readNewFailures(queue, counts.failed, watch.newestFailure)
+      : undefined,
+    watch?.plan.trackWork && idle && (jobCounts.delayed ?? 0) > 0 ? countOverdue(queue, readAt) : 0,
+  ])
   return {
     queueName,
     connectionName,
-    jobCounts: {
-      failed: jobCounts.failed ?? 0,
-      waiting: jobCounts.waiting ?? 0,
-      active: jobCounts.active ?? 0,
-      completed: jobCounts.completed ?? 0,
-    },
+    jobCounts: { ...counts, waiting: counts.waiting + overdue },
     failedMetrics: series(failed),
     completedMetrics: series(completed),
+    readAt,
+    ...(newFailures ? { newFailures } : {}),
+  }
+}
+
+type CountedQueue = Parameters<typeof readQueueSnapshot>[0]
+
+/**
+ * The total of failed jobs stops growing once `removeOnFail: { count }` is reached, but the newest
+ * ones are always there. Comparing them with the newest of the last poll uses only the clock of
+ * the workers.
+ */
+async function readNewFailures(
+  queue: CountedQueue,
+  total: number,
+  newestBefore: number | null
+): Promise<QueueSnapshot['newFailures']> {
+  if (total === 0) return { count: 0, newest: newestBefore ?? 0 }
+  const key = queue.keys?.failed
+  if (!key || !queue.client) return undefined
+  try {
+    const client = (await queue.client) as unknown as CountClient
+    const [count, newest] = await Promise.all([
+      newestBefore === null ? 0 : client.zcount(key, `(${newestBefore}`, '+inf'),
+      client.zrevrange(key, 0, 0, 'WITHSCORES'),
+    ])
+    const newestNow = Number(newest[1] ?? 0)
+    return Number.isFinite(newestNow)
+      ? { count, newest: Math.max(newestNow, newestBefore ?? 0) }
+      : undefined
+  } catch {
+    // The totals alone still work, for example for a Redis user with few permissions.
+    return undefined
+  }
+}
+
+/** Workers move delayed jobs on when they are due. If none runs, they stay where they are. */
+async function countOverdue(queue: CountedQueue, now: number): Promise<number> {
+  const key = queue.keys?.delayed
+  if (!key || !queue.client) return 0
+  try {
+    const client = (await queue.client) as unknown as CountClient
+    // BullMQ keeps 12 bits of the score to order jobs of the same millisecond.
+    return await client.zcount(key, '-inf', `(${(now + 1) * 0x1000}`)
+  } catch {
+    return 0
   }
 }
 
@@ -172,19 +253,18 @@ export async function confirmWithEvents(
     const minutes = windowToConfirm(rule, snapshot, now)
     if (minutes === null) continue
     windowMinutes = Math.max(windowMinutes, minutes)
-    if (rule.type === 'failure_rate') countAll = true
+    if (rule.type !== 'queue_stalled') countAll = true
   }
   if (windowMinutes === 0) return snapshot
 
-  const wanted = minuteOf(now - windowMinutes * MINUTE_MS) * MINUTE_MS
+  const wanted = now - windowMinutes * MINUTE_MS
   // An earlier scan that ended before the window would leave a gap that nobody has read.
-  if (history.scan && history.scan.to < wanted) history = { ...history, scan: null }
+  if (history.scan && history.scan.until < wanted) history = { ...history, scan: null }
   // Read on from the last scan if it covers the start, or if the stream had nothing older.
   const continues = history.scan && (history.scan.trimmed || history.scan.from <= wanted)
-  const from =
-    continues && history.scan ? Math.max(wanted, minuteOf(history.scan.to) * MINUTE_MS) : wanted
+  const from = continues && history.scan ? history.scan.until : wanted
   try {
-    const scan = await scanEvents(queue, from, countAll, budget)
+    const scan = await scanEvents(queue, from, snapshot.readAt ?? now, now, countAll, budget)
     return scan ? { ...snapshot, history: applyEventScan(history, scan, now, plan) } : snapshot
   } catch (error) {
     // For example a Redis user without access to streams. The other rules must go on.
@@ -199,6 +279,9 @@ export async function confirmWithEvents(
 async function scanEvents(
   queue: SampledQueue,
   startAt: number,
+  /** When the totals were read. Later events belong to the next poll, or they count twice. */
+  until: number,
+  now: number,
   countAll: boolean,
   budget: ScanBudget
 ): Promise<EventScan | null> {
@@ -215,8 +298,8 @@ async function scanEvents(
   let oldest = 0
   let skew: number | '' = ''
   let cursor = '+'
-  for (let call = 0; call < SCAN_CALLS_PER_QUEUE; call += 1) {
-    if (budget.calls <= 0) return null
+  let held = false
+  for (let call = 0; call < SCAN_CALLS_PER_QUEUE && budget.calls > 0; call += 1) {
     budget.calls -= 1
     const reply: ScanReply | undefined = await client.durabullScanQueueEvents?.(
       events ?? '',
@@ -227,12 +310,15 @@ async function scanEvents(
       startAt,
       cursor,
       SCAN_ENTRIES_PER_CALL,
-      countAll ? '1' : '0'
+      countAll ? '1' : '0',
+      until,
+      now,
+      SCAN_BYTES_PER_CALL
     )
     if (!reply) return null
     const [
       replySkew,
-      held,
+      replyHeld,
       done,
       nextCursor,
       reaches,
@@ -242,31 +328,36 @@ async function scanEvents(
     ]: ScanReply = reply
     skew = replySkew
     cursor = nextCursor
+    held = replyHeld === 1
     newest ||= replyNewest
     oldest = replyOldest || oldest
     for (let index = 0; index < counts.length; index += 3) {
       buckets.push({
-        minute: counts[index] ?? 0,
+        at: toSecond(now - (counts[index] ?? 0) * MINUTE_MS),
         failed: counts[index + 1] ?? 0,
         completed: counts[index + 2] ?? 0,
       })
     }
-    const base = { held: held === 1, newestFinishAt: newest || null, buckets }
-    if (!countAll && (held === 1 || newest > 0)) {
-      return { ...base, from: newest || Date.now(), trimmed: false, counted: false }
+    const base = { held, until, newestFinishAt: newest || null, buckets, empty: false }
+    if (!countAll && (held || newest > 0)) {
+      return { ...base, from: newest || until, trimmed: false, counted: false }
     }
     if (done === 1) {
       return reaches === 1
         ? { ...base, from: startAt, trimmed: false, counted: true }
-        : { ...base, from: oldest || Date.now(), trimmed: true, counted: true }
+        : { ...base, from: oldest || until, trimmed: true, empty: oldest === 0, counted: true }
     }
   }
+  // Not finished, so it is known only back to the oldest event read.
+  if (oldest === 0) return null
   return {
-    held: false,
+    held,
+    until,
     newestFinishAt: newest || null,
     buckets,
     from: oldest,
     trimmed: true,
+    empty: false,
     counted: true,
   }
 }

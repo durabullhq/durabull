@@ -3,11 +3,9 @@ import { z } from 'zod'
 import {
   advanceHistory,
   countInWindow,
-  firstMinuteOfWindow,
   type HistoryPlan,
   MAX_WINDOW_MINUTES,
   MINUTE_MS,
-  minuteOf,
   type QueueHistory,
 } from './alert-history'
 import {
@@ -28,9 +26,14 @@ export interface AlertEvaluation {
 export interface QueueSnapshot {
   queueName: string
   connectionName: string
+  /** `waiting` is every job a worker could start now, so prioritized and overdue ones too. */
   jobCounts: { failed: number; waiting: number; active: number; completed: number }
   failedMetrics: MetricSeries
   completedMetrics: MetricSeries
+  /** When the reading began: a job that finished later may be missing from the numbers above. */
+  readAt?: number
+  /** Failed jobs newer than any the last poll saw, and when the newest one finished. */
+  newFailures?: { count: number; newest: number }
   /** What earlier polls add to this one. Without it, only the cursor's totals are known. */
   history?: QueueHistory
 }
@@ -192,6 +195,9 @@ export function evaluateRedisHealthRule(
   return evaluateRedisHealth(parsed.data, snapshot)
 }
 
+/** Older metrics may be left from workers that no longer collect them. */
+const METRICS_IN_USE_MS = 24 * 60 * MINUTE_MS
+
 const NO_PLAN: HistoryPlan = { failureMinutes: 0, countCompletions: false, trackWork: false }
 
 /** What has to be remembered about a queue for these rules. */
@@ -212,17 +218,27 @@ export function planHistory(rules: AlertRule[]): HistoryPlan {
 
 const effectiveWindow = (minutes: number) => Math.min(minutes, MAX_WINDOW_MINUTES)
 
-/** The points belong to the minutes before `prevTS`, which can lie far back on an idle queue. */
+/**
+ * The points belong to the minutes before `prevTS`, which can lie far back on an idle queue. The
+ * oldest minute the window touches began before it, so it only raises what there may be `atMost`.
+ */
 function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
-  const first = firstMinuteOfWindow(now, windowMinutes)
-  if (!series.prevTS) return { count: 0, active: false, covered: false }
+  const minuteOf = (time: number) => Math.floor(time / MINUTE_MS)
+  const first = minuteOf(now - windowMinutes * MINUTE_MS)
+  if (!series.prevTS) return { count: 0, atMost: 0, active: false, covered: false }
   const newest = Math.min(minuteOf(series.prevTS), minuteOf(now))
-  if (newest < first) return { count: 0, active: false, covered: true }
-  let count = Math.max(0, series.count - (series.prevCount ?? series.count))
+  if (newest < first) return { count: 0, atMost: 0, active: false, covered: true }
+  let count = 0
+  let atMost = 0
+  const add = (minute: number, value: number) => {
+    if (minute > first) count += value
+    if (minute >= first) atMost += value
+  }
+  add(newest, Math.max(0, series.count - (series.prevCount ?? series.count)))
   series.dataPoints.forEach((value, index) => {
-    if (newest - 1 - index >= first) count += value
+    add(newest - 1 - index, value)
   })
-  return { count, active: true, covered: newest - series.dataPoints.length <= first }
+  return { count, atMost, active: true, covered: newest - series.dataPoints.length <= first }
 }
 
 /** Failed and completed jobs of the window, and how far these numbers can be relied on. */
@@ -238,8 +254,18 @@ function measureWindow(
   const failedMetrics = countMetrics(snapshot.failedMetrics, now, windowMinutes)
   const completedMetrics = countMetrics(snapshot.completedMetrics, now, windowMinutes)
 
-  const failuresKnown =
-    history.failuresFrom <= windowStart || (failedMetrics.active && failedMetrics.covered)
+  const watched = history.failuresFrom <= windowStart
+  const failed = Math.max(counted.failed, failedMetrics.count)
+  // Metrics that show fewer failures than we counted ourselves are not collected by every worker.
+  const failedAtMost = Math.max(
+    failed,
+    Math.min(
+      watched ? counted.failedAtMost : Number.POSITIVE_INFINITY,
+      failedMetrics.active && failedMetrics.covered && failedMetrics.atMost >= counted.failed
+        ? failedMetrics.atMost
+        : Number.POSITIVE_INFINITY
+    )
+  )
   const scanned =
     history.scan !== null && history.scan.to === now && history.scan.from <= windowStart
   // Metrics see completed jobs that are removed at once, but only if every worker collects them.
@@ -248,20 +274,22 @@ function measureWindow(
   const metricsComplete =
     failedMetrics.active &&
     recent > 0 &&
-    countMetrics(snapshot.failedMetrics, now, recent).count >=
+    countMetrics(snapshot.failedMetrics, now, recent).atMost >=
       0.9 * countInWindow(history, now, recent).failed
   const completionsKnown =
     scanned ||
     (metricsComplete &&
       ((failedMetrics.covered && (completedMetrics.covered || !snapshot.completedMetrics.prevTS)) ||
         (history.completionsFrom !== null &&
+          !counted.partial &&
           Math.max(history.completionsFrom, history.failuresFrom) <= windowStart)))
 
   return {
-    failed: Math.max(counted.failed, failedMetrics.count),
+    failed,
+    failedAtMost,
     completed: Math.max(counted.completed, completedMetrics.count),
-    failuresKnown,
     completionsKnown,
+    watched,
   }
 }
 
@@ -289,11 +317,13 @@ function minutesSince(cursor: CursorState | null, capturedAt: Date): number | nu
 }
 
 const NOT_WATCHED_YET = 'Durabull has not watched this queue for the whole window yet.'
+const FAILURES_UNKNOWN =
+  'There may have been more failures in this window than Durabull could count: the queue keeps only its last few failed jobs, or was not watched all the time.'
 
 /**
  * failure_threshold: ">= N failures within M minutes", counted over the whole window rather than
  * since the last poll. The count is never too high beyond the resolution of the history, so it
- * can fire before the queue has been watched for the whole window, but not give the all-clear.
+ * can fire before the queue has been watched for the whole window. The all-clear needs certainty.
  */
 export function evaluateFailureThreshold(
   config: FailureThresholdConfig,
@@ -309,7 +339,7 @@ export function evaluateFailureThreshold(
   )
   const window = measureWindow(snapshot, history, capturedAt.getTime(), config.windowMinutes)
   const triggered = window.failed >= config.count
-  const available = triggered || window.failuresKnown
+  const available = triggered || window.failedAtMost < config.count
 
   return {
     triggered,
@@ -318,7 +348,9 @@ export function evaluateFailureThreshold(
       ? `${window.failed} jobs failed in ${snapshot.queueName} (last ${config.windowMinutes} min, threshold: ${config.count})`
       : available
         ? ''
-        : NOT_WATCHED_YET,
+        : window.watched
+          ? FAILURES_UNKNOWN
+          : NOT_WATCHED_YET,
     context: {
       // Webhook receivers know both names.
       delta: window.failed,
@@ -345,9 +377,11 @@ export function evaluateFailureRate(
   const window = measureWindow(snapshot, history, capturedAt.getTime(), config.windowMinutes)
   const totalProcessed = window.failed + window.completed
   const rate = totalProcessed > 0 ? window.failed / totalProcessed : 0
-  const exceeds = mayExceedRate(config, window)
+  const exceeds = mayExceedRate(config, window.failed, window.completed)
   // Unseen completions only lower the rate, so below the limit there is nothing to confirm.
-  const available = exceeds ? window.completionsKnown : window.failuresKnown
+  const available = exceeds
+    ? window.completionsKnown
+    : !mayExceedRate(config, window.failedAtMost, window.completed)
   const triggered = exceeds && available && totalProcessed >= config.minSample
 
   return {
@@ -359,7 +393,9 @@ export function evaluateFailureRate(
         ? ''
         : exceeds
           ? 'The completed jobs of this window cannot be counted yet, so the failure rate is unknown.'
-          : NOT_WATCHED_YET,
+          : window.watched
+            ? FAILURES_UNKNOWN
+            : NOT_WATCHED_YET,
     context: {
       rate,
       failedInWindow: window.failed,
@@ -373,10 +409,8 @@ export function evaluateFailureRate(
 }
 
 /** However many completed jobs went unseen, could the rule's condition be met? */
-function mayExceedRate(
-  config: FailureRateConfig,
-  { failed, completed }: { failed: number; completed: number }
-): boolean {
+function mayExceedRate(config: FailureRateConfig, failed: number, completed: number): boolean {
+  if (!Number.isFinite(failed)) return true
   return failed > config.rate * Math.max(config.minSample, failed + completed)
 }
 
@@ -397,8 +431,16 @@ export function evaluateQueueStalled(
   const work = waiting === 0 && active === 0 ? 'idle' : history.work
   const stillFor = work === null || work === 'idle' ? 0 : now - work.since
   const overdue = stillFor >= windowMs
+  const { scan } = history
+  // Without any events, metrics have to do. They moved `since` on with every finished job.
+  const lastMetric = Math.max(
+    snapshot.completedMetrics.prevTS ?? 0,
+    snapshot.failedMetrics.prevTS ?? 0
+  )
   const confirmed =
-    history.scan !== null && history.scan.to === now && history.scan.from <= now - windowMs
+    scan !== null &&
+    scan.to === now &&
+    (scan.from <= now - windowMs || (scan.empty && lastMetric > now - METRICS_IN_USE_MS))
   const triggered = overdue && confirmed
   const available = work === 'idle' || (overdue ? confirmed : work?.known === true)
 
@@ -410,7 +452,9 @@ export function evaluateQueueStalled(
       : available
         ? ''
         : overdue
-          ? 'The queue looks stalled, but its event stream does not reach back far enough to be sure.'
+          ? scan?.empty
+            ? 'The queue looks stalled, but it keeps no events and its workers collect no metrics, so finished jobs could have been missed.'
+            : 'The queue looks stalled, but its event stream does not reach back far enough to be sure.'
           : NOT_WATCHED_YET,
     context: {
       waiting,
@@ -443,15 +487,28 @@ export function windowToConfirm(
     const parsed = queueStalledConfigSchema.safeParse(rule.config ?? {})
     if (!parsed.success || history.work === null || history.work === 'idle') return null
     const { stalledMinutes } = parsed.data
-    return now - history.work.since >= stalledMinutes * MINUTE_MS ? stalledMinutes : null
+    // A held queue is asked every time, or nobody would know when it resumed.
+    return history.work.held || now - history.work.since >= stalledMinutes * MINUTE_MS
+      ? stalledMinutes
+      : null
+  }
+  if (rule.type === 'failure_threshold') {
+    const parsed = failureThresholdConfigSchema.safeParse(rule.config ?? {})
+    if (!parsed.success) return null
+    const { count, windowMinutes } = parsed.data
+    const window = measureWindow(snapshot, history, now, windowMinutes)
+    return window.watched && window.failed < count && window.failedAtMost >= count
+      ? effectiveWindow(windowMinutes)
+      : null
   }
   if (rule.type === 'failure_rate') {
     const parsed = failureRateConfigSchema.safeParse(rule.config ?? {})
     if (!parsed.success) return null
     const window = measureWindow(snapshot, history, now, parsed.data.windowMinutes)
-    return mayExceedRate(parsed.data, window) && !window.completionsKnown
-      ? effectiveWindow(parsed.data.windowMinutes)
-      : null
+    const unknown = mayExceedRate(parsed.data, window.failed, window.completed)
+      ? !window.completionsKnown
+      : window.watched && mayExceedRate(parsed.data, window.failedAtMost, window.completed)
+    return unknown ? effectiveWindow(parsed.data.windowMinutes) : null
   }
   return null
 }

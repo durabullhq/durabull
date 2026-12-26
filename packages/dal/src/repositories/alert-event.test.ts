@@ -87,6 +87,54 @@ async function createFiringEvent(rule: AlertRule, connectionId: string, queueNam
 }
 
 describe('alertEventRepository', () => {
+  it('announces incidents together, but only open ones of the same organization', async () => {
+    const { connectionId, rule } = await seedBase()
+    const [carrier, open, announced] = await Promise.all(
+      ['a', 'b', 'c'].map((queueName) => createFiringEvent(rule, connectionId, queueName))
+    )
+    if (!carrier || !open || !announced) throw new Error('No events')
+    await alertEventRepository.markNotificationSent(announced.id)
+    const content = { summary: 'Two queues', context: { alsoFiredFor: 1 } }
+    const deliveries = [
+      {
+        alertEventId: carrier.id,
+        organizationId: TEST_ORG_ID,
+        channelType: 'email' as const,
+        target: 'ops@example.com',
+      },
+    ]
+    const together = (organizationId: string) =>
+      alertEventRepository.announceTogether(
+        { id: carrier.id, organizationId },
+        [open.id, announced.id],
+        content,
+        deliveries
+      )
+
+    expect(await together('other-org')).toBeNull()
+    const scopes = () => alertEventRepository.findActiveFiringScopes([rule.id])
+    expect(await scopes()).toEqual(
+      new Map([
+        [`${rule.id}:a`, false],
+        [`${rule.id}:b`, false],
+        [`${rule.id}:c`, true],
+      ])
+    )
+
+    const sent = await together(TEST_ORG_ID)
+    expect(sent).toMatchObject(content)
+    expect([...(await scopes()).values()]).toEqual([true, true, true])
+
+    if (sent) await alertEventRepository.releaseAnnouncedWith(sent)
+    expect(await scopes()).toEqual(
+      new Map([
+        [`${rule.id}:a`, true],
+        [`${rule.id}:b`, false],
+        [`${rule.id}:c`, true],
+      ])
+    )
+  })
+
   beforeEach(async () => {
     tempPgliteDir = await mkdtemp(join(tmpdir(), 'durabull-alert-event-'))
     process.env.DURABULL_PGLITE_DIR = tempPgliteDir
