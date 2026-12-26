@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 import { ArrowUpRight, Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatActorSuffix, getSuppressedCount } from '@/components/alerts/alert-event-helpers'
@@ -54,12 +55,14 @@ function isRetryable(status: AlertDeliveryRecord['status']): boolean {
 }
 
 interface AlertEventDetailsDialogProps {
+  orgSlug: string
   event: AlertEventRecord | null
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
 export function AlertEventDetailsDialog({
+  orgSlug,
   event,
   open,
   onOpenChange,
@@ -67,13 +70,23 @@ export function AlertEventDetailsDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        {event ? <AlertEventDetails event={event} /> : null}
+        {event ? (
+          <AlertEventDetails orgSlug={orgSlug} event={event} onLeave={() => onOpenChange(false)} />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-function AlertEventDetails({ event }: { event: AlertEventRecord }) {
+function AlertEventDetails({
+  orgSlug,
+  event,
+  onLeave,
+}: {
+  orgSlug: string
+  event: AlertEventRecord
+  onLeave: () => void
+}) {
   const retryMutation = useRetryAlertDelivery()
   const contextEntries = formatContextEntries(event.context)
   const displayStatus = getAlertEventDisplayStatus(event)
@@ -128,7 +141,7 @@ function AlertEventDetails({ event }: { event: AlertEventRecord }) {
         ) : null}
       </DialogHeader>
 
-      {contextEntries.length > 0 ? (
+      {contextEntries.length > 0 || event.context?.announcedWith ? (
         <section className="space-y-2">
           <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Event context
@@ -140,6 +153,28 @@ function AlertEventDetails({ event }: { event: AlertEventRecord }) {
                 <dd className="break-words font-mono text-xs">{value}</dd>
               </div>
             ))}
+            {event.context?.announcedWith ? (
+              <div className="contents">
+                <dt className="text-xs font-medium text-muted-foreground">Announced With</dt>
+                <dd className="break-words text-xs">
+                  {event.announcedWith ? (
+                    <Link
+                      to="/$orgSlug/c/$connectionId/alerts"
+                      params={{ orgSlug, connectionId: event.announcedWith.connectionId }}
+                      search={{ status: 'all', queue: event.announcedWith.queueName }}
+                      onClick={onLeave}
+                      className="font-medium underline underline-offset-2 hover:no-underline"
+                    >
+                      {event.announcedWith.ruleName} · {event.announcedWith.queueName}
+                    </Link>
+                  ) : event.announcedWith === null ? (
+                    'An incident that no longer exists'
+                  ) : (
+                    'Another incident of the same rule'
+                  )}
+                </dd>
+              </div>
+            ) : null}
           </dl>
         </section>
       ) : null}
@@ -151,7 +186,9 @@ function AlertEventDetails({ event }: { event: AlertEventRecord }) {
         {event.deliveries.length === 0 ? (
           <p className="rounded-lg border border-dashed bg-muted/40 p-3 text-sm text-muted-foreground">
             {event.context?.announcedWith
-              ? 'This incident was announced in the message of another incident of the same rule. The delivery attempts are listed there.'
+              ? event.announcedWith === null
+                ? 'This incident was announced in the message of another incident, which no longer exists.'
+                : 'This incident was announced in the message of another incident of the same rule. The delivery attempts are listed there.'
               : 'No notification channels were configured when this alert fired, so nothing was delivered.'}
           </p>
         ) : (
@@ -264,10 +301,14 @@ function formatContextEntries(
   const entries: Array<{ label: string; value: string }> = []
   for (const [key, raw] of Object.entries(context ?? {})) {
     if (raw === null || raw === undefined || raw === '') continue
+    // An ID says nothing to people. It is shown as a link instead.
+    if (key === 'announcedWith') continue
     const value =
       typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean'
         ? String(raw)
-        : JSON.stringify(raw)
+        : Array.isArray(raw) && raw.every((item) => typeof item === 'string')
+          ? raw.join(', ')
+          : JSON.stringify(raw)
     entries.push({ label: humanizeKey(key), value })
   }
   return entries

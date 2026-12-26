@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertEventDetailsDialog } from '@/components/alerts/alert-event-details-dialog'
 import type { AlertDeliveryRecord, AlertEventRecord } from '@/hooks/use-alerts'
@@ -17,6 +18,30 @@ const { mutateAsync, retryState, toastSuccess, toastError } = vi.hoisted(() => (
 
 vi.mock('@/hooks/use-alerts', () => ({
   useRetryAlertDelivery: () => retryState,
+}))
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    children,
+    params,
+    search,
+    onClick,
+  }: {
+    children: ReactNode
+    params: Record<string, string>
+    search: Record<string, string>
+    onClick: () => void
+  }) => (
+    <a
+      href={`/${params.orgSlug}/c/${params.connectionId}/alerts?${new URLSearchParams(search)}`}
+      onClick={(event) => {
+        event.preventDefault()
+        onClick()
+      }}
+    >
+      {children}
+    </a>
+  ),
 }))
 
 vi.mock('sonner', () => ({
@@ -60,8 +85,10 @@ function createEvent(overrides: Partial<AlertEventRecord> = {}): AlertEventRecor
   }
 }
 
-function renderDialog(event: AlertEventRecord) {
-  return render(<AlertEventDetailsDialog event={event} open onOpenChange={() => {}} />)
+function renderDialog(event: AlertEventRecord, onOpenChange = () => {}) {
+  return render(
+    <AlertEventDetailsDialog orgSlug="acme" event={event} open onOpenChange={onOpenChange} />
+  )
 }
 
 describe('AlertEventDetailsDialog', () => {
@@ -85,6 +112,35 @@ describe('AlertEventDetailsDialog', () => {
     expect(
       screen.getByText('Linear team is required before alert delivery can create issues.')
     ).toBeInTheDocument()
+  })
+
+  it('links to the incident that announced this one instead of showing its ID', async () => {
+    const user = userEvent.setup()
+    const onOpenChange = vi.fn()
+    renderDialog(
+      createEvent({
+        context: { announcedWith: 'f3b1-raw-id', alsoFiredQueues: ['a', 'b'] },
+        announcedWith: { connectionId: 'conn-1', queueName: 'email:receipts', ruleName: 'Stalled' },
+        deliveries: [],
+      }),
+      onOpenChange
+    )
+
+    expect(screen.queryByText(/raw-id/)).not.toBeInTheDocument()
+    expect(screen.getByText('a, b')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'Stalled · email:receipts' })
+    expect(link).toHaveAttribute('href', '/acme/c/conn-1/alerts?status=all&queue=email%3Areceipts')
+    await user.click(link)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('says so if the incident that announced this one is gone', () => {
+    const context = { announcedWith: 'f3b1-raw-id' }
+    renderDialog(createEvent({ context, announcedWith: null, deliveries: [] }))
+
+    expect(screen.getByText('An incident that no longer exists')).toBeInTheDocument()
+    expect(screen.getByText(/another incident, which no longer exists/)).toBeInTheDocument()
+    expect(screen.queryByText(/raw-id/)).not.toBeInTheDocument()
   })
 
   it('retries a failed delivery and surfaces a success toast', async () => {

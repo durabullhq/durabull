@@ -831,7 +831,8 @@ describe('alert monitor', () => {
           prevTS: Date.now(),
           prevCount: metric === 'failed' ? (queueName === 'email-send' ? 8 : 0) : 100,
         },
-        data: metric === 'failed' ? [8] : [100],
+        // The oldest point may hold older jobs, so there is one before it.
+        data: metric === 'failed' ? [8, 0] : [100, 0],
       })),
     }))
     mock.module('./redis', () => ({

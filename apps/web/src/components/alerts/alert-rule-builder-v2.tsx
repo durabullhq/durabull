@@ -295,7 +295,11 @@ export function AlertRuleBuilder({
       setLastTestResult(result)
       if (result.evaluation.available === false) {
         toast.warning(
-          result.evaluation.summary ? 'Not enough data yet' : 'Metric is not available yet',
+          result.evaluation.needsSetup
+            ? 'This queue needs events or metrics'
+            : result.evaluation.summary
+              ? 'Not enough data yet'
+              : 'Metric is not available yet',
           { description: result.evaluation.summary || REDIS_SAMPLE_MISSING }
         )
       } else {

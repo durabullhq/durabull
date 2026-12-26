@@ -318,6 +318,11 @@ describe('connections API', () => {
     ['the user and TLS', { url: 'rediss://reader:new@localhost:6379/0' }, true],
     ['the port', { url: 'redis://:old@localhost:6380/0' }, false],
     ['the database', { url: 'redis://:old@localhost:6379/0?db=1' }, false],
+    ['the port in the query', { url: 'redis://:old@localhost:6379/0?port=6380' }, false],
+    ['the host in the query', { url: 'redis://:old@localhost:6379/0?host=other' }, false],
+    ['the socket', { url: 'redis://:old@localhost:6379/0?path=/tmp/redis' }, false],
+    ['the key prefix', { url: 'redis://:old@localhost:6379/0?keyPrefix=a' }, false],
+    ['a timeout', { url: 'redis://:old@localhost:6379/0?connectTimeout=5000' }, true],
     ['the prefix', { prefix: 'other' }, false],
   ])('after a change of %s, alert rules continue only on the same data', async (_, change, kept) => {
     const { app } = await createApiApp({ enableLogging: false })

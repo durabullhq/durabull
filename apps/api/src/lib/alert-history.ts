@@ -67,6 +67,8 @@ export interface QueueHistory {
     from: number
     to: number
     until: number
+    /** The same moment in the clock of Redis, where the next scan reads on. */
+    readTo?: number
     trimmed: boolean
     empty: boolean
     /** Jobs in `buckets` that finished after `until`, so the next scan will find them again. */
@@ -99,6 +101,8 @@ export interface EventScan {
   from: number
   /** Events after this are not in `buckets`. */
   until: number
+  /** The same moment in the clock of Redis, where the next scan reads on. */
+  readTo?: number
   /** The stream no longer reaches back to where the scan should have ended. */
   trimmed: boolean
   /** The queue keeps no events at all. */
@@ -232,6 +236,9 @@ export function advanceHistory(options: {
   const finished = failed + completed > 0
 
   const watchedFrom = before ? before.lastCheckedAt.getTime() : now
+  // Without a newest failure to compare with, a full list of failed jobs hides new ones.
+  const isFirstLook =
+    snapshot.newFailures !== undefined && (previous?.newestFailure ?? null) === null
   const windowStart = now - plan.failureMinutes * MINUTE_MS
   const pollIntervalMs = options.pollIntervalMs ?? 0
   const inGap = (elapsed ?? 0) > longestPoll(pollIntervalMs)
@@ -248,9 +255,11 @@ export function advanceHistory(options: {
     }))
     gap = previous?.gap && previous.gap.to > windowStart ? previous.gap : null
     if (lossy || (inGap && finished)) {
+      // The totals of the last poll were read before it was over.
+      const unseenFrom = scan?.to === watchedFrom ? scan.until : watchedFrom
       // One stretch is enough: joining two can only leave more undecided, not decide wrongly.
       gap = {
-        from: Math.min(gap?.from ?? watchedFrom, watchedFrom),
+        from: Math.min(gap?.from ?? unseenFrom, unseenFrom),
         to: now,
         failed: (gap?.failed ?? 0) + (inGap ? failed : 0),
         completed: (gap?.completed ?? 0) + (inGap ? completed : 0),
@@ -262,7 +271,7 @@ export function advanceHistory(options: {
   }
 
   return {
-    failuresFrom: Math.max(previous?.failuresFrom ?? watchedFrom, windowStart),
+    failuresFrom: isFirstLook ? now : Math.max(previous?.failuresFrom ?? watchedFrom, windowStart),
     completionsFrom: plan.countCompletions
       ? Math.max((hadMetrics && previous?.completionsFrom) || now, windowStart)
       : null,
@@ -349,8 +358,12 @@ export function applyEventScan(
   if (scan.counted && plan.failureMinutes > 0) {
     // Polls that the stream covers are replaced: adding the two up would count jobs twice.
     const last = scan.continued && !scan.trimmed ? history.scan : null
+    // The time of the last scan's own poll is known exactly, as it is among the boundaries.
+    const lastEnd = scan.continued && history.scan ? history.scan.to : 0
+    const exactEnd = (bucket: FinishedBucket) =>
+      bucket.at === toSecond(lastEnd) ? lastEnd : endOf(bucket)
     const isCovered = (bucket: FinishedBucket) =>
-      last ? bucket.at > last.to : endOf(bucket) > scan.from
+      last ? bucket.at > last.to : exactEnd(bucket) > scan.from
     const replaced = buckets.filter(isCovered)
     buckets = buckets.filter((bucket) => !isCovered(bucket)).map((bucket) => ({ ...bucket }))
     const found = scan.buckets.map((bucket) => ({ ...bucket })).sort((a, b) => a.at - b.at)
@@ -389,7 +402,7 @@ export function applyEventScan(
       ahead = extra
     } else {
       const oldest = replaced[0]
-      const early = oldest && scan.early.until === endOf(oldest) ? scan.early : NONE
+      const early = oldest && scan.early.until === exactEnd(oldest) ? scan.early : NONE
       const extra = oldest ? each(increase, oldest, early) : NONE
       // Only this poll's own jobs can have finished after its scan ended.
       ahead = oldest?.at === toSecond(now) ? each(Math.min, extra, scan.late) : NONE
@@ -424,6 +437,7 @@ export function applyEventScan(
       from,
       to: now,
       until: scan.until,
+      ...(scan.readTo === undefined ? {} : { readTo: scan.readTo }),
       trimmed: scan.trimmed || (scan.counted && history.scan?.trimmed === true),
       empty: scan.empty,
       ...(counts && unlessNone(ahead) ? { ahead } : {}),
@@ -523,6 +537,7 @@ export function serializeHistory(history: QueueHistory): Record<string, unknown>
           ],
         }
       : {}),
+    ...(scan?.readTo ? { r: scan.readTo } : {}),
     ...(history.failedAhead ? { a: history.failedAhead } : {}),
     ...(history.source ? { h: history.source } : {}),
     ...(history.pollIntervalMs ? { p: history.pollIntervalMs } : {}),
@@ -589,6 +604,7 @@ export function restoreHistory(value: unknown): QueueHistory | null {
           from: scanFrom,
           to: scanTo,
           until,
+          ...(typeof stored.r === 'number' ? { readTo: stored.r } : {}),
           trimmed: (flags & 1) !== 0,
           empty: (flags & 2) !== 0,
           ...(ahead ? { ahead } : {}),
@@ -607,6 +623,9 @@ export function lastScanAt(stored: unknown): number {
   return Array.isArray(scan) && typeof scan[1] === 'number' ? scan[1] : 0
 }
 
+/** What ioredis also takes from the query of a URL to choose the data. */
+const SOURCE_PARAMETERS = ['host', 'port', 'path', 'db', 'keyPrefix']
+
 /**
  * Identifies a connection's Redis and prefix, so that totals are never compared with those of
  * another one. Login data is left out: a new user or password does not make it another Redis.
@@ -615,8 +634,8 @@ export function historySource(connection: { url: string; prefix: string }): stri
   let address = ''
   try {
     const { host, pathname, searchParams } = new URL(connection.url)
-    const database = searchParams.get('db')
-    address = `${host}${pathname}${database === null ? '' : `?db=${database}`}`
+    const chosen = [...searchParams].filter(([name]) => SOURCE_PARAMETERS.includes(name))
+    address = `${host}${pathname}${chosen.length > 0 ? JSON.stringify(chosen) : ''}`
   } catch {
     // The prefix has to do.
   }
