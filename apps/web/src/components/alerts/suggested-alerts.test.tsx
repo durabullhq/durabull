@@ -227,6 +227,20 @@ describe('SuggestedAlerts', () => {
     expect(await screen.findByText(/^8,000 or more jobs/)).toBeInTheDocument()
   })
 
+  it('measures once while the choices are open', async () => {
+    const { update } = show({ placement: 'rules' })
+    await confirmButton()
+    update({ className: 'changed' })
+    window.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    const asked = vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) => String(input).endsWith('/alerts/suggestions'))
+    expect(asked).toHaveLength(1)
+  })
+
   it('does not offer a backlog limit it cannot set, and says why', async () => {
     const user = userEvent.setup()
     server.mostWaiting = 6_000_000

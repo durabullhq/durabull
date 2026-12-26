@@ -151,6 +151,45 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
     await redis.zrem(queue.keys.failed, 'old')
   })
 
+  it('sees failures that Redis no longer has', async () => {
+    const [measured, trimmed] = queues
+    const fail = async () => {
+      throw new Error('no')
+    }
+    const connection = { url }
+    const workers = [
+      new Worker(measured.name, fail, { connection, metrics: { maxDataPoints: 120 } }),
+      new Worker(trimmed.name, fail, { connection }),
+    ]
+    const failed = workers.map((worker) => {
+      let count = 0
+      worker.on('failed', () => {
+        count += 1
+      })
+      return () => count
+    })
+    await measured.addBulk(
+      Array.from({ length: 6 }, () => ({ name: 'gone', data: {}, opts: { removeOnFail: true } }))
+    )
+    await trimmed.addBulk(
+      Array.from({ length: 6 }, () => ({ name: 'few', data: {}, opts: { removeOnFail: 2 } }))
+    )
+    for (let i = 0; i < 200 && failed.some((count) => count() < 6); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    await Promise.all(workers.map((worker) => worker.close()))
+    expect(await facts([measured])).toMatchObject({
+      mostFailuresLastHour: 6,
+      failuresEstimated: false,
+    })
+    // Two are left, all of them recent: at least two in five minutes, projected to an hour.
+    expect(await trimmed.getFailedCount()).toBe(2)
+    expect(await facts([trimmed])).toMatchObject({
+      mostFailuresLastHour: 24,
+      failuresEstimated: true,
+    })
+  })
+
   it('does not guess about a queue it cannot read', async () => {
     const [queue] = queues
     await redis.set(`bull:${queue.name}:wait`, 'not a list')
