@@ -42,7 +42,7 @@ function handleUnauthorized() {
 /** Delay that folds a burst of mutations (bulk actions) into one plan refresh. */
 const PLAN_REFRESH_DELAY_MS = 400
 
-export function getRouter() {
+export function getRouter({ basepath }: { basepath?: string } = {}) {
   // Creating, deleting, enabling or disabling a resource changes plan usage
   // and what the plan pauses. Mutations that can do that carry
   // PLAN_USAGE_META; after one succeeds every gate and badge is refreshed.
@@ -104,6 +104,7 @@ export function getRouter() {
     routeTree,
     context: { queryClient },
     defaultPreload: 'intent',
+    ...(basepath ? { basepath } : {}),
     ...(isStartBuild ? { rewrite: marketingRewrite, trailingSlash: 'preserve' as const } : {}),
     Wrap: ({ children }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>

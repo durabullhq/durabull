@@ -7,6 +7,14 @@ Durabull connects to Redis to inspect and manage the jobs your BullMQ applicatio
 It does not run your workers. You can explore queues without changing worker code; throughput
 charts need [BullMQ metrics enabled on workers](/documentation/workflows/bullmq-native-metrics).
 
+## Look around first
+
+The [demo](https://app.durabull.io/~demo) opens the real dashboard on made-up data, without an
+account or a Redis URL. Browse queues, read a failed job's stack trace, or retry it. Everything
+runs in your browser tab: nothing is sent to Durabull, and reloading resets your changes. A workspace
+without a connection links to the demo too. Desktop, authless, and environment-managed installs do
+not show that link, because their Redis is already at hand.
+
 ## Get connected
 
 1. Open [Durabull Cloud](https://app.durabull.io), install a

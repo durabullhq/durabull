@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import type { LucideIcon } from 'lucide-react'
 import { useMemo } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { DemoLink } from '@/components/demo-link'
 import { PageTitle } from '@/components/page-title'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -58,6 +59,7 @@ export function NoConnectionConfigured({
               Setup guide
             </Link>
           </Button>
+          <DemoLink orgSlug={orgSlug} surface="no_connection" />
         </>
       }
     />
