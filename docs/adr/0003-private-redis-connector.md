@@ -215,6 +215,7 @@ The success of an honest customer over 60 s, with simulated uplinks and the real
 | 200 KB pages while ten hold 2.5 MB | 243 of 243 | 246 of 246, median 0.04 s |
 | 10 MB while a hundred hold 2.5 MB | 0 of 9 | 0 of 12 |
 | 200 KB while a hundred hold 2.5 MB | 122 of 122, longest 2.5 s | 245 of 245, longest 0.08 s |
+| 200 KB while a hundred send one byte per frame, over real sockets, 25 s | 84 of 84, longest 2.8 s | 227 of 227, longest 0.01 s |
 
 ### Measured under attack
 
