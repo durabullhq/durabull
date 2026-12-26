@@ -1,0 +1,70 @@
+---
+title: Weekly Summary
+description: A short email on Mondays with the jobs, failures, backlog and incidents of the past week.
+---
+
+On Mondays, Durabull can email you what your queues did in the past week, so you know they are healthy
+without opening the dashboard.
+
+## What is in it
+
+- Jobs processed, and the failure rate compared with the week before
+- The three queues with the most failed jobs
+- The longest wait for a worker
+- Incidents opened, resolved and still open
+- Links to the queues, to Analytics and to your incidents
+
+The email names your organization, connections and queues, like an alert email does. It never contains job
+data or the address of a Redis server.
+
+## Who gets it
+
+Owners and admins of an organization, if:
+
+- the organization has an enabled connection with [queue history](/documentation/workflows/queue-history) for the week,
+- something happened: a job was added or finished, or an incident was opened or resolved. A week without
+  either sends nothing, so an organization that is no longer used gets no more emails,
+- their email address is verified. Signing in with Google or GitHub verifies it, a password does not,
+- their seat is not paused by the plan.
+
+If you belong to several organizations, you get one email for each.
+
+## Turn it off
+
+- **Settings** → **Notifications** → **Weekly summary**, or
+- **Unsubscribe** in the email. It works without signing in and does not expire.
+
+Both cover all of your organizations. Alert emails and invitations are not affected. You can turn the
+summary on again in the settings.
+
+## When it is sent
+
+Mondays from 08:00 UTC, over the course of the day until 20:00 UTC. The week runs from Monday 00:00 to
+Monday 00:00 UTC. Durabull stores no time zone, so the local time shifts by an hour with daylight saving.
+
+You get at most one email per organization and week. If the server or the email provider is not available,
+an email can be missing. It is not sent later or twice.
+
+## How to read the numbers
+
+All numbers come from queue history and stored incidents. Your Redis is not asked for them.
+
+- **Not known** means that Durabull could not count. It is never shown as zero.
+- **At least** means that some jobs could not be counted. The email says which part is missing. See
+  [when completed jobs are not available](/documentation/workflows/queue-history#when-completed-jobs-are-not-available).
+- The failure rate leaves out queues whose finished jobs could not be counted.
+- The longest wait is the highest value seen in the samples, which are five minutes apart.
+- On Free, queue history goes back 24 hours, so the job numbers cover the last 24 hours and there is no
+  comparison. Incidents cover the whole week.
+- On Team, history goes back 14 days, so the first hours of the week before are missing from its failure rate.
+- The first 50 connections of an organization are covered.
+
+## Self-hosting
+
+The summary is off by default. To send it, set `DURABULL_WEEKLY_EMAIL_ENABLED=true` and configure
+[email](/documentation/getting-started/environment-variables#email-and-linear). It is not available in
+authless mode. Without an email provider nothing is sent, and the setting does not appear.
+
+At most 20 emails a minute are sent, one per second, so there is room for alert emails. That is up to 14,400
+on a Monday. They count toward your Resend quota. When Resend says that the quota is used up, no more
+summaries are sent that week.

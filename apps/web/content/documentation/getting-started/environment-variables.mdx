@@ -101,6 +101,7 @@ so `DURABULL_REDIS_URL_ENCRYPTION_KEY` is required.
 | --- | --- | --- |
 | `RESEND_API_KEY` | Optional | Send invitation and alert emails through Resend. |
 | `EMAIL_FROM` | `Durabull <no-reply@durabull.io>` | Sender address. Self-hosted Resend accounts should use their own verified domain. |
+| `DURABULL_WEEKLY_EMAIL_ENABLED` | `false` | Send the [weekly summary](/documentation/workflows/weekly-summary) to owners and admins on Mondays. Needs `RESEND_API_KEY`. |
 | `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET` | Both needed for Linear | OAuth application credentials. |
 | `LINEAR_OAUTH_REDIRECT_URI` | `{APP_BASE_URL}/api/alerts/integrations/linear/callback` | Callback override when the API has a different public origin. |
 | `LINEAR_OAUTH_ACTOR` | `user` | Use `app` only when the Linear application is configured for app actor authorization. |

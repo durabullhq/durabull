@@ -51,3 +51,4 @@ export { telemetryInstallation } from './telemetry-installation/schema'
 export { user } from './user/schema'
 // User settings schema tables
 export { userSettings } from './user-settings/schema'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './weekly-email/schema'

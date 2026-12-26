@@ -201,6 +201,7 @@ export const appConfig = {
     distribution: 'unknown',
   },
   billing: { enabled: true },
+  weeklyEmail: { enabled: true },
   version: {
     version: 'storybook',
     buildId: 'public-preview',
@@ -229,6 +230,8 @@ function readFixture(path: string, url: URL): unknown {
       disabled: false,
       scopes: ['openid', 'mcp:jobs:read', 'mcp:jobs:retry'],
     }
+  if (path === '/user-settings/weekly-email')
+    return { enabled: true, subscribed: true, emailVerified: true }
   if (path === '/session')
     return {
       user,
@@ -422,6 +425,8 @@ export const worker = setupWorker(
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
+    if (request.method === 'PUT' && path === '/user-settings/weekly-email')
+      return HttpResponse.json(await request.json())
     if (request.method !== 'GET')
       return HttpResponse.json({
         success: true,

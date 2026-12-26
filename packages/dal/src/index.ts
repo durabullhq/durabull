@@ -222,6 +222,7 @@ export * as userSchema from './db/schemas/user/schema'
 // User schema exports
 export { user } from './db/schemas/user/schema'
 export type { NewUser, User } from './db/schemas/user/types'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './db/schemas/weekly-email/schema'
 export {
   assertSecretEncryptionKeyConfigured,
   decryptSecret,
@@ -307,3 +308,9 @@ export {
 export { hashSlackOauthState, slackOauthStateRepository } from './repositories/slack-oauth-state'
 export { telemetryInstallationRepository } from './repositories/telemetry-installation'
 export { userSettingsRepository } from './repositories/user-settings'
+export {
+  type WeeklyConnectionPeriod,
+  type WeeklyConnectionStats,
+  type WeeklyEmailOrganization,
+  weeklyEmailRepository,
+} from './repositories/weekly-email'

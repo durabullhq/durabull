@@ -36,9 +36,9 @@ const sections = [
 const collectionRows = [
   {
     category: 'Account and organization data',
-    data: 'Name, email address, profile image, user ID, sign-in provider and provider account ID, verification status, sign-in times, organization name and slug, membership, role, and invitation details.',
+    data: 'Name, email address, profile image, user ID, sign-in provider and provider account ID, verification status, sign-in times, organization name and slug, membership, role, invitation details, and whether you turned off the weekly summary email.',
     purpose:
-      'Create and authenticate accounts, manage organizations, apply permissions, and send invitations.',
+      'Create and authenticate accounts, manage organizations, apply permissions, send invitations, and send owners and admins a weekly summary of their queues if the deployment has it turned on.',
   },
   {
     category: 'Authentication and connection data',
@@ -97,6 +97,11 @@ const retentionRows = [
     category: 'Alert events and delivery records',
     period:
       'Events that are no longer firing become eligible for cleanup 90 days after they fired. Events awaiting Linear resolution synchronization may remain for up to 365 days before becoming eligible. Firing incidents remain while open. Cleanup is periodic and can be delayed. Completed Linear resolution deduplication records become eligible for cleanup after 365 days.',
+  },
+  {
+    category: 'Weekly summary records',
+    period:
+      'Which member was sent the summary for which week is kept for about 60 days, so that nobody gets it twice. Your choice to turn it off is kept until you turn it on again or your account is deleted.',
   },
   {
     category: 'MCP authorization audit records',
@@ -337,7 +342,7 @@ function PrivacySharingSection() {
           hosting, database, storage, backup, network, and support providers process service data
           needed to run Durabull. PostHog receives configured analytics and diagnostics; Google
           receives configured website analytics. Resend processes recipient addresses and email
-          content for invitations and configured alerts. Google or GitHub participates in
+          content for invitations, configured alerts, and the weekly summary. Google or GitHub participates in
           authentication when you choose that sign-in provider. Stripe processes payment details,
           billing contacts, addresses, tax IDs, invoices, and subscription status for Durabull Cloud
           subscriptions. Durabull stores the Stripe customer, subscription, price, and
@@ -443,6 +448,11 @@ function PrivacyControlsSection() {
           job and log retention in your application. Self-hosting gives your operator control of
           storage and backups; results sent to an external MCP client still share data with that
           client.
+        </li>
+        <li>
+          <strong className="text-[var(--v2-fg)]">Turn off the weekly summary:</strong> use the
+          unsubscribe link in the email, which works without signing in, or the notification
+          settings.
         </li>
         <li>
           <strong className="text-[var(--v2-fg)]">Manage browser analytics:</strong> use browser

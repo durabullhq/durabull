@@ -48,6 +48,7 @@ data differently: rule routing can contain targets; delivery summaries omit thei
 | Browser PostHog stream | `packages/analytics/src/client.ts`; `apps/web/src/routes/__root.tsx`; `apps/web/src/marketing/lib/site-analytics.ts` | Separate from sanitized telemetry: user name/email/ID/profile and organization identity, URLs/interactions, cookies/local storage and exception diagnostics; provider-controlled features may include replay |
 | Website Google Analytics | `apps/web/src/marketing/lib/google-analytics.ts`; `apps/web/src/marketing/lib/site-analytics.ts` | Production only with configured measurement ID; browser analytics sent to Google |
 | Notifications and issue integrations | `apps/api/src/lib/alert-notifier.ts`; `apps/api/src/lib/alert-webhook-payload.ts`; `packages/email/` | Configured recipients, Resend, webhook operators and Linear receive email/incident/issue data |
+| Weekly summary email | `apps/api/src/lib/weekly-email.ts`; `apps/api/src/lib/weekly-email-report.ts`; `packages/email/` | Only with `DURABULL_WEEKLY_EMAIL_ENABLED=true`. Resend receives the addresses of owners and admins, organization, connection and queue names, job and incident counts. No job data, no Redis address |
 | Infrastructure, support and backups | Deployment/provider configuration and support process | Recipient categories disclosed; provider retention and processing locations require operational verification, not inference from code |
 
 The sanitized stream's exclusions must never be presented as exclusions from browser analytics,
@@ -67,6 +68,8 @@ configuration; batches are HMAC-signed only when `DURABULL_TELEMETRY_COLLECT_SEC
 | Queue history (counts and ages per queue, under a hash of its name; the name of the last recorded queue, `sampled_through`, when not all are recorded; a hash of the Redis host, database and prefix; no job data) | Same retention as Redis health history; five-minute rows for 27 hours, hourly rows after that; deleted with the connection | `apps/api/src/lib/queue-history.ts`; `redis-health-cleanup.ts` |
 | Non-firing alert events and deliveries | Eligible after 90 days from `firedAt`; pending Linear sync exceptions up to 365 days; open incidents retained; cleanup periodic | `apps/api/src/lib/alert-monitor.ts`; `packages/dal/src/repositories/alert-event.ts`; alert-delivery cascade schema |
 | Completed Linear resolution deduplication | Eligible after 365 days | Alert monitor and Linear issue resolution repository |
+| Weekly summary: opt-out (user ID, date) | Until the person turns the summary on again; deleted with the account | `packages/dal/src/db/schemas/weekly-email/schema.ts` |
+| Weekly summary: deliveries (organization ID, user ID, week, status; no address) | Deleted on the first Monday run after 60 days; deleted with the account or organization | `apps/api/src/lib/weekly-email.ts` |
 | MCP audit | No automatic expiry or account-deletion cascade | `packages/dal/src/db/schemas/mcp-policy/schema.ts`; MCP policy repository |
 | Analytics, hosting logs, support, backups | No maximum enforced by application; operator/provider-managed expiry or manual deletion | Provider settings and support process must be confirmed |
 | Client/provider copies | Controlled by receiving service; disconnect does not delete history | Recipient settings |
