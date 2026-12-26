@@ -1,4 +1,5 @@
 import type { Auth } from '@durabull/auth'
+import { billingRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
 import type { Session, User } from 'better-auth/types'
 import { createMiddleware } from 'hono/factory'
@@ -36,16 +37,21 @@ export const MEMBER_SUSPENDED_BODY = {
 } as const
 
 /**
- * Seat suspension applies to existing sessions and tokens immediately: the
- * active organization is withheld rather than trusting a stale session.
+ * A session names its active organization for days, so it outlives a removal
+ * from that organization. Removal and seat suspension both apply immediately:
+ * the organization is withheld rather than trusting a stale session.
  */
-async function resolveActiveOrganization(
+export async function resolveActiveOrganization(
   userId: string,
   organizationId: string | null
 ): Promise<{ organizationId: string | null; memberSuspended: boolean }> {
-  if (organizationId && (await isMemberSuspended(organizationId, userId))) {
-    return { organizationId: null, memberSuspended: true }
-  }
+  if (!organizationId) return { organizationId: null, memberSuspended: false }
+  const [membership, suspended] = await Promise.all([
+    billingRepository.findMembership(organizationId, userId),
+    isMemberSuspended(organizationId, userId),
+  ])
+  if (!membership) return { organizationId: null, memberSuspended: false }
+  if (suspended) return { organizationId: null, memberSuspended: true }
   return { organizationId, memberSuspended: false }
 }
 
