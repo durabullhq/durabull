@@ -1451,6 +1451,27 @@ describe('PagerDuty alerts', () => {
         })
       }
 
+      it('says that it stands for the others when it is sent again after they were released', async () => {
+        mail = 'gone'
+        const { carrier, covered } = await fireSix([byMail])
+        expect((await readEvent(carrier)).summary).toBe('queue-3 is stalled')
+        const { page } = await rowsOf(carrier)
+        await (await getDb())
+          .update(alertDelivery)
+          .set({ status: 'failed', nextRetryAt: null })
+          .where(eq(alertDelivery.id, page?.id ?? ''))
+        await alertDeliveryRepository.resetForRetry(page?.id ?? '', carrier.id)
+        await __alertMonitorTestUtils.processDueAlertDeliveries()
+        expect(actions()).toEqual(['trigger', 'trigger'])
+        expect(received[1]?.payload?.summary).toBe(
+          '[Production Redis] queue-3 is stalled. The rule also fired for other queues. This page stays open until all of them recover.'
+        )
+        await resolve(carrier)
+        expect(isOpen(carrier)).toBe(true)
+        for (const event of covered) await resolve(event)
+        expect(openIncidents.size).toBe(0)
+      })
+
       it('lets someone page for a covered queue by hand, and closes both', async () => {
         mail = 'down'
         const { carrier, covered } = await fireSix([byMail])

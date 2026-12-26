@@ -1,4 +1,4 @@
-import type { AlertEvent, AlertRuleType } from '@durabull/dal'
+import { ALSO_FIRED_FOR, type AlertEvent, type AlertRuleType } from '@durabull/dal'
 import { sanitizeMcpOutput } from '@durabull/mcp/safety/sanitize-output'
 import { buildIncidentUrls, jobIdFromEventContext } from '../slack/alerts'
 import type { PagerDutySeverity, PagerDutyTriggerEvent } from './client'
@@ -46,10 +46,11 @@ export interface PagerDutySummary {
  */
 function ownSummary(event: AlertEvent, standsForOthers: boolean): string {
   if (!standsForOthers) return event.summary
-  return event.summary.replace(
-    / Their incidents are in Durabull; this one is only about .*\.$/s,
-    ' This page stays open until all of them recover.'
-  )
+  const [own = '', named] = event.summary.split(ALSO_FIRED_FOR)
+  const others = named?.replace(/ Their incidents are in Durabull; this one is only about .*$/s, '')
+  // Without their names if the alert speaks for itself again.
+  const fired = others ? `${ALSO_FIRED_FOR}${others}` : '. The rule also fired for other queues.'
+  return `${own}${fired} This page stays open until all of them recover.`
 }
 
 function summaryText({ count, atLeast, queues }: PagerDutySummary): string {

@@ -312,4 +312,39 @@ describe('connections API', () => {
     // Totals of the old Redis must not be compared with those of the new one.
     expect(await alertCheckCursorRepository.findByConnection(createBody.connection.id)).toEqual([])
   })
+
+  it.each([
+    ['the password', { url: 'redis://:new@localhost:6379/0' }, true],
+    ['the user and TLS', { url: 'rediss://reader:new@localhost:6379/0' }, true],
+    ['the port', { url: 'redis://:old@localhost:6380/0' }, false],
+    ['the database', { url: 'redis://:old@localhost:6379/0?db=1' }, false],
+    ['the prefix', { prefix: 'other' }, false],
+  ])('after a change of %s, alert rules continue only on the same data', async (_, change, kept) => {
+    const { app } = await createApiApp({ enableLogging: false })
+    const send = (path: string, method: string, body: unknown) =>
+      app.request(`/api/connections${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const created = await send('', 'POST', {
+      name: `Rotated ${JSON.stringify(change)}`,
+      url: 'redis://:old@localhost:6379/0',
+    })
+    const connectionId = ((await created.json()) as ConnectionResponseBody).connection.id
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(connectionId, ['q'], new Date())
+    await alertCheckCursorRepository.upsert({
+      connectionId,
+      queueName: 'q',
+      lastCheckedAt: new Date(),
+      lastFailedCount: 3,
+      lastCompletedCount: 4,
+    })
+
+    expect((await send(`/${connectionId}`, 'PATCH', change)).status).toBe(200)
+    expect(await redisDiscoveredQueueRepository.countByConnection(connectionId)).toBe(0)
+    expect(await alertCheckCursorRepository.findByConnection(connectionId)).toHaveLength(
+      kept ? 1 : 0
+    )
+  })
 })

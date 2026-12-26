@@ -163,12 +163,10 @@ export async function sendPagerDutyDestinationAlert(input: {
     await alertDeliveryRepository.rearmPagerDutyResolution(event.id)
   }
 
-  // The text promises what `closeIncidents` does, so the same check decides both. The names of the
-  // others can still be in the text after they were released: it is only taken back while a
-  // channel is being retried, not for a page that someone sends again by hand.
-  const standsForOthers =
-    Boolean((event.context as Metadata | null)?.alsoFiredFor) &&
-    (await alertEventRepository.isPageStillNeeded(event, delivery.target))
+  // The text promises what `closeIncidents` does, so the same check decides both. The alert itself
+  // does not say: its text stops naming the others once they are released, yet a page that was
+  // delivered before still stands for them.
+  const standsForOthers = await isPageShared(event, delivery.target)
 
   let result: Awaited<ReturnType<typeof sendPagerDutyEvent>>
   try {
@@ -294,6 +292,14 @@ async function handSummaryOn(delivery: AlertDelivery): Promise<void> {
   }
 }
 
+/** Failed jobs have summaries of their own, and a rule can have thousands of them. */
+async function isPageShared(
+  event: Pick<AlertEvent, 'id' | 'organizationId' | 'alertRuleId' | 'type'>,
+  target: string
+): Promise<boolean> {
+  return event.type !== 'job_failed' && alertEventRepository.isPageStillNeeded(event, target)
+}
+
 async function closeIncidents(
   delivery: AlertDelivery,
   /** It or one that shares its page, so the rule is the same. */
@@ -310,16 +316,7 @@ async function closeIncidents(
     organizationId
   )
   if (firing.length > 0) return null
-  // Failed jobs have summaries of their own, and a rule can have thousands of them.
-  if (
-    event.type !== 'job_failed' &&
-    (await alertEventRepository.isPageStillNeeded(
-      { id, alertRuleId: event.alertRuleId, organizationId },
-      delivery.target
-    ))
-  ) {
-    return null
-  }
+  if (await isPageShared({ ...event, id, organizationId }, delivery.target)) return null
 
   let failure: PagerDutyApiError | null = null
   for (const incident of incidents) {

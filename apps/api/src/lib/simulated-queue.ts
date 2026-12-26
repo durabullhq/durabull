@@ -99,8 +99,11 @@ export class SimulatedQueue {
       const until = Number(args[9])
       const now = Number(args[10])
       const slotMs = Number(args[12])
+      const ends = args.slice(13).map(Number)
+      let early: [number, number, number] = [0, 0, 0]
+      const late: [number, number] = [0, 0]
       const held = this.paused || this.limited ? 1 : 0
-      if (held && !countAll) return [0, 1, 1, '', 0, 0, 0, []]
+      if (held && !countAll) return [0, 1, 1, '', 0, 0, 0, [], 0, 0, 0, 0, 0]
       const counts = new Map<number, [number, number]>()
       let newest = 0
       for (const { at, event } of [...this.events].reverse()) {
@@ -108,10 +111,16 @@ export class SimulatedQueue {
         if (event !== 'completed' && event !== 'failed') continue
         newest ||= at
         if (!countAll) break
-        if (at >= until) continue
+        const kind = event === 'failed' ? 0 : 1
+        if (at >= until) {
+          late[kind] += 1
+          continue
+        }
         const minute = Math.floor((now - at) / slotMs)
         const entry = counts.get(minute) ?? [0, 0]
-        entry[event === 'failed' ? 0 : 1] += 1
+        entry[kind] += 1
+        while (ends.length > 0 && at <= (ends.at(-1) ?? 0)) early = [ends.pop() ?? 0, 0, 0]
+        if (early[0] > 0) early[kind === 0 ? 1 : 2] += 1
         counts.set(minute, entry)
       }
       const head = this.events[0]?.at
@@ -125,6 +134,8 @@ export class SimulatedQueue {
         newest,
         reaches ? 0 : (head ?? 0),
         [...counts].flatMap(([minute, [failed, completed]]) => [minute, failed, completed]),
+        ...early,
+        ...late,
       ]
     },
   })

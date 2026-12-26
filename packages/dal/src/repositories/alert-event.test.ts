@@ -220,12 +220,11 @@ describe('alertEventRepository', () => {
       expect(await text()).toEqual(before)
     })
 
-    it('keeps the text that a channel has received if no other is waiting for it', async () => {
+    it('speaks for itself again although a channel got the text, for channels to come', async () => {
       const { deliver, fail, text } = await announce()
-      const before = await text()
       await deliver('works')
       await fail('down', false)
-      expect(await text()).toEqual(before)
+      expect(await text()).toEqual({ summary: 'a is stalled', context: { waiting: 1 } })
     })
 
     it('waits for a delivery that is on its way when the incident is resolved', async () => {

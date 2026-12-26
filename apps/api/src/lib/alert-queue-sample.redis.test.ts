@@ -242,6 +242,57 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
       createScanBudget()
     )
     expect(confirmed.history?.buckets).toEqual([{ at: earlier, failed: 20, completed: 0 }])
+    expect(confirmed.history?.scan?.open).toEqual({ failed: 5, completed: 0 })
+  })
+
+  it('tells the jobs of earlier polls apart, across several calls', async () => {
+    await pastEvent(30, 'added')
+    const add = async (minutesAgo: number, count: number) => {
+      const pipeline = redis.pipeline()
+      const at = Date.now() - minutesAgo * MINUTE_MS
+      for (let index = 0; index < count; index += 1) {
+        pipeline.xadd(queue.keys.events ?? '', `${at}-*`, 'event', 'failed')
+      }
+      await pipeline.exec()
+    }
+    await add(4, 1_200)
+    await add(2, 900)
+    const sampled = await readQueueSnapshot(queue, queue.name, 'Redis')
+    const now = Date.now()
+    const poll = toSecond(now - 3 * MINUTE_MS)
+    const confirm = async (failed: number, scan: QueueHistory['scan']) => {
+      const history: QueueHistory = {
+        failuresFrom: now - 60 * MINUTE_MS,
+        completionsFrom: null,
+        buckets: [
+          { at: poll, failed, completed: 0 },
+          { at: toSecond(now), failed: 900, completed: 0 },
+        ],
+        gap: null,
+        metricCounts: { failed: 0, completed: 0 },
+        newestFailure: null,
+        work: null,
+        scan,
+      }
+      const budget = createScanBudget()
+      const { history: result } = await confirmWithEvents(
+        queue,
+        { ...sampled, history },
+        [rate],
+        new Date(now),
+        planHistory([rate]),
+        budget
+      )
+      expect(200 - budget.calls).toBe(3)
+      return result?.buckets.reduce((sum, bucket) => sum + bucket.failed, 0)
+    }
+    // 30 more than the stream has are kept.
+    expect(await confirm(1_230, null)).toBe(2_130)
+    // The last scan began its totals before the 1,200, and had 1,000 of them already.
+    const until = now - 5 * MINUTE_MS
+    const last = { from: now - 60 * MINUTE_MS, to: poll, until, trimmed: false, empty: false }
+    const ahead = { failed: 1_000, completed: 0 }
+    expect(await confirm(1_000, { ...last, ahead })).toBe(2_100)
   })
 
   it('dates events as finely as the queue is polled', async () => {

@@ -432,9 +432,8 @@ describe('one rule for many queues', () => {
       mailConfigured = false
       expect(await poll()).toEqual([])
       mailConfigured = true
-      const carrier = (await events()).find((event) =>
-        Boolean((event.context as { alsoFiredFor?: number }).alsoFiredFor)
-      )
+      // The first three queues have messages of their own, and the fourth spoke for the others.
+      const carrier = (await events()).find((event) => event.queueName === names()[3])
       await alertEventRepository.resolve(carrier?.id ?? '', ORG, 'manual', null)
       const changed = await edit(rule, { notificationChannels: [email('b@example.test')] })
       const messages: typeof sent = []
@@ -554,6 +553,40 @@ describe('one rule for many queues', () => {
       expect(await covered()).toBe(0)
       expect(told).toHaveLength(4)
       expect(told[3]).toContain('also fired for 2 other queues')
+    }, 60_000)
+
+    it('a channel added after one refused for good hears of every queue once', async () => {
+      const { id } = await destination('email')
+      const { rule, poll, sweep, covered } = await summary([
+        { type: 'email', target: 'b@example.test' },
+        { type: 'destination', destinationId: id },
+      ])
+      mailWorks = true
+      mock.module('../billing/entitlements', () => ({
+        ...realEntitlements,
+        isResourceSuspended: async (kind: string) => kind === 'alert_destination',
+      }))
+      try {
+        await sweepLater(sweep)
+      } finally {
+        mock.module('../billing/entitlements', () => realEntitlements)
+      }
+      expect(await covered()).toBe(0)
+      const { rule: edited } = await alertRuleRepository.updateIfCurrent(
+        rule.id,
+        ORG,
+        { notificationChannels: [{ type: 'email', target: 'c@example.test' }] },
+        rule,
+        { resolveActive: false }
+      )
+      if (!edited) throw new Error('The rule was not updated')
+      const told: typeof sent = []
+      for (let index = 0; index < 8; index += 1) told.push(...(await poll([edited])))
+      expect(new Set(told.map(({ to }) => to))).toEqual(new Set(['c@example.test']))
+      for (const name of queues.keys()) {
+        const about = told.filter((mail) => mail.queueName === name || mail.summary.includes(name))
+        expect({ name, times: about.length }).toEqual({ name, times: 1 })
+      }
     }, 60_000)
 
     it('the destination is deleted', async () => {
