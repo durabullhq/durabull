@@ -59,6 +59,7 @@ Response shape:
   "persistence": "postgres",
   "stateless": false,
   "environment": "production",
+  "outboundAddresses": ["203.0.113.7", "198.51.100.0/24"],
   "posthog": {
     "enabled": true,
     "key": "phc_***",
@@ -83,6 +84,8 @@ Field notes:
 - `persistence`: server persistence mode (`postgres` or `pglite`).
 - `stateless`: `true` when running in `pglite` mode. This is an API mode label; PGlite still persists state on disk.
 - `environment`: `NODE_ENV` (`development`, `test`, or `production`; defaults to `development`).
+- `outboundAddresses`: the addresses this deployment connects to Redis from, as listed in
+  `DURABULL_OUTBOUND_IPS`; empty when the variable is not set.
 - `posthog.enabled`: `true` when `POSTHOG_KEY` is set.
 - `posthog.key`: PostHog project key (or `null` when disabled). When set, Durabull preserves
   PostHog's native browser collection and sends manual analytics calls with their original

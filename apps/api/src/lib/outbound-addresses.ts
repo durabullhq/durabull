@@ -26,7 +26,7 @@ export function getOutboundAddresses(): string[] {
     const { addresses, ignored } = parseOutboundAddresses(raw)
     if (ignored.length > 0) {
       console.warn(
-        `[config] DURABULL_OUTBOUND_IPS: ignored ${ignored.length} value(s) that are not an IP address or CIDR range`
+        `[config] DURABULL_OUTBOUND_IPS: ignored ${ignored.length} value(s) that are not an IP address or CIDR range: ${ignored.slice(0, 5).join(' ').slice(0, 200)}`
       )
     }
     cached = { raw, addresses }
@@ -39,6 +39,8 @@ function isAddressOrRange(entry: string): boolean {
   // A zone index (`fe80::1%eth0`) only means something on the machine it came from.
   const version = address.includes('%') ? 0 : isIP(address)
   if (version === 0 || rest.length > 0) return false
+  // Stands for every address or none, never for this server.
+  if (/^[0:.]+$/.test(address)) return false
   if (prefix === undefined) return true
   // `/0` would tell customers to open their Redis to everyone.
   return /^[1-9]\d{0,2}$/.test(prefix) && Number(prefix) <= (version === 4 ? 32 : 128)

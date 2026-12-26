@@ -30,6 +30,12 @@ describe('parseOutboundAddresses', () => {
     'fe80::1%eth0',
     '0.0.0.0/0',
     '::/0',
+    '0.0.0.0',
+    '0.0.0.0/1',
+    '::',
+    '0:0:0:0:0:0:0:0',
+    '203.0.113.8;203.0.113.9',
+    '"203.0.113.8"',
   ])('leaves out %s and keeps the rest', (entry) => {
     expect(parseOutboundAddresses(`203.0.113.7,${entry}`)).toEqual({
       addresses: ['203.0.113.7'],
