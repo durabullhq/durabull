@@ -27,9 +27,11 @@ Choose the ones you want and who gets the messages, then turn them on together. 
 before you confirm.
 
 - They are ordinary rules. Edit, mute, or delete them on the **Rules** page.
-- If your queues are already busy, the backlog limit is set to about twice what the fullest queue holds.
+- The limits allow for what is normal on your queues: a backlog of twice what waits in the fullest queue
+  (at least 1,000), and three times the average failures of the last hour (at least 25 in 5 minutes). With
+  more than 500 queues, or if Redis does not answer, the smallest limits are used.
 - Messages go to a saved destination or to your own email. Without either, incidents only show in
-  Durabull. Self-hosted installs need [`RESEND_API_KEY`](/documentation/getting-started/environment-variables)
+  Durabull. On some teams, only owners and admins can add destinations. Self-hosted installs need [`RESEND_API_KEY`](/documentation/getting-started/environment-variables)
   for email.
 - If your plan has less room, only the first ones that fit are selected.
 - **Not now** hides the offer for this connection in this browser. **Show suggested alerts** on the

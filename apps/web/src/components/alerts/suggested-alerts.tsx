@@ -1,7 +1,6 @@
 import { trackEvent } from '@durabull/analytics/browser'
 import { AnalyticsEvents } from '@durabull/analytics/events'
 import { featureForDeliveryType, requiredPlanForLimit } from '@durabull/api-client/billing'
-import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { BellOff, BellRing, Check, Loader2 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -34,13 +33,11 @@ import {
 import { useAppConfig } from '@/hooks/use-app-config'
 import { useAuth } from '@/hooks/use-auth'
 import { useEntitlement } from '@/hooks/use-entitlement'
-import type { ListQueuesResponse } from '@/hooks/use-queues'
 import { isPlanDenial } from '@/lib/api'
 import { isUsableConnection } from '@/lib/connection-usable'
 import {
   areSuggestedAlertsDismissed,
   buildSuggestedAlerts,
-  busiestQueueWaiting,
   type SuggestedAlert,
   setSuggestedAlertsDismissed,
 } from '@/lib/suggested-alerts'
@@ -81,6 +78,11 @@ export function SuggestedAlerts({
   // Not offered again before the reloaded rule list shows what was just created.
   const [finished, setFinished] = useState(false)
   const titleId = useId()
+  const chooseRef = useRef<HTMLButtonElement>(null)
+  const showAgainRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
+  // Set when the element with the focus is about to go away.
+  const moveFocus = useRef(false)
 
   if (ready && !wasReady) setWasReady(true)
 
@@ -90,9 +92,10 @@ export function SuggestedAlerts({
     isUsableConnection(thisConnection) &&
     // Provided once roles that may only look exist; undefined means there are none.
     (connection as { canOperate?: boolean }).canOperate !== false
-  const wanted = mayCreate && wasReady && (!dismissed || placement === 'rules')
+  const wanted = mayCreate && (!dismissed || placement === 'rules')
+  // Asked for before the queues are known, so that the banner does not push the table down later.
   const rulesQuery = useConnectionAlertRules(wanted ? connectionId : undefined)
-  const hasNoRules = wanted && rulesQuery.data?.rules.length === 0
+  const hasNoRules = wanted && wasReady && rulesQuery.data?.rules.length === 0
   // A full plan is explained where alerts are managed, not on top of the queues.
   const isFull = placement === 'queues' && capacity('alerts.enabled').remaining === 0
   const offered = !finished && (engaged || (hasNoRules && !dismissed && !planLoading && !isFull))
@@ -104,7 +107,30 @@ export function SuggestedAlerts({
     trackEvent(AnalyticsEvents.SUGGESTED_ALERTS_SHOWN, { page: placement })
   }, [offered, placement])
 
+  /** Without this, keyboard users start again at the top of the document. */
+  const focusWhatIsLeft = () => {
+    const target =
+      chooseRef.current ??
+      showAgainRef.current ??
+      panelRef.current ??
+      document.querySelector<HTMLElement>('main')
+    if (!target) return
+    if (target.tabIndex < 0) target.tabIndex = -1
+    target.focus({ preventScroll: true })
+  }
+  useEffect(() => {
+    if (!moveFocus.current) return
+    moveFocus.current = false
+    focusWhatIsLeft()
+  })
+
+  const finish = () => {
+    moveFocus.current = true
+    setFinished(true)
+  }
+
   const dismiss = () => {
+    moveFocus.current = true
     setSuggestedAlertsDismissed(connectionId, true)
     setDismissed(true)
     setEngaged(false)
@@ -115,11 +141,13 @@ export function SuggestedAlerts({
     if (placement !== 'rules' || !hasNoRules || !dismissed) return null
     return (
       <Button
+        ref={showAgainRef}
         type="button"
         variant="outline"
         size="xs"
         className={className}
         onClick={() => {
+          moveFocus.current = true
           setSuggestedAlertsDismissed(connectionId, false)
           setDismissed(false)
         }}
@@ -140,15 +168,16 @@ export function SuggestedAlerts({
         setIsRunning(running)
       }}
       onNotNow={dismiss}
-      onFinished={() => setFinished(true)}
+      onFinished={finish}
     />
   )
 
   if (placement !== 'queues') {
     return (
       <section
+        ref={panelRef}
         aria-labelledby={titleId}
-        className={cn('rounded-lg border bg-card px-4 py-4 sm:px-5', className)}
+        className={cn('rounded-lg border bg-card px-4 py-4 outline-none sm:px-5', className)}
       >
         <h2 id={titleId} className="text-sm font-semibold tracking-tight">
           {TITLE}
@@ -160,7 +189,12 @@ export function SuggestedAlerts({
   }
 
   return (
-    <SuggestedAlertsBanner className={className} onOpen={() => setEngaged(true)} onNotNow={dismiss}>
+    <SuggestedAlertsBanner
+      chooseRef={chooseRef}
+      className={className}
+      onOpen={() => setEngaged(true)}
+      onNotNow={dismiss}
+    >
       <Dialog
         open={engaged}
         onOpenChange={(open) => {
@@ -168,10 +202,16 @@ export function SuggestedAlerts({
           if (open || isRunning) return
           // Some were turned on: the offer is over. Otherwise it waits on the page.
           if (hasNoRules) setEngaged(false)
-          else setFinished(true)
+          else finish()
         }}
       >
-        <DialogContent className="sm:max-w-[560px]">
+        <DialogContent
+          className="sm:max-w-[560px]"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            focusWhatIsLeft()
+          }}
+        >
           <DialogHeader className="text-left">
             <DialogTitle>{TITLE}</DialogTitle>
             <DialogDescription>{INTRO}</DialogDescription>
@@ -184,11 +224,13 @@ export function SuggestedAlerts({
 }
 
 function SuggestedAlertsBanner({
+  chooseRef,
   className,
   onOpen,
   onNotNow,
   children,
 }: {
+  chooseRef: React.Ref<HTMLButtonElement>
   className?: string
   onOpen: () => void
   onNotNow: () => void
@@ -215,7 +257,7 @@ function SuggestedAlertsBanner({
         <Button type="button" variant="ghost" size="xs" onClick={onNotNow}>
           Not now
         </Button>
-        <Button type="button" size="xs" onClick={onOpen}>
+        <Button ref={chooseRef} type="button" size="xs" onClick={onOpen}>
           Choose alerts
         </Button>
       </div>
@@ -240,7 +282,11 @@ const NOBODY: Recipient = {
 }
 
 /** Who can be told, best choice first: what other rules use most, then the user's own email. */
-function useRecipients(): { recipients: Recipient[]; isLoading: boolean } {
+function useRecipients(): {
+  recipients: Recipient[]
+  canAddDestinations: boolean
+  isLoading: boolean
+} {
   const { config, isLoading: configLoading } = useAppConfig()
   const canEmail = config.email?.enabled === true
   const { user } = useAuth()
@@ -280,11 +326,61 @@ function useRecipients(): { recipients: Recipient[]; isLoading: boolean } {
 
   return {
     recipients: [...saved, ...own, NOBODY],
+    canAddDestinations: destinationsQuery.data?.canManage !== false,
     isLoading: configLoading || destinationsQuery.isLoading,
   }
 }
 
-type Outcome = { status: 'on' } | { status: 'failed'; message: string }
+type Outcome =
+  /** `recipient` is null for a rule that already existed: it may notify someone else. */
+  | { status: 'on'; recipient: Recipient | null }
+  | { status: 'existing'; message: string }
+  | { status: 'failed'; message: string }
+
+type CreatedRule = Awaited<ReturnType<ReturnType<typeof useCreateAlertRule>['mutateAsync']>>
+
+function outcomeOf({ rule, created, suspended }: CreatedRule, recipient: Recipient): Outcome {
+  if (created) return { status: 'on', recipient }
+  const stopped = suspended
+    ? 'paused by your plan'
+    : rule.state === 'disabled'
+      ? 'muted'
+      : rule.state === 'snoozed'
+        ? 'snoozed'
+        : null
+  return stopped
+    ? { status: 'existing', message: `already existed and is ${stopped}` }
+    : { status: 'on', recipient: null }
+}
+
+/** Says only what is certain about rules that someone else, or an earlier try, created. */
+function describeResult(suggestions: SuggestedAlert[], outcomes: ReadonlyMap<string, Outcome>) {
+  const results = suggestions.flatMap((suggestion) => {
+    const outcome = outcomes.get(suggestion.key)
+    return outcome ? [{ name: suggestion.draft.name, outcome }] : []
+  })
+  const stopped = results.flatMap(({ name, outcome }) =>
+    outcome.status === 'existing' ? [`${name} ${outcome.message}.`] : []
+  )
+  const recipients = results.flatMap(({ outcome }) =>
+    outcome.status === 'on' ? [outcome.recipient] : []
+  )
+  const [first] = recipients
+  const messages: string[] = [...stopped]
+  if (stopped.length > 0 || recipients.includes(null)) {
+    if (stopped.length === 0) messages.push('Some rules already existed.')
+    messages.push('Check them on the Rules page.')
+  } else if (recipients.some((recipient) => recipient?.value !== first?.value)) {
+    messages.push('The messages do not all go to the same place. Check them on the Rules page.')
+  } else if (first) {
+    messages.push(
+      first.routes.length === 0
+        ? 'Incidents appear on the Alerts page.'
+        : `Messages go to: ${first.label}.`
+    )
+  }
+  return { on: recipients.length, description: messages.join(' ') }
+}
 
 function SuggestedAlertsForm({
   orgSlug,
@@ -301,22 +397,12 @@ function SuggestedAlertsForm({
   onNotNow: () => void
   onFinished: () => void
 }) {
-  const queryClient = useQueryClient()
   const factsQuery = useSuggestedAlertFacts(connectionId)
-  const { recipients, isLoading: recipientsLoading } = useRecipients()
+  const { recipients, canAddDestinations, isLoading: recipientsLoading } = useRecipients()
   const entitlement = useEntitlement()
   const createRule = useCreateAlertRule(connectionId)
   const formId = useId()
 
-  // Read once: the numbers must not change between reading and confirming them.
-  const [busiestWaiting] = useState(() => {
-    const newest = queryClient
-      .getQueryCache()
-      .findAll({ queryKey: ['queues', connectionId] })
-      .filter((query) => (query.state.data as ListQueuesResponse | undefined)?.totalJobCounts)
-      .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]
-    return newest ? busiestQueueWaiting(newest.state.data as ListQueuesResponse) : undefined
-  })
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
   const [recipientValue, setRecipientValue] = useState<string | null>(null)
   const [outcomes, setOutcomes] = useState<ReadonlyMap<string, Outcome>>(new Map())
@@ -334,12 +420,16 @@ function SuggestedAlertsForm({
     )
   }
 
-  const suggestions = buildSuggestedAlerts({
-    hasSchedules: factsQuery.data?.hasSchedules === true,
-    busiestWaiting,
-  })
-  const isOn = (key: string) => outcomes.get(key)?.status === 'on'
-  const open = suggestions.filter((suggestion) => !isOn(suggestion.key))
+  const suggestions = buildSuggestedAlerts(
+    factsQuery.data ?? { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
+  )
+  const isDone = (key: string) => {
+    const status = outcomes.get(key)?.status
+    return status === 'on' || status === 'existing'
+  }
+  const open = suggestions.filter(
+    (suggestion) => !isDone(suggestion.key) && suggestion.unavailable === undefined
+  )
   const { remaining, used } = entitlement.capacity('alerts.enabled')
   const room = remaining === null ? open.length : Math.max(0, remaining)
   const selected = open
@@ -348,8 +438,11 @@ function SuggestedAlertsForm({
   const isSelected = (key: string) => selected.some((suggestion) => suggestion.key === key)
   const recipient =
     recipients.find((candidate) => candidate.value === recipientValue) ?? recipients[0] ?? NOBODY
-  const onCount = suggestions.length - open.length
-  const failedCount = [...outcomes.values()].filter((item) => item.status === 'failed').length
+  const countOf = (status: Outcome['status']) =>
+    [...outcomes.values()].filter((outcome) => outcome.status === status).length
+  const onCount = countOf('on')
+  const failedCount = countOf('failed')
+  const hasStarted = onCount + countOf('existing') > 0
 
   const toggle = (key: string) => {
     const next = new Set(selected.map((suggestion) => suggestion.key as string))
@@ -365,7 +458,7 @@ function SuggestedAlertsForm({
     // Only this batch is tried again if some of it fails.
     setChosen(new Set(batch.map((suggestion) => suggestion.key)))
 
-    const results = new Map([...outcomes].filter(([, outcome]) => outcome.status === 'on'))
+    const results = new Map([...outcomes].filter(([, outcome]) => outcome.status !== 'failed'))
     let created = 0
     let planDenied: string | null = null
     for (const suggestion of batch) {
@@ -382,7 +475,7 @@ function SuggestedAlertsForm({
           onlyIfMissing: true,
         })
         if (result.created) created += 1
-        results.set(suggestion.key, { status: 'on' })
+        results.set(suggestion.key, outcomeOf(result, recipient))
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Something went wrong.'
         results.set(suggestion.key, { status: 'failed', message })
@@ -396,22 +489,18 @@ function SuggestedAlertsForm({
     runningRef.current = false
     setIsRunning(false)
     onRunningChange(false)
-    const allOn = batch.every((suggestion) => results.get(suggestion.key)?.status === 'on')
+    const succeeded = [...results.values()].every((outcome) => outcome.status !== 'failed')
     trackEvent(AnalyticsEvents.SUGGESTED_ALERTS_ENABLED, {
       page: placement,
-      success: allOn,
+      success: succeeded,
       alert_rule_count: created,
       alert_channel: recipient.kind,
     })
-    if (!allOn) return
+    if (!succeeded) return
 
-    const total = results.size
-    toast.success(total === 1 ? '1 alert is on' : `${total} alerts are on`, {
-      description:
-        recipient === NOBODY
-          ? 'Incidents appear on the Alerts page.'
-          : `Messages go to: ${recipient.label}.`,
-    })
+    const { on, description } = describeResult(suggestions, results)
+    if (on === 0) toast.warning('No alert was turned on', { description })
+    else toast.success(on === 1 ? '1 alert is on' : `${on} alerts are on`, { description })
     onFinished()
   }
 
@@ -441,27 +530,38 @@ function SuggestedAlertsForm({
           const outcome = outcomes.get(suggestion.key)
           const inputId = `${formId}-${suggestion.key}`
           const on = outcome?.status === 'on'
-          const checked = on || isSelected(suggestion.key)
           return (
             <div key={suggestion.key} className="flex items-start gap-3 px-3 py-2.5">
-              {on ? (
+              {outcome?.status === 'existing' ? (
+                <BellOff
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden
+                />
+              ) : on ? (
                 <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden />
               ) : (
                 <input
                   id={inputId}
                   type="checkbox"
                   className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-foreground"
-                  checked={checked}
-                  disabled={!checked && selected.length >= room}
+                  checked={isSelected(suggestion.key)}
+                  disabled={
+                    suggestion.unavailable !== undefined ||
+                    (!isSelected(suggestion.key) && selected.length >= room)
+                  }
                   onChange={() => toggle(suggestion.key)}
                   aria-describedby={`${inputId}-about`}
                 />
               )}
               <div className="min-w-0 text-[13px] leading-5">
-                {on ? (
+                {outcome && outcome.status !== 'failed' ? (
                   <p className="font-medium">
                     {suggestion.draft.name}{' '}
-                    <span className="font-normal text-status-success">is on</span>
+                    {outcome.status === 'on' ? (
+                      <span className="font-normal text-status-success">is on</span>
+                    ) : (
+                      <span className="font-normal text-muted-foreground">{outcome.message}</span>
+                    )}
                   </p>
                 ) : (
                   <label htmlFor={inputId} className="block cursor-pointer font-medium">
@@ -469,8 +569,14 @@ function SuggestedAlertsForm({
                   </label>
                 )}
                 <div id={`${inputId}-about`}>
-                  <p>{suggestion.condition}</p>
-                  <p className="text-xs leading-5 text-muted-foreground">{suggestion.reason}</p>
+                  {suggestion.unavailable ? (
+                    <p className="text-muted-foreground">{suggestion.unavailable}</p>
+                  ) : (
+                    <>
+                      <p>{suggestion.condition}</p>
+                      <p className="text-xs leading-5 text-muted-foreground">{suggestion.reason}</p>
+                    </>
+                  )}
                   {outcome?.status === 'failed' ? (
                     <p className="break-words text-status-danger">
                       Not turned on: {outcome.message}
@@ -508,14 +614,20 @@ function SuggestedAlertsForm({
             <BellOff className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden />
             <span>
               Incidents will only appear on the Alerts page.{' '}
-              <Link
-                to="/$orgSlug/c/$connectionId/alerts/destinations"
-                params={{ orgSlug, connectionId }}
-                className="font-medium underline decoration-border-strong underline-offset-4 hover:decoration-foreground"
-              >
-                Set up a destination
-              </Link>{' '}
-              first to get messages.
+              {canAddDestinations ? (
+                <>
+                  <Link
+                    to="/$orgSlug/c/$connectionId/alerts/destinations"
+                    params={{ orgSlug, connectionId }}
+                    className="font-medium underline decoration-border-strong underline-offset-4 hover:decoration-foreground"
+                  >
+                    Set up a destination
+                  </Link>{' '}
+                  first to get messages.
+                </>
+              ) : (
+                'Ask an organization owner or admin to set up a destination to get messages.'
+              )}
             </span>
           </p>
         ) : (
@@ -537,9 +649,9 @@ function SuggestedAlertsForm({
           type="button"
           variant="outline"
           disabled={isRunning}
-          onClick={onCount > 0 ? onFinished : onNotNow}
+          onClick={hasStarted ? onFinished : onNotNow}
         >
-          {onCount > 0 ? 'Close' : 'Not now'}
+          {hasStarted ? 'Close' : 'Not now'}
         </Button>
         {room > 0 ? (
           <Button type="submit" disabled={isRunning || selected.length === 0}>

@@ -345,7 +345,7 @@ These paths are relative to `/api/c/:connectionId`:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET`, `POST` | `/alerts/rules` | List or create rules |
-| `GET` | `/alerts/suggestions` | Facts behind the suggested alerts: whether a queue has a schedule |
+| `GET` | `/alerts/suggestions` | Facts behind the suggested alerts: schedules, and the most waiting and recently failed jobs in one queue |
 | `PATCH`, `DELETE` | `/alerts/rules/:ruleId` | Update or delete a rule |
 | `POST`, `DELETE` | `/alerts/rules/:ruleId/snooze` | Snooze or unsnooze a rule |
 | `POST` | `/alerts/rules/:ruleId/test` | Evaluate a rule without creating an incident |
@@ -360,6 +360,10 @@ Creating a rule returns `201` with `{ "rule": …, "created": true }`. With `"on
 body, a connection that already has a rule of the same type for the same queues (for Redis health: the
 same metric) keeps it: the response is `200` with that rule and `"created": false`. Its threshold and
 channels are not changed.
+
+`GET /alerts/suggestions` returns `hasSchedules`, `mostWaiting` (jobs waiting in the fullest queue, as the
+Backlog rule counts them), and `mostFailuresLastHour` (failed jobs of the last hour in one queue). The two
+numbers are `null` if they are not known, for example with more than 500 queues.
 
 Snooze requests use `{ "minutes": N }` with `1`–`10080` minutes. Rules support job failures,
 queue thresholds, failure rates, stalled queues, missing workers, backlogs, missed schedules, and Redis

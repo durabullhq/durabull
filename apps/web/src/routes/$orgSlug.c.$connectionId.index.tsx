@@ -318,7 +318,11 @@ function Dashboard() {
     !!discoveryErrorMessage &&
     isRedisConnectionFailure(discoveryErrorMessage)
 
-  if (error || shouldShowConnectionFailure) {
+  // A failed refresh must not throw away the page, or an open dialog with what the user chose.
+  const hasQueuesToShow = (data?.totalUnfiltered ?? data?.total ?? 0) > 0
+  const refreshFailed = !!error && hasQueuesToShow
+
+  if ((error && !hasQueuesToShow) || shouldShowConnectionFailure) {
     const message = error?.message ?? REDIS_CONNECTION_ERROR_MESSAGE
     return (
       <EmptyState
@@ -358,6 +362,12 @@ function Dashboard() {
     // md+: the page fills the viewport and the table scrolls inside its panel.
     // Below md the page scrolls as a whole so the table is not squeezed under the metrics.
     <div className="flex flex-col gap-4 max-md:pb-4 md:h-full md:min-h-0">
+      {refreshFailed ? (
+        <output className="block shrink-0 rounded-lg border px-4 py-2 text-[13px] leading-5 text-status-danger">
+          The queues could not be refreshed, so the numbers may be old. {error.message}
+        </output>
+      ) : null}
+
       {/* Fleet totals across every queue on this connection, not just the current page */}
       <MetricStrip className="shrink-0">
         <Metric

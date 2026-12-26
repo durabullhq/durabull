@@ -2,57 +2,66 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   areSuggestedAlertsDismissed,
   buildSuggestedAlerts,
-  busiestQueueWaiting,
   setSuggestedAlertsDismissed,
 } from '@/lib/suggested-alerts'
 
-const keys = (options: Parameters<typeof buildSuggestedAlerts>[0]) =>
-  buildSuggestedAlerts(options).map((suggestion) => suggestion.key)
+const NOTHING_MEASURED = { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
+type Facts = Parameters<typeof buildSuggestedAlerts>[0]
 
-function backlog(busiestWaiting?: number) {
-  const suggestion = buildSuggestedAlerts({ hasSchedules: false, busiestWaiting }).find(
-    ({ key }) => key === 'growing-backlog'
+const keys = (facts: Partial<Facts> = {}) =>
+  buildSuggestedAlerts({ ...NOTHING_MEASURED, ...facts }).map((suggestion) => suggestion.key)
+
+function suggestionFor(key: string, facts: Partial<Facts>) {
+  const found = buildSuggestedAlerts({ ...NOTHING_MEASURED, ...facts }).find(
+    (suggestion) => suggestion.key === key
   )
-  if (!suggestion) throw new Error('No backlog suggestion')
-  return { ...suggestion, threshold: Number(suggestion.draft.backlogMinWaiting) }
+  if (!found) throw new Error(`No suggestion ${key}`)
+  return found
 }
 
 describe('buildSuggestedAlerts', () => {
   it('suggests missed schedules only for a connection with schedules', () => {
-    expect(keys({ hasSchedules: false })).toEqual([
-      'failure-spike',
-      'workers-gone',
-      'growing-backlog',
-    ])
-    expect(keys({ hasSchedules: true })).toEqual([
-      'failure-spike',
-      'workers-gone',
-      'growing-backlog',
-      'missed-schedule',
-    ])
+    expect(keys()).toEqual(['failure-spike', 'workers-gone', 'growing-backlog'])
+    expect(keys({ hasSchedules: true })).toEqual([...keys(), 'missed-schedule'])
   })
 
-  it('keeps the backlog template unless the queues already hold more', () => {
-    const standard = backlog().threshold
-    expect(backlog(0).threshold).toBe(standard)
-    expect(backlog(standard / 2).threshold).toBe(standard)
+  it('keeps the backlog limit above what waits now, and claims only what was measured', () => {
+    const backlog = (mostWaiting: number | null) => {
+      const suggestion = suggestionFor('growing-backlog', { mostWaiting })
+      return { ...suggestion, limit: Number(suggestion.draft.backlogMinWaiting) }
+    }
+    expect(backlog(0).limit).toBe(1000)
+    // Forty queues with 300 waiting each: the largest one counts, not their sum.
+    expect(backlog(300).limit).toBe(1000)
     expect(backlog(1234)).toMatchObject({
-      threshold: 2500,
+      limit: 2500,
       condition: expect.stringContaining('2,500'),
       reason: expect.stringContaining('1,234'),
     })
-    expect(backlog(1e12).threshold).toBe(10_000_000)
+    for (const waiting of [500, 999, 1000, 1001, 7_777, 999_999, 4_999_999]) {
+      expect(backlog(waiting).limit).toBeGreaterThan(waiting)
+      expect(backlog(waiting).unavailable).toBeUndefined()
+    }
+    expect(backlog(null)).toMatchObject({
+      limit: 1000,
+      reason: expect.stringContaining('could not be checked'),
+    })
+    expect(backlog(6_000_000).unavailable).toMatch(/6,000,000 .* 10,000,000/)
   })
-})
 
-describe('busiestQueueWaiting', () => {
-  const counts = (waiting: number, prioritized = 0) => ({ waiting, prioritized })
-
-  it('counts prioritized jobs and allows for queues that are not on the page', () => {
-    const queues = [{ jobCounts: counts(5, 10) }, { jobCounts: counts(3) }]
-    expect(busiestQueueWaiting({ queues, totalJobCounts: counts(8, 10) })).toBe(15)
-    expect(busiestQueueWaiting({ queues, totalJobCounts: counts(408, 10) })).toBe(400)
-    expect(busiestQueueWaiting({ queues: [], totalJobCounts: counts(0) })).toBe(0)
+  it('raises the failure limit for a connection where many failures are normal', () => {
+    const failures = (mostFailuresLastHour: number | null) => {
+      const suggestion = suggestionFor('failure-spike', { mostFailuresLastHour })
+      return { ...suggestion, limit: Number(suggestion.draft.failureThresholdCount) }
+    }
+    expect(failures(null).limit).toBe(25)
+    expect(failures(100).limit).toBe(25)
+    // 2,000 jobs a minute of which 0.5% fail: 50 in five minutes on average.
+    expect(failures(600)).toMatchObject({
+      limit: 150,
+      condition: expect.stringContaining('150'),
+      reason: expect.stringContaining('600'),
+    })
   })
 })
 

@@ -4,11 +4,12 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
+import { setSuggestedAlertsDismissed } from '@/lib/suggested-alerts'
 import { setTestEntitlement } from '@/test/entitlement'
 
 const { trackEventMock, toastMock, state } = vi.hoisted(() => ({
   trackEventMock: vi.fn(),
-  toastMock: { success: vi.fn(), error: vi.fn() },
+  toastMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   state: {} as {
     connection: Record<string, unknown>
     connectionContext: Record<string, unknown>
@@ -50,6 +51,8 @@ const server = {
   rules: [] as Array<RuleBody & { id: string }>,
   destinations: [] as Array<Record<string, unknown>>,
   hasSchedules: false,
+  mostWaiting: 0 as number | null,
+  canManage: undefined as boolean | undefined,
   posted: [] as RuleBody[],
   /** Decides about one create request; undefined creates the rule. */
   respond: undefined as
@@ -63,8 +66,14 @@ async function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<
   const url = input instanceof Request ? input.url : String(input)
   const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
   const path = new URL(url, 'http://localhost').pathname
-  if (path.endsWith('/alerts/suggestions')) return json({ hasSchedules: server.hasSchedules })
-  if (path.endsWith('/alerts/destinations')) return json({ destinations: server.destinations })
+  if (path.endsWith('/alerts/suggestions'))
+    return json({
+      hasSchedules: server.hasSchedules,
+      mostWaiting: server.mostWaiting,
+      mostFailuresLastHour: 0,
+    })
+  if (path.endsWith('/alerts/destinations'))
+    return json({ destinations: server.destinations, canManage: server.canManage })
   if (path.endsWith('/alerts/rules') && method === 'GET') return json({ rules: server.rules })
   if (path.endsWith('/alerts/rules') && method === 'POST') {
     const body = JSON.parse(String(init?.body)) as RuleBody
@@ -95,7 +104,8 @@ const newClient = () =>
 
 function show(
   props: Partial<ComponentProps<typeof SuggestedAlerts>> = {},
-  queryClient = newClient()
+  queryClient = newClient(),
+  container?: HTMLElement
 ) {
   const ui = (next: Partial<ComponentProps<typeof SuggestedAlerts>>) => (
     <QueryClientProvider client={queryClient}>
@@ -108,7 +118,7 @@ function show(
       />
     </QueryClientProvider>
   )
-  const view = render(ui({}))
+  const view = render(ui({}), container ? { container } : undefined)
   return { ...view, update: (next: typeof props) => view.rerender(ui(next)) }
 }
 
@@ -122,12 +132,17 @@ async function settle() {
 
 beforeEach(() => {
   localStorage.clear()
+  // Also held in memory, for browsers without storage.
+  setSuggestedAlertsDismissed('conn-1', false)
   trackEventMock.mockReset()
   toastMock.success.mockReset()
+  toastMock.warning.mockReset()
   Object.assign(server, {
     rules: [],
     destinations: [],
     hasSchedules: false,
+    mostWaiting: 0,
+    canManage: undefined,
     posted: [],
     respond: undefined,
   })
@@ -185,23 +200,37 @@ describe('SuggestedAlerts', () => {
     expect(screen.getByText(/scheduled job has not started/)).toBeInTheDocument()
   })
 
-  it('sets the backlog above what the loaded queue list shows, without another request', async () => {
+  it('sets the backlog above what the server measured, whatever lists are cached', async () => {
     const queryClient = newClient()
-    const jobCounts = { waiting: 4000, prioritized: 0 }
-    queryClient.setQueryData(['queues', 'conn-1', {}], {
-      queues: [{ jobCounts }],
-      totalJobCounts: jobCounts,
+    // The sidebar's list: one of forty queues with 300 jobs each.
+    queryClient.setQueryData(['queues', 'conn-1', { pageSize: 1 }], {
+      queues: [{ jobCounts: { waiting: 300, prioritized: 0 } }],
+      totalJobCounts: { waiting: 12_000, prioritized: 0 },
     })
-    // Another connection's list must not count.
-    queryClient.setQueryData(['queues', 'conn-2', {}], {
-      queues: [],
-      totalJobCounts: { waiting: 900_000, prioritized: 0 },
-    })
-    show({}, queryClient)
+    server.mostWaiting = 300
+    const first = show({}, queryClient)
     await confirmButton()
-    expect(screen.getByText(/^8,000 or more jobs/)).toBeInTheDocument()
-    const asked = vi.mocked(fetch).mock.calls.map(([input]) => String(input))
-    expect(asked.some((url) => url.includes('/queues'))).toBe(false)
+    expect(screen.getByText(/^1,000 or more jobs/)).toBeInTheDocument()
+    first.unmount()
+    await settle()
+
+    server.mostWaiting = 4000
+    show({}, queryClient)
+    expect(await screen.findByText(/^8,000 or more jobs/)).toBeInTheDocument()
+  })
+
+  it('does not offer a backlog limit it cannot set, and says why', async () => {
+    const user = userEvent.setup()
+    server.mostWaiting = 6_000_000
+    show()
+    expect(await confirmButton()).toHaveTextContent('Turn on 2 alerts')
+    const backlog = screen.getByRole('checkbox', { name: 'Growing backlog' })
+    expect(backlog).not.toBeChecked()
+    expect(backlog).toBeDisabled()
+    expect(backlog).toHaveAccessibleDescription(/6,000,000/)
+    await user.click(await confirmButton())
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+    expect(postedTypes()).toEqual(['failure_threshold', 'workers_missing'])
   })
 
   describe('who is told', () => {
@@ -267,6 +296,15 @@ describe('SuggestedAlerts', () => {
       await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
       expect(server.posted[0].notificationChannels).toEqual([])
     })
+  })
+
+  it('sends members who may not add destinations to an admin', async () => {
+    state.config = { authless: false, email: { enabled: false } }
+    server.canManage = false
+    show()
+    await confirmButton()
+    expect(screen.queryByRole('link', { name: 'Set up a destination' })).toBeNull()
+    expect(screen.getByText(/Ask an organization owner or admin/)).toBeInTheDocument()
   })
 
   describe('plan limits', () => {
@@ -348,7 +386,10 @@ describe('SuggestedAlerts', () => {
       const { container, update } = show({ placement: 'queues', ready: false })
       await settle()
       expect(container).toBeEmptyDOMElement()
-      expect(fetch).not.toHaveBeenCalled()
+      // Asked for early, so that the banner does not push the table down later.
+      expect(vi.mocked(fetch).mock.calls.map(([input]) => String(input))).toEqual([
+        expect.stringMatching(/alerts\/rules$/),
+      ])
       update({ ready: true })
       await screen.findByRole('button', { name: 'Choose alerts' })
       update({ ready: false })
@@ -424,6 +465,117 @@ describe('SuggestedAlerts', () => {
         expect(toastMock.success).toHaveBeenCalledWith('3 alerts are on', expect.anything())
       )
       expect(postedTypes()).toEqual(['workers_missing'])
+    })
+  })
+
+  describe('what the success message claims', () => {
+    const lastDescription = () => {
+      const [, options] = toastMock.success.mock.lastCall ?? []
+      return String(options?.description)
+    }
+
+    it('names the recipient when every rule was created with it', async () => {
+      const user = userEvent.setup()
+      show()
+      await user.click(await confirmButton())
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+      expect(lastDescription()).toBe('Messages go to: Email to me@example.com.')
+    })
+
+    it('does not name it when another admin had created a rule', async () => {
+      const user = userEvent.setup()
+      show()
+      const confirm = await confirmButton()
+      server.rules.push({ id: 'elsewhere', type: 'backlog' } as never)
+      await user.click(confirm)
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+      expect(toastMock.success.mock.lastCall?.[0]).toBe('3 alerts are on')
+      expect(lastDescription()).toMatch(/already existed/)
+      expect(lastDescription()).not.toContain('me@example.com')
+    })
+
+    it('does not name it after a retry with another recipient', async () => {
+      const user = userEvent.setup()
+      server.destinations = [destination()]
+      server.respond = (body) =>
+        body.type === 'backlog' ? json({ error: 'Database is busy' }, 503) : undefined
+      show()
+      await user.click(await confirmButton())
+      const retry = await screen.findByRole('button', { name: 'Try again' })
+      server.respond = undefined
+      await user.selectOptions(screen.getByRole('combobox'), 'Email to me@example.com')
+      await user.click(retry)
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+      expect(lastDescription()).toMatch(/do not all go to the same place/)
+    })
+
+    it.each([
+      ['muted', { enabled: false }],
+      ['snoozed', { mutedUntil: '2999-01-01T00:00:00.000Z' }],
+      ['paused by your plan', { suspended: true }],
+    ])('does not call an existing rule on that is %s', async (word, fields) => {
+      const user = userEvent.setup()
+      show()
+      const confirm = await confirmButton()
+      server.rules.push({ id: 'elsewhere', type: 'backlog', ...fields } as never)
+      await user.click(confirm)
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+      expect(toastMock.success.mock.lastCall?.[0]).toBe('2 alerts are on')
+      expect(lastDescription()).toContain(`Growing backlog already existed and is ${word}`)
+    })
+  })
+
+  describe('keyboard focus', () => {
+    const inMain = (props: Parameters<typeof show>[0]) => {
+      const main = document.body.appendChild(document.createElement('main'))
+      show(props, newClient(), main)
+      return main
+    }
+    afterEach(() => {
+      for (const main of document.querySelectorAll('main')) main.remove()
+    })
+
+    it('returns to "Choose alerts" after Escape', async () => {
+      const user = userEvent.setup()
+      inMain({ placement: 'queues' })
+      await user.click(await screen.findByRole('button', { name: 'Choose alerts' }))
+      await screen.findByRole('dialog')
+      await user.keyboard('{Escape}')
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Choose alerts' })).toHaveFocus()
+      )
+    })
+
+    it.each([
+      'queues',
+      'incidents',
+    ] as const)('moves to the page after "Not now" (%s)', async (placement) => {
+      const user = userEvent.setup()
+      const main = inMain({ placement })
+      await user.click(await screen.findByRole('button', { name: 'Not now' }))
+      await waitFor(() => expect(main).toHaveFocus())
+    })
+
+    it('moves to the page after "Not now" in the dialog', async () => {
+      const user = userEvent.setup()
+      const main = inMain({ placement: 'queues' })
+      await user.click(await screen.findByRole('button', { name: 'Choose alerts' }))
+      const dialog = await screen.findByRole('dialog')
+      await user.click(await within(dialog).findByRole('button', { name: 'Not now' }))
+      await settle()
+      expect(main).toHaveFocus()
+    })
+
+    it('moves between "Not now" and "Show suggested alerts" on the rules page', async () => {
+      const user = userEvent.setup()
+      inMain({ placement: 'rules' })
+      await user.click(await screen.findByRole('button', { name: 'Not now' }))
+      const showAgain = await screen.findByRole('button', { name: 'Show suggested alerts' })
+      await waitFor(() => expect(showAgain).toHaveFocus())
+      await user.click(showAgain)
+      await waitFor(() =>
+        expect(screen.getByRole('region', { name: 'Suggested alerts' })).toHaveFocus()
+      )
     })
   })
 

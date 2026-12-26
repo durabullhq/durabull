@@ -61,6 +61,7 @@ import {
   restoreRedisHealthSnapshot,
 } from '../lib/redis-health'
 import { getRedisHealthSampleIntervalMs } from '../lib/redis-health-history'
+import { readSuggestionFacts, type SuggestionFacts } from '../lib/alert-suggestions'
 import {
   findActiveSlackInstallation,
   queueSlackMessageSync,
@@ -221,22 +222,19 @@ function watchesTheSame(
   )
 }
 
-const SCHEDULE_CHECK_MAX_QUEUES = 500
-const SCHEDULE_CHECK_TIMEOUT_MS = 3_000
+const SUGGESTION_MAX_QUEUES = 500
+const SUGGESTION_TIMEOUT_MS = 3_000
 
-/**
- * Whether any discovered queue has a job scheduler: one ZCARD per queue in a
- * single pipeline, no key scan. "No" when Redis does not answer in time, because
- * the answer only decides whether one more suggestion is worth showing.
- */
-async function connectionHasSchedules(c: Context): Promise<boolean> {
+/** Unknown, not an error, when Redis does not answer in time: the suggestions work without it. */
+async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
+  const unknown = { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
   const connectionId = c.get('connectionId')
-  const queues = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
+  const found = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
     offset: 0,
-    limit: SCHEDULE_CHECK_MAX_QUEUES,
+    limit: SUGGESTION_MAX_QUEUES + 1,
   })
-  if (queues.length === 0) return false
-  const prefix = c.get('connectionPrefix') || 'bull'
+  if (found.length === 0) return unknown
+  const names = found.slice(0, SUGGESTION_MAX_QUEUES).map((queue) => queue.name)
   const read = async () => {
     const redis = await getRedis(
       connectionId,
@@ -244,15 +242,14 @@ async function connectionHasSchedules(c: Context): Promise<boolean> {
       c.get('connectionName'),
       getConnectionRedisOptions(c)
     )
-    const pipeline = redis.pipeline()
-    for (const queue of queues) pipeline.zcard(`${prefix}:${queue.name}:repeat`)
-    const replies = (await pipeline.exec()) ?? []
-    return replies.some(([error, count]) => !error && Number(count) > 0)
+    return readSuggestionFacts(redis, c.get('connectionPrefix') || 'bull', names)
   }
   try {
-    return await withTimeout(read(), SCHEDULE_CHECK_TIMEOUT_MS)
+    const facts = await withTimeout(read(), SUGGESTION_TIMEOUT_MS)
+    // The largest of some queues says nothing about the ones that were left out.
+    return found.length > names.length ? { ...unknown, hasSchedules: facts.hasSchedules } : facts
   } catch {
-    return false
+    return unknown
   }
 }
 
@@ -262,7 +259,7 @@ const app = new Hono()
     if (!c.get('organizationId')) {
       return c.json({ error: 'Organization is required' }, 403)
     }
-    return c.json({ hasSchedules: await connectionHasSchedules(c) })
+    return c.json(await connectionSuggestionFacts(c))
   })
   .get('/rules', async (c) => {
     const connectionId = c.get('connectionId')
@@ -351,7 +348,8 @@ const app = new Hono()
 
     if (onlyIfMissing) {
       const { rule, created } = await alertRuleRepository.createIfMissing(ruleInput, isSame)
-      return c.json({ rule: serializeAlertRule(rule), created }, created ? 201 : 200)
+      const suspended = !created && (await isResourceSuspended('alert_rule', rule.id))
+      return c.json({ rule: serializeAlertRule(rule, suspended), created }, created ? 201 : 200)
     }
     const rule = await alertRuleRepository.create(ruleInput)
 

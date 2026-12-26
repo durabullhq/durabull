@@ -313,7 +313,8 @@ function readFixture(path: string, url: URL): unknown {
     return { integration: null, teams: [], projects: [], states: [], priorities: [] }
   if (path.endsWith('/alerts/events'))
     return { events: list([event]), total: state === 'empty' ? 0 : 1, hasMore: false }
-  if (path.endsWith('/alerts/suggestions')) return { hasSchedules: true }
+  if (path.endsWith('/alerts/suggestions'))
+    return { hasSchedules: true, mostWaiting: 4200, mostFailuresLastHour: 7 }
   if (path.endsWith('/alerts/rules'))
     return { rules: state.startsWith('no-alerts') ? [] : list([rule]) }
   if (path.includes('/alerts/rules/')) return { rule }

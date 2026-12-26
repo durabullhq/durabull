@@ -1765,16 +1765,27 @@ describe('alerts routes', () => {
       expect((await postRule(other)).status).toBe(400)
     })
 
-    function mockScheduleCounts(reply: () => Promise<Array<[Error | null, unknown]>>) {
-      const asked: string[] = []
+    /** Answers each command of the pipeline by its name and queue. */
+    function mockRedis(answer: (command: string, queue: string) => unknown) {
+      const asked: Array<[command: string, key: string]> = []
+      const pipeline = new Proxy({} as Record<string, unknown>, {
+        get: (_, command: string) =>
+          command === 'exec'
+            ? async () =>
+                asked.map(([name, key]) => {
+                  const value = answer(name, key.split(':')[1])
+                  return value instanceof Error ? [value, null] : [null, value]
+                })
+            : (key: string) => asked.push([command, key]),
+      })
       mock.module('../lib/redis', () => ({
         ...realRedisModule,
-        getRedis: async () => ({
-          pipeline: () => ({ zcard: (key: string) => asked.push(key), exec: reply }),
-        }),
+        getRedis: async () => ({ pipeline: () => pipeline }),
       }))
       return asked
     }
+
+    const UNKNOWN = { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
 
     async function getSuggestions() {
       const app = await createAlertsRouteApp()
@@ -1783,37 +1794,58 @@ describe('alerts routes', () => {
       return response.json()
     }
 
-    it('says whether any discovered queue has a schedule, with one count per queue', async () => {
+    it('measures the busiest queue in one pipeline', async () => {
       for (const name of ['a-first', 'b-second']) await seedDiscoveredQueue(name)
-      let counts: Array<[Error | null, unknown]> = [
-        [null, 0],
-        [null, 2],
-      ]
-      const asked = mockScheduleCounts(async () => counts)
-      expect(await getSuggestions()).toEqual({ hasSchedules: true })
-      expect(asked.sort()).toEqual(['bull:a-first:repeat', 'bull:b-second:repeat'])
+      const asked = mockRedis((command, queue) =>
+        command === 'llen' ? (queue === 'a-first' ? 300 : 200) : command === 'zcard' ? 1 : 0
+      )
+      expect(await getSuggestions()).toEqual({
+        hasSchedules: true,
+        mostWaiting: 301,
+        mostFailuresLastHour: 0,
+      })
+      expect(asked.length).toBeLessThanOrEqual(2 * 6)
+    })
 
-      counts = [
-        [null, 0],
-        [new Error('WRONGTYPE'), null],
-      ]
-      expect(await getSuggestions()).toEqual({ hasSchedules: false })
+    it('does not claim a largest queue when there are more than it counts', async () => {
+      const db = await getDb()
+      const now = new Date()
+      await db.insert(redisDiscoveredQueue).values(
+        Array.from({ length: 501 }, (_, index) => ({
+          connectionId: TEST_CONNECTION_ID,
+          name: `queue-${index}`,
+          state: 'confirmed' as const,
+          lastDiscoveredAt: now,
+          createdAt: now,
+          updatedAt: now,
+        }))
+      )
+      const asked = mockRedis(() => 1)
+      expect(await getSuggestions()).toEqual({ ...UNKNOWN, hasSchedules: true })
+      expect(new Set(asked.map(([, key]) => key.split(':')[1])).size).toBe(500)
     })
 
     it('does not ask Redis without queues', async () => {
-      const asked = mockScheduleCounts(async () => [])
-      expect(await getSuggestions()).toEqual({ hasSchedules: false })
+      const asked = mockRedis(() => 0)
+      expect(await getSuggestions()).toEqual(UNKNOWN)
       expect(asked).toEqual([])
     })
 
-    it('answers without schedules when Redis fails or hangs', async () => {
+    it('answers that it does not know when Redis fails or hangs', async () => {
       await seedDiscoveredQueue('a-first')
-      mockScheduleCounts(async () => {
+      const mockExec = (exec: () => Promise<never>) => {
+        const chain = new Proxy({}, { get: (_, name) => (name === 'exec' ? exec : () => chain) })
+        mock.module('../lib/redis', () => ({
+          ...realRedisModule,
+          getRedis: async () => ({ pipeline: () => chain }),
+        }))
+      }
+      mockExec(async () => {
         throw new Error('ECONNREFUSED redis://:secret@host')
       })
-      expect(await getSuggestions()).toEqual({ hasSchedules: false })
-      mockScheduleCounts(() => new Promise(() => {}))
-      expect(await getSuggestions()).toEqual({ hasSchedules: false })
+      expect(await getSuggestions()).toEqual(UNKNOWN)
+      mockExec(() => new Promise(() => {}))
+      expect(await getSuggestions()).toEqual(UNKNOWN)
     })
   })
 })

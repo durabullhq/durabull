@@ -17,6 +17,15 @@ export interface SuggestedAlert {
   condition: string
   /** Why it is worth knowing. */
   reason: string
+  /** Why it cannot be turned on. Undefined when it can. */
+  unavailable?: string
+}
+
+/** Measured by the server. Null is "not known". */
+export interface SuggestedAlertFacts {
+  hasSchedules: boolean
+  mostWaiting: number | null
+  mostFailuresLastHour: number | null
 }
 
 const BACKLOG_MAX = 10_000_000
@@ -27,36 +36,8 @@ function roundUp(value: number): number {
   return Math.ceil(value / step) * step
 }
 
-interface QueueCounts {
-  waiting: number
-  prioritized: number
-}
-
-interface LoadedQueues {
-  queues: Array<{ jobCounts: QueueCounts }>
-  totalJobCounts: QueueCounts
-}
-
-const waitingJobs = (counts: QueueCounts) => counts.waiting + counts.prioritized
-
-/**
- * The most jobs waiting in one queue, from a queue list that is already loaded.
- * The list may be one page: a queue that is not on it cannot hold more than
- * what the listed ones leave of the connection's total.
- */
-export function busiestQueueWaiting(list: LoadedQueues): number {
-  const listed = list.queues.map((queue) => waitingJobs(queue.jobCounts))
-  const unlisted =
-    waitingJobs(list.totalJobCounts) - listed.reduce((sum, waiting) => sum + waiting, 0)
-  return Math.max(0, unlisted, ...listed)
-}
-
 /** Most useful first: a plan with little room gets the first ones. */
-export function buildSuggestedAlerts(options: {
-  hasSchedules: boolean
-  /** Undefined while the app has not loaded the queues of the connection. */
-  busiestWaiting?: number
-}): SuggestedAlert[] {
+export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert[] {
   const draftOf = (key: AlertRuleTemplate['key']): AlertRuleDraft => {
     const template = getAlertRuleTemplate(key)
     if (!template) throw new Error(`Unknown alert rule template: ${key}`)
@@ -66,36 +47,58 @@ export function buildSuggestedAlerts(options: {
   const failures = draftOf('failure-spike')
   const workers = draftOf('workers-gone')
   const backlog = draftOf('growing-backlog')
-  const waiting = options.busiestWaiting ?? 0
-  // Quiet on the queues as they are: twice what waits now, never below the template.
-  const raised = waiting > 0 ? Math.min(BACKLOG_MAX, roundUp(waiting * 2)) : 0
-  const isRaised = raised > Number(backlog.backlogMinWaiting)
-  if (isRaised) backlog.backlogMinWaiting = String(raised)
+
+  // Three times the average of the last hour, so that the usual failures of a busy queue stay
+  // quiet. A failure rate would fit such queues better, but without BullMQ metrics it cannot be
+  // decided on exactly those: their event stream covers too short a time.
+  const failuresLastHour = facts.mostFailuresLastHour ?? 0
+  const failureLimit = failuresLastHour > 0 ? roundUp((failuresLastHour / 12) * 3) : 0
+  const failuresRaised = failureLimit > Number(failures.failureThresholdCount)
+  if (failuresRaised) failures.failureThresholdCount = String(failureLimit)
+
+  // Twice what waits now, so that the rule does not fire on the queues as they are.
+  const waiting = facts.mostWaiting ?? 0
+  const backlogLimit = waiting > 0 ? roundUp(waiting * 2) : 0
+  const backlogRaised = backlogLimit > Number(backlog.backlogMinWaiting)
+  const backlogTooLarge = backlogLimit > BACKLOG_MAX
+  if (backlogRaised && !backlogTooLarge) backlog.backlogMinWaiting = String(backlogLimit)
 
   const suggestions: SuggestedAlert[] = [
     {
       key: 'failure-spike',
       draft: failures,
       condition: `${failures.failureThresholdCount} or more jobs fail in one queue within ${failures.failureThresholdWindowMinutes} minutes.`,
-      reason: 'A bad deploy or a broken API shows up here first.',
+      reason: failuresRaised
+        ? `A bad deploy or a broken API shows up here first. The limit allows for the ${formatNumber(failuresLastHour)} jobs that failed in one queue in the last hour.`
+        : 'A bad deploy or a broken API shows up here first.',
     },
     {
       key: 'workers-gone',
       draft: workers,
       condition: `Jobs are waiting and no worker has been connected for ${workers.workersMissingMinutes} minutes.`,
-      reason: 'Nothing fails when workers are down, so it is easy to miss.',
+      // Some Redis servers do not let the monitor list their clients, and it only knows once it tries.
+      reason:
+        'Nothing fails when workers are down, so it is easy to miss. If this Redis does not show its workers, the rule is listed as “Cannot be checked”.',
     },
     {
       key: 'growing-backlog',
       draft: backlog,
       condition: `${formatNumber(Number(backlog.backlogMinWaiting))} or more jobs have been waiting in one queue for ${backlog.backlogMinutes} minutes.`,
-      reason: isRaised
-        ? `Your workers cannot keep up. Set above the up to ${formatNumber(waiting)} jobs waiting in one queue now.`
-        : 'Your workers cannot keep up with new jobs.',
+      reason:
+        facts.mostWaiting === null
+          ? 'Your workers cannot keep up. How many jobs wait now could not be checked, so review the limit.'
+          : backlogRaised
+            ? `Your workers cannot keep up. The limit is above the ${formatNumber(waiting)} jobs waiting in one queue now.`
+            : 'Your workers cannot keep up with new jobs.',
+      ...(backlogTooLarge
+        ? {
+            unavailable: `Not available: one queue already has ${formatNumber(waiting)} jobs waiting, and the limit cannot be set safely above that. The maximum is ${formatNumber(BACKLOG_MAX)}.`,
+          }
+        : {}),
     },
   ]
 
-  if (options.hasSchedules) {
+  if (facts.hasSchedules) {
     const schedule = draftOf('missed-schedule')
     suggestions.push({
       key: 'missed-schedule',

@@ -713,9 +713,11 @@ export function useSuggestedAlertFacts(connectionId: string) {
       const res = await api.c[':connectionId'].alerts.suggestions.$get({ param: { connectionId } })
       return handleRes<SuggestedAlertFactsResponse>(res)
     },
-    staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-    // It only decides whether one more alert is suggested; not worth waiting for retries.
+    // Measured whenever the choices open, and then left alone: the numbers must not change
+    // between reading and confirming them.
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+    // The suggestions have defaults for everything it says; not worth waiting for retries.
     retry: false,
   })
 }
@@ -772,7 +774,11 @@ export function useCreateAlertRule(connectionId: string | undefined) {
         json: input,
       })
       const data = await handleRes<CreateAlertRuleResponse>(res)
-      return { rule: normalizeAlertRule(data.rule), created: data.created !== false }
+      return {
+        rule: normalizeAlertRule(data.rule),
+        created: data.created !== false,
+        suspended: data.rule.suspended === true,
+      }
     },
     onSuccess: () => invalidateAlertQueries(queryClient, connectionId),
   })
@@ -999,6 +1005,8 @@ export function useAlertDestinations(options?: { type?: AlertDestinationType }) 
         destinations: Array.isArray(data.destinations)
           ? data.destinations.map(normalizeAlertDestination)
           : [],
+        // Absent from a server that lets every member manage destinations.
+        canManage: (data as { canManage?: boolean }).canManage !== false,
       }
     },
     enabled: !!organizationId,
