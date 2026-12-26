@@ -24,8 +24,8 @@ import {
   updateLinearIssueState,
 } from './linear-client'
 import { getValidLinearAccessToken } from './linear-oauth'
-import { resolvePagerDutyIncidents } from './pagerduty/alerts'
-import { PagerDutyApiError } from './pagerduty/client'
+import { RESOLVED_BEFORE_DELIVERY, resolvePagerDutyIncidents } from './pagerduty/alerts'
+import type { PagerDutyApiError } from './pagerduty/client'
 
 const MAX_CONCURRENT_LINEAR_SYNCS = 3
 const LINEAR_SYNC_RETRY_BASE_MS = 30_000
@@ -262,9 +262,8 @@ export async function syncLinearIssuesForResolvedEvents(
         new Date(
           Math.max(
             Date.now() + retryDelayMs,
-            error instanceof LinearApiError || error instanceof PagerDutyApiError
-              ? (error.rateLimitResetAt?.getTime() ?? 0)
-              : 0
+            error instanceof LinearApiError ? (error.rateLimitResetAt?.getTime() ?? 0) : 0,
+            pagerDutyFailure?.rateLimitResetAt?.getTime() ?? 0
           )
         )
       )
@@ -296,7 +295,7 @@ async function collectLinearIssueRefs(event: AlertEvent): Promise<LinearIssueRef
   for (const delivery of obsoleteDeliveries) {
     if (!delivery.claimedAt) throw new Error('Alert delivery claim is missing its lease timestamp.')
     await alertDeliveryRepository.markFailed(delivery.id, {
-      error: 'Alert incident resolved before delivery.',
+      error: RESOLVED_BEFORE_DELIVERY,
       retryable: false,
       expectedClaimedAt: delivery.claimedAt,
     })

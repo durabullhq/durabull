@@ -4,41 +4,73 @@ import {
   type AlertDestination,
   type AlertEvent,
   alertDeliveryRepository,
+  alertEventRepository,
   decryptSecret,
   isPagerDutyRegion,
 } from '@durabull/dal'
 import { PagerDutyApiError, type PagerDutyTarget, sendPagerDutyEvent } from './client'
-import { buildPagerDutyTestTrigger, buildPagerDutyTrigger, pagerDutyDedupKey } from './event'
+import {
+  buildPagerDutyTestTrigger,
+  buildPagerDutyTrigger,
+  type PagerDutySummary,
+  pagerDutyDedupKey,
+} from './event'
 
 const DELIVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const TEST_TIMEOUT_MS = 5_000
 const TEST_RESOLVE_ATTEMPTS = 3
 const TEST_RESOLVE_RETRY_MS = 1_000
 
-/**
- * What a delivery remembers about its PagerDuty incident, in `providerMetadata`:
- * - `open`: PagerDuty was asked to open one (and may have, even if the request failed)
- * - `not_triggered`: PagerDuty refused it, so there is nothing to close
- * - `resolved` / `resolve_failed`: how closing it ended
- *
- * An open incident keeps a copy of the encrypted key and region it was opened with: PagerDuty
- * drops a `resolve` sent with any other key, and by then the destination may have been edited or
- * deleted. The copy uses the field name of webhook secrets, which every release (also the one a
- * rollback returns to) removes from API responses.
- */
-type PagerDutyState = 'open' | 'not_triggered' | 'resolved' | 'resolve_failed'
+/** Set when an alert is resolved while its page is still waiting, see `collectLinearIssueRefs`. */
+export const RESOLVED_BEFORE_DELIVERY = 'Alert incident resolved before delivery.'
 
-function metadataOf(delivery: AlertDelivery): Record<string, unknown> {
-  return (delivery.providerMetadata ?? {}) as Record<string, unknown>
+/**
+ * What a delivery remembers about PagerDuty, in `providerMetadata.pagerDutyState`:
+ * - `open`: PagerDuty was asked to open an incident (and may have, even if the request failed)
+ * - `not_triggered`: PagerDuty refused it, so there is nothing to close
+ * - `left_out`: not sent on purpose, see pages.ts
+ * - `resolved` / `resolve_failed`: how closing it ended
+ */
+type PagerDutyState = 'open' | 'not_triggered' | 'left_out' | 'resolved' | 'resolve_failed'
+
+/**
+ * A key and region that may hold an incident of this alert. PagerDuty drops a `resolve` sent with
+ * any other key, and by then the destination may have been edited or deleted. Changing the key
+ * between two unclear attempts can leave several.
+ *
+ * The list is stored as `encryptedSigningSecret`, the field of webhook secrets: every release,
+ * also the one a rollback returns to, removes that field from API responses.
+ */
+interface OpenIncident {
+  key: string
+  region: string
+  /** The attempt that asked for it last. Only that attempt may take it back. */
+  attempt: string
 }
 
-function closedMetadata(
-  metadata: Record<string, unknown>,
-  state: Exclude<PagerDutyState, 'open'>,
-  extra: Record<string, unknown> = {}
-): Record<string, unknown> {
-  const { encryptedSigningSecret: _key, ...rest } = metadata
-  return { ...rest, pagerDutyState: state, ...extra }
+type Metadata = Record<string, unknown>
+
+function metadataOf(delivery: AlertDelivery): Metadata {
+  return delivery.providerMetadata ?? {}
+}
+
+function openIncidents(metadata: Metadata): OpenIncident[] {
+  return Array.isArray(metadata.encryptedSigningSecret) ? metadata.encryptedSigningSecret : []
+}
+
+function withIncidents(
+  metadata: Metadata,
+  incidents: OpenIncident[],
+  stateWhenNone: Exclude<PagerDutyState, 'open'>
+): Metadata {
+  const { encryptedSigningSecret: _incidents, ...rest } = metadata
+  return incidents.length > 0
+    ? { ...rest, encryptedSigningSecret: incidents, pagerDutyState: 'open' }
+    : { ...rest, pagerDutyState: stateWhenNone }
+}
+
+function summaryOf(metadata: Metadata): PagerDutySummary | undefined {
+  return metadata.pagerDutySummary as PagerDutySummary | undefined
 }
 
 function readTarget(encryptedKey: unknown, region: unknown): PagerDutyTarget {
@@ -48,10 +80,10 @@ function readTarget(encryptedKey: unknown, region: unknown): PagerDutyTarget {
     })
   }
   try {
-    return { region, routingKey: decryptSecret(encryptedKey) }
+    return { routingKey: decryptSecret(encryptedKey), region }
   } catch {
     throw new PagerDutyApiError(
-      'The PagerDuty integration key could not be decrypted. Enter it again on the destination.',
+      'The PagerDuty integration key could not be decrypted. Enter it again.',
       { retryable: false }
     )
   }
@@ -64,8 +96,21 @@ function destinationTarget(destination: AlertDestination): PagerDutyTarget {
   )
 }
 
-const incidentTarget = (metadata: Record<string, unknown>) =>
-  readTarget(metadata.encryptedSigningSecret, metadata.pagerDutyRegion)
+/** Encrypting a key twice gives two values, so compare what is inside. */
+function isAt(incident: OpenIncident, target: PagerDutyTarget): boolean {
+  if (incident.region !== target.region) return false
+  try {
+    return decryptSecret(incident.key) === target.routingKey
+  } catch {
+    return false
+  }
+}
+
+/** Pages are given up after a while, counted from the last time someone pressed Retry. */
+function isTooOld(delivery: AlertDelivery): boolean {
+  const retriedAt = Date.parse(String(metadataOf(delivery).pagerDutyRetriedAt ?? '')) || 0
+  return Date.now() - Math.max(delivery.createdAt.getTime(), retriedAt) >= DELIVERY_MAX_AGE_MS
+}
 
 export async function sendPagerDutyDestinationAlert(input: {
   delivery: AlertDelivery
@@ -77,40 +122,66 @@ export async function sendPagerDutyDestinationAlert(input: {
   requireClaimedAt: (delivery: AlertDelivery) => Date
 }): Promise<void> {
   const { delivery, destination, event } = input
-  if (Date.now() - delivery.createdAt.getTime() >= DELIVERY_MAX_AGE_MS) {
+  if (isTooOld(delivery)) {
     throw new PagerDutyApiError('PagerDuty delivery abandoned after 7 days of failed attempts.', {
       retryable: false,
     })
   }
   const target = destinationTarget(destination)
   const claimedAt = input.requireClaimedAt(delivery)
-  const previous = metadataOf(delivery)
-  const mayAlreadyBeOpen = previous.pagerDutyState === 'open'
-  if (mayAlreadyBeOpen) await closeUnderPreviousKey(previous, target, event.id)
-
-  const metadata: Record<string, unknown> = {
-    ...previous,
-    resolvedType: 'pagerduty',
-    destinationName: destination.name,
-    pagerDutyRegion: target.region,
-    encryptedSigningSecret: destination.encryptedSigningSecret,
-    pagerDutyState: 'open' satisfies PagerDutyState,
+  const incident: OpenIncident = {
+    key: destination.encryptedSigningSecret ?? '',
+    region: target.region,
+    attempt: randomUUID(),
   }
+
   // Written before the request: if this process dies or the answer gets lost, resolving the alert
   // still knows there may be an incident to close.
-  const recorded = await alertDeliveryRepository.recordAttempt(delivery.id, claimedAt, metadata)
-  if (!recorded) {
-    throw new PagerDutyApiError('Alert incident resolved before delivery.', { retryable: false })
+  let mayAlreadyBeOpen = false
+  const recorded = await alertDeliveryRepository.recordAttempt(
+    delivery.id,
+    claimedAt,
+    (current) => {
+      const elsewhere = openIncidents(current).filter((other) => !isAt(other, target))
+      mayAlreadyBeOpen = elsewhere.length < openIncidents(current).length
+      const known = { ...current, resolvedType: 'pagerduty', destinationName: destination.name }
+      return withIncidents(known, [...elsewhere, incident], 'not_triggered')
+    }
+  )
+  if (!recorded) throw new PagerDutyApiError(RESOLVED_BEFORE_DELIVERY, { retryable: false })
+  delivery.providerMetadata = recorded
+
+  // This attempt may have opened an incident after it was closed, or after someone pressed Retry
+  // and that attempt ended first. Whatever happened meanwhile, have it closed with the alert.
+  const keepOpen = async () => {
+    await alertDeliveryRepository.updateProviderMetadata(delivery.id, (current) =>
+      openIncidents(current).some((other) => isAt(other, target))
+        ? current
+        : withIncidents(current, [...openIncidents(current), incident], 'not_triggered')
+    )
+    await alertDeliveryRepository.rearmPagerDutyResolution(event.id)
   }
-  delivery.providerMetadata = metadata
 
   let result: Awaited<ReturnType<typeof sendPagerDutyEvent>>
   try {
-    result = await sendPagerDutyEvent(target, buildPagerDutyTrigger(input))
+    result = await sendPagerDutyEvent(
+      target,
+      buildPagerDutyTrigger({ ...input, summary: summaryOf(recorded) })
+    )
   } catch (error) {
-    if (error instanceof PagerDutyApiError && !error.ambiguous && !mayAlreadyBeOpen) {
-      delivery.providerMetadata = closedMetadata(metadata, 'not_triggered')
-      await alertDeliveryRepository.updateProviderMetadata(delivery.id, delivery.providerMetadata)
+    if (!(error instanceof PagerDutyApiError)) throw error
+    if (error.ambiguous) await keepOpen()
+    else if (!mayAlreadyBeOpen) {
+      const updated = await alertDeliveryRepository.updateProviderMetadata(
+        delivery.id,
+        (current) => {
+          const others = openIncidents(current).filter((o) => o.attempt !== incident.attempt)
+          return others.length === openIncidents(current).length
+            ? current
+            : withIncidents(current, others, 'not_triggered')
+        }
+      )
+      if (updated) delivery.providerMetadata = updated
     }
     throw error
   }
@@ -119,77 +190,138 @@ export async function sendPagerDutyDestinationAlert(input: {
     delivery.id,
     {
       externalIdentifier: pagerDutyDedupKey(event.id),
-      providerMetadata: { ...metadata, httpStatus: result.httpStatus },
+      providerMetadata: { ...recorded, httpStatus: result.httpStatus },
     },
     claimedAt
   )
   if (!marked) {
-    // Someone retried this delivery by hand meanwhile. If the alert was resolved in between,
-    // this trigger may have come last, so have the incident closed once more.
-    await alertDeliveryRepository.updateProviderMetadata(delivery.id, metadata)
-    await alertDeliveryRepository.rearmPagerDutyResolutions({ alertEventId: event.id })
+    await keepOpen()
     throw new PagerDutyApiError('Alert delivery claim was lost before it could be completed.', {
       retryable: false,
     })
   }
 }
 
-/** An earlier attempt without a clear answer went to a key that has been replaced since. */
-async function closeUnderPreviousKey(
-  metadata: Record<string, unknown>,
-  next: PagerDutyTarget,
-  alertEventId: string
-): Promise<void> {
-  try {
-    const previous = incidentTarget(metadata)
-    if (previous.region === next.region && previous.routingKey === next.routingKey) return
-    await sendResolve(previous, alertEventId)
-  } catch (error) {
-    // A key that no longer works must not stop the page to the new one.
-    if (error instanceof PagerDutyApiError && !error.retryable) return
-    throw error
-  }
-}
-
-function sendResolve(target: PagerDutyTarget, alertEventId: string) {
-  return sendPagerDutyEvent(target, {
-    event_action: 'resolve',
-    dedup_key: pagerDutyDedupKey(alertEventId),
-  })
+/** The one that asks for the longest wait. */
+function laterFailure(
+  a: PagerDutyApiError | null,
+  b: PagerDutyApiError | null
+): PagerDutyApiError | null {
+  if (!a || !b) return a ?? b
+  return (b.rateLimitResetAt?.getTime() ?? 0) > (a.rateLimitResetAt?.getTime() ?? 0) ? b : a
 }
 
 /**
  * Closes the PagerDuty incidents of a resolved alert. Runs from the durable resolution outbox
- * (alert-resolution.ts) and looks at nothing but the delivery, so it also works after the rule or
- * destination was edited, disabled, deleted or paused, and after the plan stopped including
+ * (alert-resolution.ts) and looks at nothing but the deliveries, so it also works after the rule
+ * or destination was edited, disabled, deleted or paused, and after the plan stopped including
  * PagerDuty. Returns the error to retry for; other failures end up in the delivery history.
  */
 export async function resolvePagerDutyIncidents(
-  event: Pick<AlertEvent, 'id'>,
+  event: Pick<AlertEvent, 'id' | 'organizationId'>,
   options: { lastAttempt: boolean }
 ): Promise<PagerDutyApiError | null> {
   let failure: PagerDutyApiError | null = null
   for (const delivery of await alertDeliveryRepository.listByEvent(event.id)) {
-    const metadata = metadataOf(delivery)
-    if (metadata.pagerDutyState !== ('open' satisfies PagerDutyState)) continue
-    let outcome: Record<string, unknown>
+    await handSummaryOn(delivery)
+    failure = laterFailure(failure, await closeIncidents(delivery, options))
+
+    // The last alert of a summary to be resolved closes it.
+    const { pagerDutySummaryEventId: summaryEventId } = metadataOf(delivery)
+    if (typeof summaryEventId !== 'string') continue
+    const summary = await alertDeliveryRepository.findByEventAndTarget(
+      summaryEventId,
+      delivery.channelType,
+      delivery.target
+    )
+    if (summary) failure = laterFailure(failure, await closeIncidents(summary, options))
+  }
+  return failure
+}
+
+/** A summary that never went out must not be lost because its own alert was resolved. */
+async function handSummaryOn(delivery: AlertDelivery): Promise<void> {
+  const summary = summaryOf(metadataOf(delivery))
+  if (!summary || delivery.status !== 'failed' || delivery.lastError !== RESOLVED_BEFORE_DELIVERY) {
+    return
+  }
+  const firing = await alertEventRepository.findStillFiring(
+    summary.eventIds,
+    delivery.organizationId
+  )
+  while (firing.length > 0) {
+    const queues = [...new Set(firing.map((event) => event.queueName))]
+    const next = firing.shift()
+    if (!next) return
+    const coveredEventIds = firing.map((event) => event.id)
+    const moved = await alertDeliveryRepository.movePagerDutySummary({
+      fromId: delivery.id,
+      toEventId: next.id,
+      target: delivery.target,
+      summary:
+        firing.length > 0
+          ? {
+              count: firing.length + 1,
+              atLeast: summary.atLeast,
+              queues,
+              eventIds: coveredEventIds,
+            }
+          : null,
+      coveredEventIds,
+    })
+    if (!moved) continue
+    // What an unclear attempt may have opened for the old summary is now closed on its own.
+    const { pagerDutySummary: _moved, ...rest } = metadataOf(delivery)
+    delivery.providerMetadata = rest
+    return
+  }
+}
+
+async function closeIncidents(
+  delivery: AlertDelivery,
+  options: { lastAttempt: boolean }
+): Promise<PagerDutyApiError | null> {
+  const metadata = metadataOf(delivery)
+  const incidents = openIncidents(metadata)
+  if (incidents.length === 0) return null
+  const summary = summaryOf(metadata)
+  if (summary) {
+    const firing = await alertEventRepository.findStillFiring(
+      [delivery.alertEventId, ...summary.eventIds],
+      delivery.organizationId
+    )
+    if (firing.length > 0) return null
+  }
+
+  let failure: PagerDutyApiError | null = null
+  for (const incident of incidents) {
+    let resolveError: string | null = null
     try {
-      await sendResolve(incidentTarget(metadata), event.id)
-      outcome = closedMetadata(metadata, 'resolved')
+      await sendPagerDutyEvent(readTarget(incident.key, incident.region), {
+        event_action: 'resolve',
+        dedup_key: pagerDutyDedupKey(delivery.alertEventId),
+      })
     } catch (error) {
       if (!(error instanceof PagerDutyApiError)) throw error
       if (error.retryable && !options.lastAttempt) {
-        failure = error
+        failure = laterFailure(failure, error)
         continue
       }
-      outcome = closedMetadata(metadata, 'resolve_failed', { pagerDutyResolveError: error.message })
+      resolveError = error.message
       console.error('[pagerduty] Could not close an incident:', {
-        alertEventId: event.id,
+        alertEventId: delivery.alertEventId,
         deliveryId: delivery.id,
         httpStatus: error.httpStatus,
       })
     }
-    await alertDeliveryRepository.updateProviderMetadata(delivery.id, outcome)
+    await alertDeliveryRepository.updateProviderMetadata(delivery.id, (current) => {
+      const noted = resolveError ? { ...current, pagerDutyResolveError: resolveError } : current
+      return withIncidents(
+        noted,
+        openIncidents(current).filter((other) => other.attempt !== incident.attempt),
+        'pagerDutyResolveError' in noted ? 'resolve_failed' : 'resolved'
+      )
+    })
   }
   return failure
 }

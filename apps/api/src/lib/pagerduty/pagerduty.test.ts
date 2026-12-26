@@ -30,6 +30,7 @@ import {
   syncLinearIssuesForResolvedEvents,
 } from '../alert-resolution'
 import { sanitizeDeliveryProviderMetadata } from '../alert-webhook-channels'
+import { __settledFailedJobsTestUtils } from '../settled-failed-jobs'
 import { sendPagerDutyTest } from './alerts'
 import { buildPagerDutyTrigger, pagerDutyDedupKey } from './event'
 
@@ -37,6 +38,7 @@ const ORG_ID = 'pagerduty-org'
 const ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 const KEY = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
 const OTHER_KEY = 'ffffffffffffffffffffffffffff9999'
+const THIRD_KEY = 'eeeeeeeeeeeeeeeeeeeeeeeeeeee7777'
 const HOSTS: Record<string, 'us' | 'eu'> = {
   'https://events.pagerduty.com/v2/enqueue': 'us',
   'https://events.eu.pagerduty.com/v2/enqueue': 'eu',
@@ -79,6 +81,11 @@ const reply =
   (status: number, body: unknown = {}, headers: Record<string, string> = {}): Reply =>
   () =>
     Response.json(body, { status, headers })
+
+const accept: Reply = (_event, take) => {
+  take()
+  return accepted()
+}
 
 /** PagerDuty takes the event, but the answer never arrives. */
 const acceptThenHang: Reply = async (_event, accept) => {
@@ -401,19 +408,439 @@ describe('PagerDuty alerts', () => {
       expect(await deliveryOf(event)).toMatchObject({ status: 'failed', nextRetryAt: null })
     })
 
-    it('closes the incident under the old key when the key was replaced between attempts', async () => {
+    it('pages under a new key or region even while the old one keeps failing', async () => {
       shortTimeouts()
+      const destination = await createDestination()
+      const { event } = await fire(destination)
+      const change = async (signingSecret: string, region: 'us' | 'eu') => {
+        await alertDestinationRepository.update(destination.id, ORG_ID, {
+          signingSecret,
+          config: { region },
+        })
+        await makeDue(event)
+        await deliver(event)
+      }
       script = [acceptThenHang]
+      await deliver(event)
+      // US answers nothing useful any more; EU works after one more unclear answer.
+      script = [acceptThenHang]
+      await change(KEY, 'eu')
+      script = [acceptThenHang]
+      await change(OTHER_KEY, 'eu')
+      await change(THIRD_KEY, 'us')
+
+      expect(actions()).toEqual(['trigger', 'trigger', 'trigger', 'trigger'])
+      expect((await deliveryOf(event)).status).toBe('delivered')
+      expect(openIncidents.size).toBe(4)
+      const shown = JSON.stringify(sanitizeDeliveryProviderMetadata(await stateOf(event)))
+      for (const key of [KEY, OTHER_KEY, THIRD_KEY]) {
+        expect(JSON.stringify(await stateOf(event))).not.toContain(key)
+      }
+      expect(shown).not.toContain('v1')
+      expect(shown).not.toContain('"key"')
+
+      // One of the four cannot be closed yet; the others must not wait or be sent again for it.
+      script = [reply(503)]
+      expect(await resolve(event)).toEqual({ failedEventIds: [event.id] })
+      expect(openIncidents.size).toBe(1)
+      await makeDue(event)
+      await syncLinearIssuesForResolvedEvents([event])
+      expect(openIncidents.size).toBe(0)
+      expect(received.filter((item) => item.event_action === 'resolve')).toHaveLength(5)
+      expect(await stateOf(event)).toMatchObject({ pagerDutyState: 'resolved' })
+      expect((await stateOf(event)).encryptedSigningSecret).toBeUndefined()
+    })
+
+    it('does not claim an incident for a new key that was rejected', async () => {
+      script = [reply(503)]
       const destination = await createDestination()
       const { event } = await fire(destination)
       await deliver(event)
       await alertDestinationRepository.update(destination.id, ORG_ID, { signingSecret: OTHER_KEY })
       await makeDue(event)
+      script = [reply(400)]
       await deliver(event)
+      await resolve(event)
+      // Only the first key may have an incident.
+      expect(received.filter((item) => item.event_action === 'resolve')).toEqual([
+        expect.objectContaining({ routing_key: KEY }),
+      ])
+      expect((await stateOf(event)).pagerDutyState).toBe('resolved')
+    })
 
-      expect(openIncidents).toEqual(new Set([`us:${OTHER_KEY}:durabull-${event.id}`]))
+    it.each([
+      ['the same key', KEY, 429],
+      ['the same key', KEY, 400],
+      ['another key', OTHER_KEY, 429],
+      ['another key', OTHER_KEY, 400],
+      ['another key', OTHER_KEY, 202],
+      ['another key', OTHER_KEY, 503],
+    ])('keeps what a manual retry with %s opened when the slow first attempt ends', async (_name, key, status) => {
+      const destination = await createDestination()
+      const { event } = await fire(destination)
+      const first = Promise.withResolvers<void>()
+      script = [
+        async (_event, accept) => {
+          await first.promise
+          if (status === 202 || status === 503) accept()
+          return Response.json({}, { status })
+        },
+      ]
+      const slow = deliver(event)
+      while (received.length === 0) await Bun.sleep(5)
+      await alertDestinationRepository.update(destination.id, ORG_ID, { signingSecret: key })
+      const { id } = await deliveryOf(event)
+      await alertDeliveryRepository.resetForRetry(id, event.id)
+      await processAlertDeliveries(event, connection, 'Rule', { deliveryId: id })
+      expect((await deliveryOf(event)).status).toBe('delivered')
+      first.resolve()
+      await slow
+
+      expect((await deliveryOf(event)).status).toBe('delivered')
+      expect(openIncidents.has(`us:${key}:${pagerDutyDedupKey(event.id)}`)).toBe(true)
       await resolve(event)
       expect(openIncidents.size).toBe(0)
+      expect((await stateOf(event)).pagerDutyState).toBe('resolved')
+    })
+
+    it('closes an incident whose slow trigger arrived after the alert was resolved', async () => {
+      const { event } = await fire(await createDestination())
+      const first = Promise.withResolvers<void>()
+      script = [
+        async (_event, accept) => {
+          await first.promise
+          accept()
+          return accepted()
+        },
+      ]
+      const slow = deliver(event)
+      while (received.length === 0) await Bun.sleep(5)
+      const { id } = await deliveryOf(event)
+      await alertDeliveryRepository.resetForRetry(id, event.id)
+      await resolve(event)
+      first.resolve()
+      await slow
+      expect(openIncidents.size).toBe(1)
+      await syncLinearIssuesForResolvedEvents([event])
+      expect(openIncidents.size).toBe(0)
+    })
+
+    it('works again after a manual retry on day 8, including its own retries', async () => {
+      const destination = await createDestination()
+      const { event } = await fire(destination)
+      script = [reply(400)]
+      await deliver(event)
+      const db = await getDb()
+      await db
+        .update(alertDelivery)
+        .set({ createdAt: new Date(Date.now() - 8 * 24 * 60 * 60_000) })
+        .where(eq(alertDelivery.alertEventId, event.id))
+      const { id } = await deliveryOf(event)
+      await alertDeliveryRepository.resetForRetry(id, event.id)
+      script = [reply(503)]
+      await processAlertDeliveries(event, connection, 'Rule', { deliveryId: id })
+      expect((await deliveryOf(event)).nextRetryAt).toBeInstanceOf(Date)
+      await makeDue(event)
+      await deliver(event)
+      expect((await deliveryOf(event)).status).toBe('delivered')
+    })
+
+    it('honours a Retry-After date', async () => {
+      const at = new Date(Date.now() + 10 * 60_000)
+      script = [reply(429, {}, { 'retry-after': at.toUTCString() })]
+      const { event } = await fire(await createDestination())
+      await deliver(event)
+      const wait = ((await deliveryOf(event)).nextRetryAt?.getTime() ?? 0) - at.getTime()
+      expect(Math.abs(wait)).toBeLessThan(5_000)
+    })
+  })
+
+  describe('failed-job rules', () => {
+    const DAY = 24 * 60 * 60_000
+    type Job = { id: string; finishedOn: number }
+
+    async function setUp(
+      channels: Array<Record<string, unknown>>,
+      options: { config?: Record<string, unknown>; createdAt?: Date } = {}
+    ) {
+      let rule = await alertRuleRepository.create({
+        organizationId: ORG_ID,
+        connectionId: connection.id,
+        queueName: null,
+        name: 'Failed jobs',
+        type: 'job_failed',
+        config: options.config ?? {},
+        notificationChannels: channels,
+        cooldownMinutes: 30,
+      })
+      const db = await getDb()
+      const createdAt = options.createdAt ?? new Date(Date.now() - DAY)
+      await db.update(alertRule).set({ createdAt }).where(eq(alertRule.id, rule.id))
+      await db.update(alertDestination).set({ createdAt })
+      rule = (await alertRuleRepository.findById(rule.id, ORG_ID)) ?? rule
+      const queueOf = (jobs: Job[]) => ({
+        getRanges: async (_types: string[], start: number, end: number) =>
+          jobs.slice(start, end + 1).map((job) => job.id),
+        getJob: async (id: string) => ({
+          ...jobs.find((job) => job.id === id),
+          failedReason: 'secret card 4111',
+        }),
+      })
+      return {
+        rule,
+        scan: async (queues: Record<string, Job[]>) => {
+          const pages = __alertMonitorTestUtils.createPagerDutyPages()
+          await Promise.all(
+            Object.entries(queues).map(([name, jobs]) =>
+              __alertMonitorTestUtils.scanFailedJobsAndMaybeAlert(
+                rule,
+                queueOf(jobs) as never,
+                connection,
+                name,
+                undefined,
+                pages
+              )
+            )
+          )
+          await __alertMonitorTestUtils.finishPagerDutyPages(pages, connection)
+        },
+        rows: async () => {
+          const events = await db
+            .select()
+            .from(alertEvent)
+            .where(eq(alertEvent.alertRuleId, rule.id))
+          const deliveries = await db.select().from(alertDelivery)
+          return { events, deliveries }
+        },
+      }
+    }
+
+    const jobs = (count: number, ageMs = 0, prefix = 'job') =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `${prefix}-${index}`,
+        finishedOn: Date.now() - ageMs - index,
+      }))
+    const to = (destination: AlertDestination, extra = {}) => ({
+      type: 'destination',
+      destinationId: destination.id,
+      ...extra,
+    })
+    const triggers = () => received.filter((item) => item.event_action === 'trigger')
+    const resolveAll = async (events: AlertEvent[]) => {
+      const resolved = await alertEventRepository.resolveMany(
+        events.map((event) => event.id),
+        ORG_ID
+      )
+      await syncLinearIssuesForResolvedEvents(resolved)
+    }
+
+    it('does not page for jobs that failed before the rule existed, and says why', async () => {
+      const destination = await createDestination()
+      const { scan, rows } = await setUp([to(destination)])
+      await scan({ emails: [...jobs(2), ...jobs(98, 20 * DAY, 'old')] })
+
+      expect(triggers()).toHaveLength(2)
+      const { events, deliveries } = await rows()
+      // The alerts themselves are recorded as before.
+      expect(events).toHaveLength(100)
+      const leftOut = deliveries.filter((row) => row.status !== 'delivered')
+      expect(leftOut).toHaveLength(98)
+      for (const row of leftOut) {
+        expect(row).toMatchObject({
+          status: 'failed',
+          nextRetryAt: null,
+          lastError: expect.stringContaining('failed before this alert rule was created'),
+          providerMetadata: { pagerDutyState: 'left_out', destinationName: 'On-call' },
+        })
+      }
+      expect(events.filter((event) => event.notificationSentAt)).toHaveLength(2)
+      await resolveAll(events)
+      expect(openIncidents.size).toBe(0)
+      expect(received.filter((item) => item.event_action === 'resolve')).toHaveLength(2)
+    })
+
+    it('does not page for jobs that failed before the destination was added', async () => {
+      const destination = await createDestination()
+      const { scan, rows } = await setUp([
+        to(destination, { addedAt: new Date(Date.now() - 60_000).toISOString() }),
+      ])
+      await scan({ emails: [...jobs(1), ...jobs(3, 60 * 60_000, 'earlier')] })
+      expect(triggers()).toHaveLength(1)
+      const errors = (await rows()).deliveries.flatMap((row) => row.lastError ?? [])
+      expect(errors).toHaveLength(3)
+      expect(errors[0]).toContain('before PagerDuty was added to this rule')
+    })
+
+    it('lets someone page for a left-out job by hand', async () => {
+      const destination = await createDestination()
+      const { scan, rows } = await setUp([to(destination)])
+      await scan({ emails: jobs(1, 20 * DAY) })
+      expect(received).toHaveLength(0)
+      const { events, deliveries } = await rows()
+      const [event, delivery] = [events[0], deliveries[0]]
+      if (!event || !delivery) throw new Error('missing')
+      await alertDeliveryRepository.resetForRetry(delivery.id, event.id)
+      await processAlertDeliveries(event, connection, 'Rule', { deliveryId: delivery.id })
+      expect((await deliveryOf(event)).status).toBe('delivered')
+      await resolve(event)
+      expect(openIncidents.size).toBe(0)
+    })
+
+    it('bounds the pages of a poll across all queues and counts the rest honestly', async () => {
+      const destination = await createDestination()
+      const { scan, rows } = await setUp([to(destination)])
+      await scan({ emails: jobs(40), billing: jobs(22, 0, 'bill'), reports: jobs(10, 0, 'rep') })
+
+      expect(triggers()).toHaveLength(6)
+      const summary = triggers().at(-1)
+      expect(summary?.payload?.summary).toBe('[Production Redis] 67 more jobs failed in 3 queues')
+      expect(summary?.payload?.custom_details).toMatchObject({ failed_jobs: 67 })
+      expect(JSON.stringify(received)).not.toContain('4111')
+      const { events, deliveries } = await rows()
+      expect(events).toHaveLength(72)
+      expect(deliveries.filter((row) => row.status === 'delivered')).toHaveLength(6)
+      const covered = deliveries.filter((row) => row.status === 'failed')
+      expect(covered).toHaveLength(66)
+      expect(covered[0]?.lastError).toContain('one summary page for 67 failed jobs')
+
+      // The same jobs do not page again, also not in a new process.
+      __settledFailedJobsTestUtils.scans.clear()
+      await scan({ emails: jobs(40), billing: jobs(22, 0, 'bill'), reports: jobs(10, 0, 'rep') })
+      expect(triggers()).toHaveLength(6)
+    })
+
+    it('says "at least" when the scan stopped at its limit', async () => {
+      const { scan } = await setUp([to(await createDestination())], {
+        config: { maxIssuesPerPoll: 10 },
+      })
+      await scan({ emails: jobs(50) })
+      expect(triggers().at(-1)?.payload?.summary).toBe(
+        '[Production Redis] At least 5 more jobs failed in emails'
+      )
+    })
+
+    it('pages normally for six jobs instead of summarising one', async () => {
+      const { scan } = await setUp([to(await createDestination())])
+      await scan({ emails: jobs(6) })
+      expect(triggers()).toHaveLength(6)
+      expect(triggers().at(-1)?.payload?.summary).toContain('Job job-5 failed in emails')
+    })
+
+    it('counts each PagerDuty destination on its own and leaves other channels alone', async () => {
+      const [a, b] = [await createDestination(), await createDestination({ name: 'Second' })]
+      const { scan, rows } = await setUp([
+        to(a),
+        to(b, { addedAt: new Date(Date.now() + 1000).toISOString() }),
+        { type: 'linear', target: 'org-default' },
+      ])
+      await scan({ emails: [...jobs(10), ...jobs(10, 20 * DAY, 'old')] })
+      const { deliveries } = await rows()
+      expect(deliveries.filter((row) => row.channelType === 'linear')).toHaveLength(20)
+      expect(triggers()).toHaveLength(6)
+      expect(
+        deliveries.filter((row) => row.lastError?.includes('was added to this rule'))
+      ).toHaveLength(10 + 10)
+    })
+
+    it('closes the summary only when every job in it is resolved', async () => {
+      const { scan, rows } = await setUp([to(await createDestination())])
+      await scan({ emails: jobs(9) })
+      const { events, deliveries } = await rows()
+      const byId = new Map(events.map((event) => [event.id, event]))
+      const carrier = deliveries.find(
+        (row) => (row.providerMetadata as Record<string, unknown>).pagerDutySummary
+      )
+      const covered = deliveries.filter((row) => row.status === 'failed')
+      const eventsOf = (rows: AlertDelivery[]) =>
+        rows.flatMap((row) => byId.get(row.alertEventId) ?? [])
+      if (!carrier) throw new Error('no summary')
+      const summaryIncident = `us:${KEY}:${pagerDutyDedupKey(carrier.alertEventId)}`
+
+      await resolveAll(eventsOf([carrier]))
+      await resolveAll(eventsOf(covered.slice(0, 2)))
+      expect(openIncidents.has(summaryIncident)).toBe(true)
+      // The hourly and retention clean-ups must not lose it either.
+      await (await getDb())
+        .update(alertEvent)
+        .set({ firedAt: new Date(Date.now() - 100 * DAY) })
+        .where(eq(alertEvent.id, carrier.alertEventId))
+      await alertEventRepository.deleteOlderThan(90)
+      script = [reply(503)]
+      const last = eventsOf(covered.slice(2))
+      await resolveAll(last)
+      expect(openIncidents.has(summaryIncident)).toBe(true)
+      for (const event of last) {
+        await makeDue(event)
+        await syncLinearIssuesForResolvedEvents([event])
+      }
+      expect(openIncidents.has(summaryIncident)).toBe(false)
+    })
+
+    it('still sends the summary when its first job is resolved before it went out', async () => {
+      const { scan, rows } = await setUp([to(await createDestination())])
+      script = [...Array(5).fill(accept), acceptThenHang]
+      shortTimeouts()
+      await scan({ emails: jobs(9) })
+      const { events, deliveries } = await rows()
+      const carrier = deliveries.find(
+        (row) => (row.providerMetadata as Record<string, unknown>).pagerDutySummary
+      )
+      const event = events.find((item) => item.id === carrier?.alertEventId)
+      if (!event) throw new Error('no summary')
+      await makeDue(event)
+      await resolve(event)
+      // The unclear first summary is closed, and a new one for the other three is waiting.
+      await __alertMonitorTestUtils.processDueAlertDeliveries()
+      expect(triggers()).toHaveLength(7)
+      expect(triggers().at(-1)?.payload?.summary).toBe(
+        '[Production Redis] 3 more jobs failed in emails'
+      )
+      expect(openIncidents.size).toBe(6)
+      await resolveAll((await rows()).events)
+      for (const item of events) {
+        await makeDue(item)
+      }
+      expect(openIncidents.size).toBe(0)
+    })
+
+    it('bounds pages an older release refused, too', async () => {
+      const destination = await createDestination()
+      const { rule, rows } = await setUp([to(destination)])
+      for (const job of [...jobs(9), ...jobs(3, 20 * DAY, 'old')]) {
+        const event = await alertEventRepository.create({
+          alertRuleId: rule.id,
+          organizationId: ORG_ID,
+          connectionId: connection.id,
+          queueName: 'emails',
+          type: 'job_failed',
+          status: 'firing',
+          summary: 'Job failed',
+          context: { jobId: job.id },
+          dedupeKey: job.id,
+          firedAt: new Date(job.finishedOn),
+        })
+        await alertDeliveryRepository.enqueueMany([
+          {
+            alertEventId: event.id,
+            organizationId: ORG_ID,
+            channelType: 'destination',
+            target: `destination:${destination.id}`,
+            providerMetadata: { type: 'destination', destinationId: destination.id },
+          },
+        ])
+      }
+      await (await getDb()).update(alertDelivery).set({
+        status: 'failed',
+        lastError: 'Destination "On-call" has an unknown type: pagerduty',
+      })
+      __alertMonitorTestUtils.allowPagerDutyRecovery()
+      await __alertMonitorTestUtils.runCleanup()
+      await __alertMonitorTestUtils.processDueAlertDeliveries()
+      expect(triggers()).toHaveLength(6)
+      expect(triggers().some((item) => item.payload?.summary.includes('4 more jobs'))).toBe(true)
+      expect(
+        (await rows()).deliveries.filter((row) => row.lastError?.includes('unknown type'))
+      ).toHaveLength(3)
     })
   })
 
@@ -568,6 +995,26 @@ describe('PagerDuty alerts', () => {
       expect((await readEvent(event)).linearResolutionSyncPending).toBe(false)
     })
 
+    it('waits for the longest rate limit when several incidents fail to close', async () => {
+      const [a, b] = [await createDestination(), await createDestination({ name: 'Second' })]
+      const { event } = await fire(a)
+      await alertDeliveryRepository.enqueueMany([
+        {
+          alertEventId: event.id,
+          organizationId: ORG_ID,
+          channelType: 'destination',
+          target: `destination:${b.id}`,
+          providerMetadata: { type: 'destination', destinationId: b.id },
+        },
+      ])
+      await deliver(event)
+      script = [reply(429, {}, { 'retry-after': '600' }), reply(500)]
+      const before = Date.now()
+      await resolve(event)
+      const retryAt = (await readEvent(event)).linearResolutionRetryAt?.getTime() ?? 0
+      expect(retryAt).toBeGreaterThanOrEqual(before + 600_000)
+    })
+
     it('keeps retrying PagerDuty when Linear is gone for good', async () => {
       const { event } = await fire(await createDestination())
       await deliver(event)
@@ -605,6 +1052,7 @@ describe('PagerDuty alerts', () => {
         .update(alertEvent)
         .set({ linearResolutionSyncPending: false, linearResolutionRetryAt: null })
         .where(eq(alertEvent.id, event.id))
+      __alertMonitorTestUtils.allowPagerDutyRecovery()
       await __alertMonitorTestUtils.runCleanup()
       expect(openIncidents.size).toBe(0)
     })
@@ -617,7 +1065,8 @@ describe('PagerDuty alerts', () => {
         status: 'failed',
         lastError: 'Destination "On-call" has an unknown type: pagerduty',
       })
-      expect(await alertDeliveryRepository.requeueUnknownPagerDutyDeliveries()).toBe(1)
+      __alertMonitorTestUtils.allowPagerDutyRecovery()
+      await __alertMonitorTestUtils.runCleanup()
       await deliver(firing.event)
       await deliver(resolved.event)
       expect(received.map((item) => item.dedup_key)).toEqual([pagerDutyDedupKey(firing.event.id)])
@@ -692,7 +1141,9 @@ describe('PagerDuty alerts', () => {
       await deliver(event)
       const metadata = await stateOf(event)
       expect(JSON.stringify([destination, metadata])).not.toContain(KEY)
-      expect(metadata.encryptedSigningSecret).toBe(destination.encryptedSigningSecret)
+      expect(metadata.encryptedSigningSecret).toMatchObject([
+        { key: destination.encryptedSigningSecret, region: 'us' },
+      ])
       expect(JSON.stringify(sanitizeDeliveryProviderMetadata(metadata))).not.toContain(
         String(destination.encryptedSigningSecret)
       )
@@ -722,10 +1173,6 @@ describe('PagerDuty alerts', () => {
     })
 
     it('tries again when closing fails, and says so when it keeps failing', async () => {
-      const accept: Reply = (_event, take) => {
-        take()
-        return accepted()
-      }
       script = [accept, reply(500)]
       await sendPagerDutyTest(await createDestination(), settingsUrl)
       expect(actions()).toEqual(['trigger', 'resolve', 'resolve'])

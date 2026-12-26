@@ -190,6 +190,8 @@ function DeliveryRow({
       : typeof delivery.providerMetadata?.url === 'string'
         ? delivery.providerMetadata.url
         : delivery.target
+  // Left out on purpose, which is not an error.
+  const isLeftOut = delivery.providerMetadata?.pagerDutyState === 'left_out'
 
   return (
     <li className="rounded-lg border bg-card p-3">
@@ -197,8 +199,11 @@ function DeliveryRow({
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{CHANNEL_LABELS[delivery.channelType]}</span>
-            <Badge variant={DELIVERY_STATUS_VARIANT[delivery.status]} className="capitalize">
-              {delivery.status}
+            <Badge
+              variant={isLeftOut ? 'outline' : DELIVERY_STATUS_VARIANT[delivery.status]}
+              className="capitalize"
+            >
+              {isLeftOut ? 'not paged' : delivery.status}
             </Badge>
             {typeof delivery.attemptCount === 'number' && delivery.attemptCount > 0 ? (
               <span className="text-xs text-muted-foreground">
@@ -220,7 +225,7 @@ function DeliveryRow({
             ) : (
               <>
                 <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                Retry
+                {isLeftOut ? 'Page now' : 'Retry'}
               </>
             )}
           </Button>
@@ -245,7 +250,9 @@ function DeliveryRow({
         <p className="mt-2 text-xs text-muted-foreground">HTTP {httpStatus}</p>
       ) : null}
 
-      {delivery.lastError ? (
+      {isLeftOut && delivery.lastError ? (
+        <p className="mt-2 break-words text-xs text-muted-foreground">{delivery.lastError}</p>
+      ) : delivery.lastError ? (
         <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-status-danger/30 bg-status-danger/10 p-2 text-xs text-status-danger">
           {delivery.lastError}
         </pre>
@@ -268,7 +275,7 @@ function PagerDutyResolution({ metadata }: { metadata?: Record<string, unknown> 
   if (metadata?.pagerDutyState !== 'resolve_failed') return null
   return (
     <p className="mt-2 break-words text-xs text-status-danger">
-      The PagerDuty incident could not be closed. Resolve it in PagerDuty.
+      An incident may still be open in PagerDuty: closing it failed. Check there and resolve it.
       {typeof metadata.pagerDutyResolveError === 'string'
         ? ` ${metadata.pagerDutyResolveError}`
         : ''}

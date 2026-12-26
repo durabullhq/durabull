@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
   alertCheckCursorRepository,
   alertDeliveryRepository,
+  alertDestinationRepository,
   alertEventRepository,
   alertRuleRepository,
   alertWebhookDestination,
@@ -1605,5 +1606,59 @@ describe('alerts routes', () => {
     const body = (await response.json()) as { events: Array<{ id: string }> }
     expect(body.events).toHaveLength(1)
     expect(body.events[0]?.id).toBe(eventA.id)
+  })
+
+  it('remembers when a PagerDuty destination was added to a rule, whatever the client says', async () => {
+    const create = (name: string) =>
+      alertDestinationRepository.create({
+        organizationId: TEST_ORG_ID,
+        name,
+        type: 'pagerduty',
+        signingSecret: '0123456789abcdef0123456789abcdef',
+        config: { region: 'us' },
+      })
+    const first = await create('First')
+    const second = await create('Second')
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      queueName: 'email-send',
+      name: 'Failed jobs',
+      type: 'job_failed',
+      config: {},
+      notificationChannels: [{ type: 'destination', destinationId: first.id }],
+      cooldownMinutes: 30,
+    })
+    const app = await createAlertsRouteApp()
+    const patch = (ids: string[], extra = {}) =>
+      app.request(`/rules/${rule.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          notificationChannels: ids.map((destinationId) => ({
+            type: 'destination',
+            destinationId,
+            ...extra,
+          })),
+        }),
+      })
+    const save = async (ids: string[]) => {
+      const response = await patch(ids)
+      expect(response.status).toBe(200)
+      expect(await response.text()).not.toContain('addedAt')
+      const saved = await alertRuleRepository.findById(rule.id, TEST_ORG_ID)
+      return (saved?.notificationChannels ?? []) as Array<{
+        destinationId: string
+        addedAt?: string
+      }>
+    }
+
+    expect((await patch([second.id], { addedAt: '2000-01-01T00:00:00.000Z' })).status).toBe(400)
+    const before = Date.now()
+    const added = await save([first.id, second.id])
+    expect(added[0]?.addedAt).toBeUndefined()
+    expect(Date.parse(added[1]?.addedAt ?? '')).toBeGreaterThanOrEqual(before)
+
+    expect(await save([second.id, first.id])).toEqual([added[1], added[0]] as never)
   })
 })

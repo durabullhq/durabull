@@ -30,6 +30,21 @@ export function pagerDutyDedupKey(alertEventId: string): string {
   return `durabull-${alertEventId}`
 }
 
+/** One page for the failed jobs that are not paged one by one. */
+export interface PagerDutySummary {
+  count: number
+  /** The scan stopped at its limit, so there may be more. */
+  atLeast: boolean
+  queues: string[]
+  /** The other alerts in it. The incident stays open until all of them are resolved. */
+  eventIds: string[]
+}
+
+function summaryText({ count, atLeast, queues }: PagerDutySummary): string {
+  const where = queues.length === 1 ? queues[0] : `${queues.length} queues`
+  return `${atLeast ? 'At least ' : ''}${count} more ${count === 1 ? 'job' : 'jobs'} failed in ${where}`
+}
+
 /** One line, with connection strings and tokens removed. */
 function safeText(value: string, maxLength = MAX_FIELD_LENGTH): string {
   const singleLine = value.replace(/\s+/g, ' ').trim()
@@ -42,10 +57,12 @@ export function buildPagerDutyTrigger(input: {
   ruleName: string
   connectionName: string
   organizationSlug: string | null
+  summary?: PagerDutySummary
 }): PagerDutyTriggerEvent {
-  const { event } = input
+  const { event, summary } = input
   const connectionWide = event.type === 'redis_health'
-  const jobId = jobIdFromEventContext(event.context)
+  const jobId = summary ? null : jobIdFromEventContext(event.context)
+  const queue = summary && summary.queues.length > 1 ? null : event.queueName
   const urls = buildIncidentUrls({
     organizationSlug: input.organizationSlug,
     connectionId: event.connectionId,
@@ -56,13 +73,15 @@ export function buildPagerDutyTrigger(input: {
   })
   // A job's failure reason is written by the customer's worker and can quote job data, so it stays
   // in Durabull, one click away. The summary of a failed job would contain it.
-  const what =
-    event.type === 'job_failed'
+  const what = summary
+    ? summaryText(summary)
+    : event.type === 'job_failed'
       ? `Job ${jobId ?? 'unknown'} failed in ${event.queueName}`
       : event.summary
   const links = [{ href: urls.rule, text: 'Open the alert in Durabull' }]
   if (urls.job) links.push({ href: urls.job, text: 'Open the failed job in Durabull' })
-  else if (!connectionWide) links.push({ href: urls.incident, text: 'Open the queue in Durabull' })
+  else if (!connectionWide && queue)
+    links.push({ href: urls.incident, text: 'Open the queue in Durabull' })
 
   return {
     event_action: 'trigger',
@@ -78,14 +97,20 @@ export function buildPagerDutyTrigger(input: {
       source: safeText(input.connectionName) || 'Durabull',
       severity: pagerDutySeverity(event.type),
       timestamp: event.firedAt.toISOString(),
-      ...(connectionWide ? {} : { component: safeText(event.queueName) }),
+      ...(connectionWide || !queue ? {} : { component: safeText(queue) }),
       group: safeText(input.connectionName),
       class: event.type,
       custom_details: {
         rule: safeText(input.ruleName),
         connection: safeText(input.connectionName),
-        ...(connectionWide ? {} : { queue: safeText(event.queueName) }),
-        ...measurements(event.context),
+        ...(connectionWide || !queue ? {} : { queue: safeText(queue) }),
+        ...(summary
+          ? {
+              failed_jobs: summary.count,
+              failed_jobs_is_minimum: summary.atLeast,
+              queues: safeText(summary.queues.join(', '), PAGERDUTY_SUMMARY_MAX_LENGTH),
+            }
+          : measurements(event.context)),
         ...(jobId ? { job_id: safeText(jobId) } : {}),
         durabull_incident_id: event.id,
       },

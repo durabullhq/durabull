@@ -955,6 +955,27 @@ export const alertEventRepository = {
       .returning()
   },
 
+  /** Which of these alerts are still firing, in the given order. */
+  async findStillFiring(
+    ids: string[],
+    organizationId: string
+  ): Promise<Array<Pick<AlertEvent, 'id' | 'queueName'>>> {
+    if (ids.length === 0) return []
+    const db = await getDb()
+    const rows = await db
+      .select({ id: alertEvent.id, queueName: alertEvent.queueName })
+      .from(alertEvent)
+      .where(
+        and(
+          inArray(alertEvent.id, ids),
+          eq(alertEvent.organizationId, organizationId),
+          eq(alertEvent.status, 'firing')
+        )
+      )
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    return ids.flatMap((id) => byId.get(id) ?? [])
+  },
+
   async markNotificationSent(id: string): Promise<void> {
     const db = await getDb()
     await db
@@ -1174,6 +1195,12 @@ export const alertEventRepository = {
               NOT (
                 ${alertEvent.linearResolutionSyncPending} = true
                 OR ${legacyLinearResolutionSyncPending()}
+                -- The PagerDuty incident of a summary stays open for the other alerts in it.
+                OR EXISTS (
+                  SELECT 1 FROM alert_delivery AS delivery
+                  WHERE delivery.alert_event_id = ${alertEvent.id}
+                    AND delivery.provider_metadata->>'pagerDutyState' = 'open'
+                )
               )
               OR (
                 ${alertEvent.firedAt} < ${pendingSyncCutoff}

@@ -108,6 +108,11 @@ export function sanitizeWebhookChannel(
   }
 }
 
+/** The `target` of a delivery to a saved destination of any type. */
+export function getSavedWebhookDeliveryTarget(destinationId: string): string {
+  return `destination:${destinationId}`
+}
+
 export function sanitizeNotificationChannels(channels: unknown[]): unknown[] {
   return channels.map((channel) => {
     if (
@@ -126,7 +131,9 @@ export function sanitizeNotificationChannels(channels: unknown[]): unknown[] {
         } satisfies SanitizedSavedWebhookNotificationChannel
       }
     }
-    return channel as Record<string, unknown>
+    // For the monitor only; the API does not accept it back.
+    const { addedAt: _addedAt, ...rest } = channel as Record<string, unknown>
+    return rest
   })
 }
 

@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import {
   type AlertDeliveryChannelType,
@@ -7,6 +7,7 @@ import {
 } from '../db/schemas/alert-delivery/schema'
 import type { AlertDelivery } from '../db/schemas/alert-delivery/types'
 import { alertEvent } from '../db/schemas/alert-event/schema'
+import type { AlertEvent } from '../db/schemas/alert-event/types'
 import { type BackgroundFence, ownsBackgroundWorkSql } from './background-lease'
 
 /** A claim older than this is taken to be abandoned, and another process may claim the row. */
@@ -51,6 +52,85 @@ export interface AlertDeliveryInput {
   channelType: AlertDeliveryChannelType
   target: string
   providerMetadata?: Record<string, unknown>
+}
+
+type ProviderMetadataChange = (current: Record<string, unknown>) => Record<string, unknown>
+
+async function changeProviderMetadata(
+  id: string,
+  change: ProviderMetadataChange,
+  condition?: SQL
+): Promise<Record<string, unknown> | null> {
+  const db = await getDb()
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ providerMetadata: alertDelivery.providerMetadata })
+      .from(alertDelivery)
+      .where(and(eq(alertDelivery.id, id), condition))
+      .for('update')
+    if (!row) return null
+    const providerMetadata = change(row.providerMetadata ?? {})
+    await tx
+      .update(alertDelivery)
+      .set({ providerMetadata, updatedAt: new Date() })
+      .where(eq(alertDelivery.id, id))
+    return providerMetadata
+  })
+}
+
+/** What a release without PagerDuty support leaves behind. */
+function refusedAsUnknownPagerDuty(): SQL {
+  return sql`(${alertDelivery.channelType} = 'destination'
+    AND ${alertDelivery.status} = 'failed'
+    AND ${alertDelivery.nextRetryAt} IS NULL
+    AND ${alertDelivery.lastError} LIKE '%has an unknown type: pagerduty')`
+}
+
+/** The PagerDuty repairs look at this many of the newest alerts, however many there are. */
+const REPAIR_ALERTS = 20_000
+
+/**
+ * Deliveries matching `condition`, with their alert, among the newest alerts of the last `days`.
+ * The alerts come from the index on `fired_at` and each one's deliveries from the index on the
+ * alert. LATERAL with OFFSET 0 keeps Postgres to that order: left to choose, it reads every
+ * delivery there is.
+ */
+function recentDeliveries(input: {
+  days: number
+  limit: number
+  status: AlertEvent['status']
+  condition: SQL
+}): SQL {
+  const since = new Date(Date.now() - input.days * 24 * 60 * 60_000)
+  return sql`(
+    SELECT candidate.id AS alert_event_id, page.id AS delivery_id
+    FROM (
+      SELECT id, status, fired_at FROM ${alertEvent}
+      WHERE fired_at >= ${since}
+      ORDER BY fired_at DESC
+      LIMIT ${REPAIR_ALERTS}
+    ) AS candidate
+    CROSS JOIN LATERAL (
+      SELECT ${alertDelivery.id} AS id FROM ${alertDelivery}
+      WHERE ${alertDelivery.alertEventId} = candidate.id AND ${input.condition}
+      OFFSET 0
+    ) AS page
+    WHERE candidate.status = ${input.status}
+    ORDER BY candidate.fired_at DESC
+    LIMIT ${input.limit}
+  )`
+}
+
+function rearmedResolution() {
+  const now = new Date()
+  return {
+    linearResolutionSyncPending: true,
+    linearResolutionSyncClaimToken: null,
+    linearResolutionSyncClaimedAt: null,
+    linearResolutionRetryAt: now,
+    linearResolutionAttempts: 0,
+    updatedAt: now,
+  }
 }
 
 export const alertDeliveryRepository = {
@@ -294,6 +374,16 @@ export const alertDeliveryRepository = {
         claimedAt: null,
         nextRetryAt: null,
         updatedAt: now,
+        // PagerDuty pages are given up after some days, counted from the last retry by hand.
+        providerMetadata: sql`CASE
+          WHEN ${alertDelivery.providerMetadata}->>'resolvedType' = 'pagerduty' THEN
+            (CASE
+              WHEN ${alertDelivery.providerMetadata}->>'pagerDutyState' = 'left_out'
+                THEN ${alertDelivery.providerMetadata} - 'pagerDutyState'
+              ELSE ${alertDelivery.providerMetadata}
+            END) || jsonb_build_object('pagerDutyRetriedAt', ${now.toISOString()}::text)
+          ELSE ${alertDelivery.providerMetadata}
+        END`,
       })
       .where(
         and(
@@ -308,107 +398,226 @@ export const alertDeliveryRepository = {
   },
 
   /**
-   * Stores what an attempt is about to do (or did), while the claim is held and the incident is
-   * open. False means the attempt must not go ahead.
+   * Stores what an attempt is about to do, while the claim is held and the incident is open.
+   * Null means the attempt must not go ahead. `change` gets the stored metadata, which another
+   * attempt may have written since this one read the row.
    */
   async recordAttempt(
     id: string,
     expectedClaimedAt: Date,
-    providerMetadata: Record<string, unknown>
-  ): Promise<boolean> {
-    const db = await getDb()
-    const rows = await db
-      .update(alertDelivery)
-      .set({ providerMetadata, updatedAt: new Date() })
-      .where(
-        and(
-          eq(alertDelivery.id, id),
-          eq(alertDelivery.status, 'claimed'),
-          eq(alertDelivery.claimedAt, expectedClaimedAt),
-          sql`EXISTS (
-            SELECT 1 FROM ${alertEvent}
-            WHERE ${alertEvent.id} = ${alertDelivery.alertEventId}
-              AND ${alertEvent.status} = 'firing'
-          )`
-        )
+    change: ProviderMetadataChange
+  ): Promise<Record<string, unknown> | null> {
+    return changeProviderMetadata(
+      id,
+      change,
+      and(
+        eq(alertDelivery.status, 'claimed'),
+        eq(alertDelivery.claimedAt, expectedClaimedAt),
+        sql`EXISTS (
+          SELECT 1 FROM ${alertEvent}
+          WHERE ${alertEvent.id} = ${alertDelivery.alertEventId}
+            AND ${alertEvent.status} = 'firing'
+        )`
       )
-      .returning({ id: alertDelivery.id })
-    return rows.length > 0
-  },
-
-  /** For incident cleanup, which runs after the delivery itself has finished. */
-  async updateProviderMetadata(
-    id: string,
-    providerMetadata: Record<string, unknown>
-  ): Promise<void> {
-    const db = await getDb()
-    await db
-      .update(alertDelivery)
-      .set({ providerMetadata, updatedAt: new Date() })
-      .where(eq(alertDelivery.id, id))
+    )
   },
 
   /**
-   * Queues resolved alerts whose PagerDuty incident is still marked open for another cleanup.
-   * A release that does not know PagerDuty (the previous one during a deploy, or after a
-   * rollback) finishes the cleanup of such alerts without closing the incident.
+   * Changes the metadata whoever holds the claim now. `change` runs under the row lock and must
+   * touch only what the caller owns.
    */
-  async rearmPagerDutyResolutions(
-    options: { alertEventId?: string; limit?: number } = {}
-  ): Promise<number> {
+  async updateProviderMetadata(
+    id: string,
+    change: ProviderMetadataChange
+  ): Promise<Record<string, unknown> | null> {
+    return changeProviderMetadata(id, change)
+  },
+
+  async findByEventAndTarget(
+    alertEventId: string,
+    channelType: AlertDeliveryChannelType,
+    target: string
+  ): Promise<AlertDelivery | null> {
     const db = await getDb()
-    const now = new Date()
+    const [row] = await db
+      .select()
+      .from(alertDelivery)
+      .where(
+        and(
+          eq(alertDelivery.alertEventId, alertEventId),
+          eq(alertDelivery.channelType, channelType),
+          eq(alertDelivery.target, target)
+        )
+      )
+      .limit(1)
+    return row ?? null
+  },
+
+  /**
+   * Queues pages, and records those that are left out with the reason. Rows that exist already
+   * stay as they are, unless a release without PagerDuty support refused them.
+   */
+  async writePagerDutyDeliveries(
+    rows: Array<
+      Pick<AlertDelivery, 'alertEventId' | 'organizationId' | 'target'> & {
+        providerMetadata: Record<string, unknown>
+        /** Set for a page that is not sent. */
+        leftOutReason?: string
+      }
+    >
+  ): Promise<void> {
+    if (rows.length === 0) return
+    const db = await getDb()
+    await db
+      .insert(alertDelivery)
+      .values(
+        rows.map(({ leftOutReason, ...row }) => ({
+          ...row,
+          channelType: 'destination' as const,
+          status: leftOutReason ? ('failed' as const) : ('pending' as const),
+          lastError: leftOutReason ?? null,
+        }))
+      )
+      .onConflictDoUpdate({
+        target: [alertDelivery.alertEventId, alertDelivery.channelType, alertDelivery.target],
+        set: {
+          status: sql`excluded.status`,
+          lastError: sql`excluded.last_error`,
+          providerMetadata: sql`excluded.provider_metadata`,
+          nextRetryAt: null,
+          claimedAt: null,
+          updatedAt: new Date(),
+        },
+        setWhere: refusedAsUnknownPagerDuty(),
+      })
+  },
+
+  /**
+   * Hands a summary page that was never sent to another alert it covers, because its own alert
+   * was resolved. False if that alert cannot take it.
+   */
+  async movePagerDutySummary(input: {
+    fromId: string
+    toEventId: string
+    target: string
+    /** Null when only this one alert is left: it then gets a normal page. */
+    summary: Record<string, unknown> | null
+    coveredEventIds: string[]
+  }): Promise<boolean> {
+    const db = await getDb()
+    return db.transaction(async (tx) => {
+      // Its resolution must see the summary, so that it can hand it on again.
+      const [event] = await tx
+        .select({ status: alertEvent.status })
+        .from(alertEvent)
+        .where(eq(alertEvent.id, input.toEventId))
+        .for('update')
+      if (event?.status !== 'firing') return false
+      const now = new Date()
+      const summary = input.summary
+        ? sql` || jsonb_build_object('pagerDutySummary', ${JSON.stringify(input.summary)}::jsonb)`
+        : sql``
+      const taken = await tx
+        .update(alertDelivery)
+        .set({
+          status: 'pending',
+          lastError: null,
+          nextRetryAt: null,
+          providerMetadata: sql`(${alertDelivery.providerMetadata} - 'pagerDutyState' - 'pagerDutySummaryEventId')${summary}`,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(alertDelivery.alertEventId, input.toEventId),
+            eq(alertDelivery.target, input.target),
+            eq(alertDelivery.status, 'failed'),
+            sql`${alertDelivery.providerMetadata}->>'pagerDutyState' = 'left_out'`
+          )
+        )
+        .returning({ id: alertDelivery.id })
+      if (taken.length === 0) return false
+      if (input.coveredEventIds.length > 0) {
+        await tx
+          .update(alertDelivery)
+          .set({
+            providerMetadata: sql`${alertDelivery.providerMetadata} || jsonb_build_object('pagerDutySummaryEventId', ${input.toEventId}::text)`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              inArray(alertDelivery.alertEventId, input.coveredEventIds),
+              eq(alertDelivery.target, input.target)
+            )
+          )
+      }
+      await tx
+        .update(alertDelivery)
+        .set({
+          providerMetadata: sql`${alertDelivery.providerMetadata} - 'pagerDutySummary'`,
+          updatedAt: now,
+        })
+        .where(eq(alertDelivery.id, input.fromId))
+      return true
+    })
+  },
+
+  /** Has the PagerDuty incidents of an alert closed (again), if the alert is resolved. */
+  async rearmPagerDutyResolution(alertEventId: string): Promise<void> {
+    const db = await getDb()
+    await db
+      .update(alertEvent)
+      .set(rearmedResolution())
+      .where(and(eq(alertEvent.id, alertEventId), eq(alertEvent.status, 'resolved')))
+  },
+
+  /**
+   * The same for every alert whose PagerDuty incident is still marked open. A release that does
+   * not know PagerDuty (the previous one during a deploy, or after a rollback) finishes the
+   * cleanup of such alerts without closing the incident.
+   */
+  async rearmPagerDutyResolutions(days = 30, limit = 500): Promise<number> {
+    const db = await getDb()
+    const open = recentDeliveries({
+      days,
+      limit,
+      status: 'resolved',
+      condition: sql`${alertDelivery.channelType} = 'destination'
+        AND ${alertDelivery.providerMetadata}->>'pagerDutyState' = 'open'`,
+    })
     const rows = await db
       .update(alertEvent)
-      .set({
-        linearResolutionSyncPending: true,
-        linearResolutionSyncClaimToken: null,
-        linearResolutionSyncClaimedAt: null,
-        linearResolutionRetryAt: now,
-        linearResolutionAttempts: 0,
-        updatedAt: now,
-      })
+      .set(rearmedResolution())
       .where(
-        sql`${alertEvent.id} IN (
-          SELECT event.id
-          FROM ${alertDelivery} AS delivery
-          JOIN ${alertEvent} AS event ON event.id = delivery.alert_event_id
-          WHERE delivery.channel_type = 'destination'
-            AND delivery.provider_metadata->>'pagerDutyState' = 'open'
-            AND event.status = 'resolved'
-            AND event.linear_resolution_sync_pending = false
-            ${options.alertEventId ? sql`AND event.id = ${options.alertEventId}` : sql``}
-          LIMIT ${options.limit ?? 500}
-        )`
+        and(
+          sql`${alertEvent.id} IN (SELECT alert_event_id FROM ${open} AS repair)`,
+          eq(alertEvent.linearResolutionSyncPending, false)
+        )
       )
       .returning({ id: alertEvent.id })
     return rows.length
   },
 
   /**
-   * Sends pages that such a release gave up on because it did not know the destination type,
-   * as long as their alert is still firing.
+   * Pages that such a release gave up on because it did not know the destination type, newest
+   * first, for alerts that are still firing. A page is worth sending for seven days.
    */
-  async requeueUnknownPagerDutyDeliveries(limit = 500): Promise<number> {
+  async findRefusedPagerDutyDeliveries(
+    days = 7,
+    limit = 500
+  ): Promise<Array<{ delivery: AlertDelivery; event: AlertEvent }>> {
     const db = await getDb()
-    const rows = await db
-      .update(alertDelivery)
-      .set({ status: 'pending', claimedAt: null, nextRetryAt: null, updatedAt: new Date() })
-      .where(
-        sql`${alertDelivery.id} IN (
-          SELECT delivery.id
-          FROM ${alertDelivery} AS delivery
-          JOIN ${alertEvent} AS event ON event.id = delivery.alert_event_id
-          WHERE delivery.channel_type = 'destination'
-            AND delivery.status = 'failed'
-            AND delivery.next_retry_at IS NULL
-            AND delivery.last_error LIKE '%has an unknown type: pagerduty'
-            AND event.status = 'firing'
-          LIMIT ${limit}
-        )`
-      )
-      .returning({ id: alertDelivery.id })
-    return rows.length
+    const refused = recentDeliveries({
+      days,
+      limit,
+      status: 'firing',
+      condition: refusedAsUnknownPagerDuty(),
+    })
+    return db
+      .select({ delivery: alertDelivery, event: alertEvent })
+      .from(alertDelivery)
+      .innerJoin(alertEvent, eq(alertEvent.id, alertDelivery.alertEventId))
+      .where(sql`${alertDelivery.id} IN (SELECT delivery_id FROM ${refused} AS repair)`)
+      .orderBy(desc(alertEvent.firedAt))
   },
 
   async markDelivered(
@@ -525,22 +734,29 @@ export const alertDeliveryRepository = {
     return rows.length > 0
   },
 
-  async countByStatuses(alertEventId: string): Promise<Record<AlertDeliveryStatus, number>> {
+  async countByStatuses(
+    alertEventId: string
+  ): Promise<Record<AlertDeliveryStatus | 'leftOut', number>> {
     const db = await getDb()
+    // Pages left out on purpose are neither sent nor waiting.
+    const status = sql<
+      AlertDeliveryStatus | 'leftOut'
+    >`CASE WHEN ${alertDelivery.providerMetadata}->>'pagerDutyState' = 'left_out' THEN 'leftOut' ELSE ${alertDelivery.status} END`
     const rows = await db
       .select({
-        status: alertDelivery.status,
+        status,
         count: sql<number>`count(*)`,
       })
       .from(alertDelivery)
       .where(eq(alertDelivery.alertEventId, alertEventId))
-      .groupBy(alertDelivery.status)
+      .groupBy(sql`1`)
 
     return {
       pending: 0,
       claimed: 0,
       delivered: 0,
       failed: 0,
+      leftOut: 0,
       ...Object.fromEntries(rows.map((row) => [row.status, toNumber(row.count)])),
     }
   },

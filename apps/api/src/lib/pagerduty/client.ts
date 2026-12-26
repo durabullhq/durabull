@@ -128,8 +128,11 @@ export async function sendPagerDutyEvent(
 }
 
 function rateLimitResetAt(retryAfter: string | null): Date {
+  // Seconds or an HTTP date.
   const seconds = Number(retryAfter)
-  const requested = Number.isFinite(seconds) ? seconds * 1000 : 0
+  const requested = Number.isFinite(seconds)
+    ? seconds * 1000
+    : Date.parse(retryAfter ?? '') - Date.now() || 0
   return new Date(
     Date.now() + Math.min(RATE_LIMIT_BACKOFF_MAX_MS, Math.max(RATE_LIMIT_BACKOFF_MS, requested))
   )

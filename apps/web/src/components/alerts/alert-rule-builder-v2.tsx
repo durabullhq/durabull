@@ -553,7 +553,8 @@ export function AlertRuleBuilder({
             {draft.type === 'job_failed' ? (
               <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
                 Every failed job opens exactly one deduplicated Linear issue. Tune the per-poll
-                issue cap under Advanced.
+                issue cap under Advanced. PagerDuty pages for up to 5 jobs per check and puts the
+                rest into one incident; jobs that failed before the rule was created do not page.
               </p>
             ) : null}
 

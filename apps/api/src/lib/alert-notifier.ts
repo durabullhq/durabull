@@ -23,6 +23,7 @@ import { env } from '@durabull/env'
 import { hasFeature, isResourceSuspended } from '../billing/entitlements'
 import { buildAlertAppUrls } from './alert-app-urls'
 import {
+  getSavedWebhookDeliveryTarget,
   findWebhookSecretFromChannels,
   sanitizeDeliveryProviderMetadata,
   toWebhookDeliveryMetadata,
@@ -42,7 +43,7 @@ import { backgroundFence, mayContinueBackgroundWork } from './background-tasks'
 import { createLinearIssue, LinearApiError } from './linear-client'
 import { resolveLinearIssueFields } from './linear-field-resolver'
 import { getValidLinearAccessToken } from './linear-oauth'
-import { sendPagerDutyDestinationAlert } from './pagerduty/alerts'
+import { RESOLVED_BEFORE_DELIVERY, sendPagerDutyDestinationAlert } from './pagerduty/alerts'
 import { PagerDutyApiError } from './pagerduty/client'
 import { sendSlackDestinationAlert } from './slack/alerts'
 import { SlackApiError } from './slack/client'
@@ -207,7 +208,7 @@ export async function processAlertDeliveries(
     await Promise.all(
       dueDeliveries.map((delivery) =>
         alertDeliveryRepository.markFailed(delivery.id, {
-          error: 'Alert incident resolved before delivery.',
+          error: RESOLVED_BEFORE_DELIVERY,
           retryable: false,
           expectedClaimedAt: requireClaimedAt(delivery),
         })
@@ -317,10 +318,6 @@ function getDeliveryTarget(
     channel.priority ?? '',
     ...(channel.labelIds ?? []),
   ].join(':')
-}
-
-function getSavedWebhookDeliveryTarget(destinationId: string): string {
-  return `destination:${destinationId}`
 }
 
 function resolveSavedWebhookDeliveryMetadata(
