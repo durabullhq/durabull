@@ -28,6 +28,16 @@ local at = math.min(tonumber(ARGV[1]), tonumber(time[1]) * 1000 + math.floor(ton
 local jobPrefix = ARGV[2]
 local paused = rcall('HEXISTS', KEYS[1], 'paused')
 
+-- Counted in one step: a job that is promoted between two reads would be missed or counted twice.
+local waiting = 0
+if paused == 0 then
+  waiting = rcall('LLEN', jobPrefix .. 'wait') + rcall('ZCARD', jobPrefix .. 'prioritized')
+    + rcall('ZCOUNT', KEYS[2], '-inf', '(' .. string.format('%.0f', (at + 1) * 4096))
+  -- BullMQ 4 keeps a marker in the list.
+  local last = rcall('LINDEX', jobPrefix .. 'wait', -1)
+  if last and string.sub(last, 1, 2) == '0:' then waiting = waiting - 1 end
+end
+
 local working = 0
 if ARGV[3] == '1' then
   -- The newest ones: those of a worker that died stay at the other end.
@@ -100,11 +110,14 @@ if ARGV[4] ~= '' then
   if checked >= limit then
     for i = 6, #ARGV do
       local due = tonumber(rcall('ZSCORE', KEYS[4], ARGV[i]) or '')
-      if due and due > 0 and due <= at - grace and not seen[ARGV[i]] then check(ARGV[i], due) end
+      if due and due > 0 and due <= at - grace and not seen[ARGV[i]] then
+        seen[ARGV[i]] = true
+        check(ARGV[i], due)
+      end
     end
   end
 end
-return {at, paused, working, tonumber(rcall('GET', KEYS[5]) or '0'), limitedUntil, checked, unclear, overdue}
+return {at, paused, working, tonumber(rcall('GET', KEYS[5]) or '0'), limitedUntil, checked, unclear, overdue, waiting}
 `
 
 type SignalsReply = [
@@ -116,6 +129,7 @@ type SignalsReply = [
   checked: number,
   unclear: number,
   overdue: Array<string | number>,
+  waiting: number,
 ]
 
 interface SignalsClient {
@@ -177,14 +191,14 @@ export function countWorkerNames(list: string): Map<string, number> {
 export async function readQueueSignals(
   queue: SignalQueue,
   plan: SignalPlan,
-  /** `jobCounts.waiting` of the queue's snapshot. */
-  waitingJobs: number,
   workerNames: (queue: SignalQueue) => Promise<WorkerNames>,
   options: {
     /** Lists the clients even if no rule needs them now, to find out whether that works. */
     alwaysList?: boolean
     /** Schedules to look at even if there are too many others, see `Announcement.follow`. */
     follow?: string[]
+    /** Those are all that open incidents know of, so once they recover, all is well. */
+    followsAll?: boolean
   } = {}
 ): Promise<QueueSignals | null> {
   try {
@@ -210,8 +224,17 @@ export async function readQueueSignals(
       ...follow
     )
     if (!reply) return null
-    const [at, paused, working, added, limitedUntil, checked, unclear, flat]: SignalsReply = reply
-    const waiting = paused === 1 ? 0 : waitingJobs
+    const [
+      at,
+      paused,
+      working,
+      added,
+      limitedUntil,
+      checked,
+      unclear,
+      flat,
+      waiting,
+    ]: SignalsReply = reply
     // The list is the largest reply by far, so it is left out while its content does not matter.
     const needsNames =
       wantsWorkers &&
@@ -236,7 +259,7 @@ export async function readQueueSignals(
           ? null
           : {
               overdue: readSchedules(flat),
-              truncated: checked >= MAX_SCHEDULES_CHECKED && follow.length === 0,
+              truncated: checked >= MAX_SCHEDULES_CHECKED && options.followsAll !== true,
               unclear,
             },
     }

@@ -125,7 +125,7 @@ function missesRun(queue: SimulatedQueue, name: string) {
     Object.assign(client, {
       durabullQueueSignals: async (...args: Array<string | number>) => {
         const late = Number(args[6]) - START >= Number(args[9])
-        return [args[6], 0, 0, 1, 0, 0, 0, late ? ['nightly', START, 0, START] : []]
+        return [args[6], 0, 0, 1, 0, 0, 0, late ? ['nightly', START, 0, START] : [], 0]
       },
     })
   )

@@ -419,7 +419,7 @@ export function evaluateScheduleMissed(
     // Right after the queue was resumed, its workers get the time to catch up.
     const settled = now - running.since >= (running.known ? graceMs : Math.min(graceMs, SETTLE_MS))
     if (settled) {
-      const missed = { until: signals.at - graceMs, late }
+      const missed = { until: signals.at - graceMs, total: lateCount, late }
       return { triggered: true, available: true, summary, context, missed }
     }
     return running.known
@@ -453,6 +453,8 @@ export function evaluateScheduleMissed(
 export interface MissedRuns {
   /** Runs that are late since then or longer. */
   until: number
+  /** With those that were left out of a stored sample. */
+  total: number
   /** Newest first. */
   late: Array<Pick<OverdueSchedule, 'id' | 'lateSince' | 'altered'>>
 }
@@ -468,6 +470,8 @@ export interface Announcement {
    * ended that a poll does not get to them. Without this, the incident could never end.
    */
   follow: string[]
+  /** Not all late schedules are in `follow`, so its recovery does not mean that all is well. */
+  followsSome?: boolean
   /** Extra messages since `since`, see MAX_EXTRA_ANNOUNCEMENTS. */
   extra: { since: number; count: number }
 }
@@ -477,6 +481,7 @@ const announcementSchema: z.ZodType<Announcement> = z.object({
   until: z.number(),
   recent: z.array(z.tuple([z.number(), z.string()])),
   follow: z.array(z.string()),
+  followsSome: z.boolean().optional(),
   extra: z.object({ since: z.number(), count: z.number() }),
 })
 
@@ -511,16 +516,18 @@ export function planAnnouncement(
     now - previous.at >= MIN_EXTRA_GAP_MS &&
     extra.count < MAX_EXTRA_ANNOUNCEMENTS &&
     [...later].some((hash) => !known.has(hash))
+  const follow = missed.late
+    .filter((item) => !item.altered)
+    .slice(0, MAX_FOLLOWED_SCHEDULES)
+    .map((item) => item.id)
   return {
     isNews,
     announcement: {
       at: now,
       until: missed.until,
       recent: remember([...later], now, recent),
-      follow: missed.late
-        .filter((item) => !item.altered)
-        .slice(0, MAX_FOLLOWED_SCHEDULES)
-        .map((item) => item.id),
+      follow,
+      ...(follow.length < missed.total ? { followsSome: true } : {}),
       extra: isNews ? { ...extra, count: extra.count + 1 } : extra,
     },
   }

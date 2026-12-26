@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from '
 import { randomUUID } from 'node:crypto'
 import { Queue, QueueEvents, Worker, type WorkerOptions } from 'bullmq'
 import { Redis } from 'ioredis'
-import { readQueueSnapshot } from './alert-queue-sample'
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
 import type { SignalPlan } from './alert-signals'
 
@@ -47,13 +46,10 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       graceMinutes: 10,
       ...plan,
     }
-    const { jobCounts } = await readQueueSnapshot(target, target.name, 'Redis', {
-      plan: { failureMinutes: 0, countCompletions: false, trackWork: false, signals },
-      newestFailure: null,
-    })
-    return readQueueSignals(target, signals, jobCounts.waiting, createWorkerNames(), {
+    return readQueueSignals(target, signals, createWorkerNames(), {
       alwaysList: true,
       follow,
+      followsAll: follow.length > 0,
     })
   }
   const work = (
@@ -314,7 +310,8 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       await queue.upsertJobScheduler('late', { pattern: '0 * * * *' })
       await age('late', 120)
       expect((await read())?.schedules).toMatchObject({ overdue: [], truncated: true })
-      const follow = ['late', 's0', 'removed']
+      // Two rules can follow the same schedule.
+      const follow = ['late', 's0', 'removed', 'late']
       expect((await read({}, queue, follow))?.schedules).toMatchObject({
         overdue: [{ id: 'late' }],
         truncated: false,

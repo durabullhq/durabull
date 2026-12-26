@@ -172,14 +172,11 @@ export async function readQueueSnapshot(
     completed: jobCounts.completed ?? 0,
   }
   const idle = counts.waiting + counts.active === 0
-  const { signals } = watch?.plan ?? {}
-  const countsWaiting = signals ? signals.workers.length + signals.backlogs.length > 0 : false
-  const needsOverdue = countsWaiting || (watch?.plan.trackWork === true && idle)
   const [newFailures, overdue] = await Promise.all([
     watch && watch.plan.failureMinutes > 0
       ? readNewFailures(queue, counts.failed, watch.newestFailure)
       : undefined,
-    needsOverdue && (jobCounts.delayed ?? 0) > 0 ? countOverdue(queue, readAt) : 0,
+    watch?.plan.trackWork && idle && (jobCounts.delayed ?? 0) > 0 ? countOverdue(queue, readAt) : 0,
   ])
   return {
     queueName,
