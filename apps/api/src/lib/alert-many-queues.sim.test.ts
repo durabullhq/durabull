@@ -530,6 +530,32 @@ describe('one rule for many queues', () => {
       expect(statements()).toMatchObject({ upsert: 0 })
     }, 60_000)
 
+    it('one channel refuses for good while another is still retried', async () => {
+      const { id } = await destination('email')
+      const { poll, sweep, covered } = await summary([
+        { type: 'email', target: DEAD },
+        { type: 'destination', destinationId: id },
+      ])
+      mock.module('../billing/entitlements', () => ({
+        ...realEntitlements,
+        isResourceSuspended: async (kind: string) => kind === 'alert_destination',
+      }))
+      try {
+        await sweepLater(sweep)
+      } finally {
+        mock.module('../billing/entitlements', () => realEntitlements)
+      }
+      // The plan allows the destination again; the other address stays dead.
+      mailWorks = true
+      const told: string[] = []
+      for (let index = 0; index < 6; index += 1) {
+        for (const { summary } of await poll()) told.push(summary)
+      }
+      expect(await covered()).toBe(0)
+      expect(told).toHaveLength(4)
+      expect(told[3]).toContain('also fired for 2 other queues')
+    }, 60_000)
+
     it('the destination is deleted', async () => {
       const { id } = await destination('email')
       const { sweep, covered } = await summary([{ type: 'destination', destinationId: id }])
