@@ -431,6 +431,7 @@ function MemberRow({
       await updateRoleMutation.mutateAsync({
         memberId: member.id,
         role: newRole,
+        organizationId: member.organizationId,
       })
     }
   }

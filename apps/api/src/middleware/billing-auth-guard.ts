@@ -66,7 +66,8 @@ async function isPausedFor(
  */
 export const suspendedMemberAuthGuard = createMiddleware(async (c, next) => {
   if (!shouldCheckStoredBillingProtections()) return next()
-  const action = c.req.path.split('/organization/')[1]
+  // A raw request can carry a fragment, which Better Auth drops.
+  const action = c.req.path.split('/organization/')[1]?.split('#')[0]
   if (!action || !isDeniedWhileSuspended(c.req.method, action)) return next()
 
   // Better Auth also reads forms whose type ends in "json"; this check only reads JSON.
@@ -76,7 +77,12 @@ export const suspendedMemberAuthGuard = createMiddleware(async (c, next) => {
   }
 
   const auth = await getAuth()
-  const session = await auth.api.getSession({ headers: c.req.raw.headers })
+  // The cached session lives in a cookie of its own, and the request decides whether Better Auth
+  // uses it. Cookies of two accounts could be mixed, so both have to name the same person.
+  const headers = c.req.raw.headers
+  const cached = await auth.api.getSession({ headers })
+  const session = await auth.api.getSession({ headers, query: { disableCookieCache: true } })
+  if (session?.user.id !== cached?.user.id) return c.json({ error: 'Unauthorized' }, 401)
   if (!session) return next()
   type Body = { organizationId?: unknown; invitationId?: unknown } | null
   let body: Body = null

@@ -144,6 +144,45 @@ describe('a member whose seat is paused', () => {
     expect(await organizationName('org-a')).toBe('A')
   })
 
+  it('cannot borrow the cached session of a second account', async () => {
+    const paused = new Map(cookies)
+    cookies.clear()
+    await post('sign-up/email', {
+      name: 'Second',
+      email: 'second@example.test',
+      password: 'correct-horse-battery',
+    })
+    for (const [name, value] of paused) {
+      if (name.includes('session_token')) cookies.set(name, value)
+    }
+    const mixed = new Map(cookies)
+    const answers: number[] = []
+    for (const query of ['', '?disableCookieCache=true', '?disableCookieCache=false']) {
+      cookies.clear()
+      for (const [name, value] of mixed) cookies.set(name, value)
+      const response = await post(`organization/update${query}`, {
+        organizationId: 'org-a',
+        data: { name: 'Changed' },
+      })
+      answers.push(response.status)
+    }
+    cookies.clear()
+    for (const [name, value] of paused) cookies.set(name, value)
+
+    expect(await organizationName('org-a')).toBe('A')
+    expect(answers).toEqual([401, 401, 401])
+  })
+
+  it('cannot hide the action behind a fragment, which a browser never sends', async () => {
+    const response = await post('organization/cancel-invitation#x', {
+      invitationId: 'invite-a',
+      organizationId: 'org-b',
+    })
+
+    expect(await invitationStatus()).toBe('pending')
+    expect(response.status).toBe(403)
+  })
+
   it.each([
     [
       'application/x-www-form-urlencoded+application/json',
