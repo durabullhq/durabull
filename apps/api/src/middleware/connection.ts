@@ -3,9 +3,9 @@ import { redisConnectionRepository, shouldUseEnvConnections } from '@durabull/da
 import type { Session } from 'better-auth/types'
 import { createMiddleware } from 'hono/factory'
 import { getBillingUrl } from '../billing/config'
-import { isMemberSuspended, isResourceSuspended } from '../billing/entitlements'
+import { isResourceSuspended } from '../billing/entitlements'
 import { getAuthlessContext, isAuthlessMode } from '../lib/authless'
-import { MEMBER_SUSPENDED_BODY } from './auth'
+import { MEMBER_SUSPENDED_BODY, resolveActiveOrganization } from './auth'
 
 // Extend Hono's context to include the connection info
 declare module 'hono' {
@@ -102,14 +102,17 @@ export function createConnectionMiddleware(auth?: Auth) {
 
       // Set session info in context
       const sessionWithOrg = session.session as SessionWithOrg
-      const organizationId = sessionWithOrg.activeOrganizationId ?? null
+      const active = await resolveActiveOrganization(
+        session.user.id,
+        sessionWithOrg.activeOrganizationId ?? null
+      )
 
       c.set('user', session.user)
       c.set('session', sessionWithOrg)
-      c.set('organizationId', organizationId)
+      c.set('organizationId', active.organizationId)
       c.set('organization', null)
 
-      if (organizationId && (await isMemberSuspended(organizationId, session.user.id))) {
+      if (active.memberSuspended) {
         return c.json(MEMBER_SUSPENDED_BODY, 403)
       }
     }
