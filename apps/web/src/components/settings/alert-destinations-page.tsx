@@ -203,7 +203,7 @@ export function AlertDestinationsPage() {
       <SectionHeader
         title="Alert destinations"
         count={destinations.length > 0 ? destinations.length : undefined}
-        description="Where incidents are sent. Shared by every connection in this organization — edit once and every rule that routes to it follows."
+        description="Where incidents are sent. Edits apply to every connection and rule that uses them."
         actions={
           <div className="flex items-center gap-3">
             <CapacityCount limit="alerts.destinations" />

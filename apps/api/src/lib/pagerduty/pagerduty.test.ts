@@ -45,6 +45,7 @@ import { sanitizeDeliveryProviderMetadata } from '../alert-webhook-channels'
 import { __settledFailedJobsTestUtils } from '../settled-failed-jobs'
 import { sendPagerDutyTest } from './alerts'
 import { buildPagerDutyTrigger, pagerDutyDedupKey } from './event'
+import { summaryReason } from './pages'
 
 const ORG_ID = 'pagerduty-org'
 const realEmail = { ...emailModule }
@@ -868,6 +869,17 @@ describe('PagerDuty alerts', () => {
       )
       await resolveAll(after.events)
       expect(openIncidents.size).toBe(0)
+    })
+
+    it.each([
+      ['Job 7 failed in emails: HTTP 503.', 'Job 7 failed in emails: HTTP 503'],
+      ['Job 7 failed in emails: no answer...', 'Job 7 failed in emails: no answer'],
+      ['Job 7 failed in emails', 'Job 7 failed in emails'],
+      [`${'x'.repeat(98)}. more`, 'x'.repeat(98)],
+    ])('names the alert with the page without doubling its full stop: %s', (summary, name) => {
+      expect(summaryReason({ count: 7, atLeast: false }, { summary })).toEndWith(
+        `That page is listed under the alert "${name}".`
+      )
     })
 
     it('pages for a summary lost in a crash although another channel was served since', async () => {

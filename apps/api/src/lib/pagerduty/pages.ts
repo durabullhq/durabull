@@ -147,7 +147,9 @@ export function summaryReason(
   carrier: Pick<AlertEvent, 'summary'>
 ): string {
   const count = `${summary.atLeast ? 'at least ' : ''}${summary.count}`
-  return `Not paged on its own: many jobs failed at once, so this one belongs to one summary page for ${count} failed jobs. That page is listed under the alert "${carrier.summary.slice(0, 100)}".`
+  // The quoted summary often ends with a full stop of its own.
+  const name = carrier.summary.slice(0, 100).replace(/[\s.]+$/, '')
+  return `Not paged on its own: many jobs failed at once, so this one belongs to one summary page for ${count} failed jobs. That page is listed under the alert "${name}".`
 }
 
 /** One page for several failed jobs, listed under the first. The others say where it is. */
