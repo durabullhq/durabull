@@ -164,7 +164,14 @@ describe('useAuth app config sync', () => {
     expect(configGetMock).toHaveBeenCalledTimes(1)
   })
 
-  it('refetches when the active organization changes, on which the config depends', async () => {
+  it.each([
+    ['once', true, 1],
+    ['not', false, 0],
+  ])('refetches %s when the organization changes and the config by organization is %s', async (_, byOrganization, requests) => {
+    configGetMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ authless: false, connectorsByOrganization: byOrganization }),
+    }))
     const queryClient = createQueryClient()
     render(<App queryClient={queryClient} consumers={CONSUMER_COUNT} />)
     await setSession(signedIn('user-1', 'org-1'))
@@ -174,7 +181,7 @@ describe('useAuth app config sync', () => {
     await setSession(signedIn('user-1', 'org-2'))
     await settle(queryClient)
 
-    expect(configGetMock).toHaveBeenCalledTimes(1)
+    expect(configGetMock).toHaveBeenCalledTimes(requests)
   })
 
   it('syncs each query client on its own', async () => {

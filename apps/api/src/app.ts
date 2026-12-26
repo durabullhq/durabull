@@ -9,7 +9,11 @@ import { secureHeaders } from 'hono/secure-headers'
 
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
 import { toBillingHttpError } from './billing/errors'
-import { isConnectorEnabled, isConnectorEnabledFor } from './connector'
+import {
+  isConnectorEnabled,
+  isConnectorEnabledFor,
+  isConnectorLimitedToOrganizations,
+} from './connector'
 import { StreamAbortError } from './connector/resp-scanner'
 import { getAuth } from './lib/auth'
 import { isAuthlessMode } from './lib/authless'
@@ -181,6 +185,8 @@ function getAppConfig(organizationId?: string | null) {
     },
     telemetry: getTelemetryStatus(),
     connectors: isConnectorEnabledFor(organizationId),
+    /** `connectors` is not the same for every organization. */
+    connectorsByOrganization: isConnectorLimitedToOrganizations(),
     version: getAppVersionPayload(),
     billing: {
       enabled: getBillingConfig().enabled,

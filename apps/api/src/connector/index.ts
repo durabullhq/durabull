@@ -12,6 +12,10 @@ export function isConnectorEnabled(): boolean {
   return Boolean(env.DURABULL_CONNECTOR_ENABLED)
 }
 
+export function isConnectorLimitedToOrganizations(): boolean {
+  return Array.isArray(env.DURABULL_CONNECTOR_ENABLED)
+}
+
 /** The switch can name the only organizations that may use it. */
 export function isConnectorEnabledFor(organizationId: string | null | undefined): boolean {
   const enabled = env.DURABULL_CONNECTOR_ENABLED

@@ -110,15 +110,18 @@ const appConfigSyncedFor = new WeakMap<QueryClient, string>()
  * and auth methods with proper typing.
  */
 export function useAuth() {
-  const { isLoading: modeLoading } = useAppMode()
+  const { isLoading: modeLoading, connectorsByOrganization } = useAppMode()
   const session = useSession()
   const queryClient = useQueryClient()
   const identifiedUserIdRef = useRef<string | null>(null)
 
   const user = session.data?.user ?? null
   const sessionData = session.data?.session ?? null
-  const activeOrganizationId =
-    (sessionData as { activeOrganizationId?: string | null } | null)?.activeOrganizationId ?? null
+  // Null while the config is the same for every organization, so switching costs no request.
+  const configOrganizationId = connectorsByOrganization
+    ? ((sessionData as { activeOrganizationId?: string | null } | null)?.activeOrganizationId ??
+      null)
+    : null
 
   // Identify user in PostHog when they sign in
   useEffect(() => {
@@ -139,7 +142,8 @@ export function useAuth() {
     }
   }, [user])
 
-  // Ensure /api/app/config refetches once per signed-in user and organization, on which it depends.
+  // Ensure /api/app/config refetches once per signed-in user, and per organization if it
+  // depends on that.
   // The server updates user.lastSignInAt during this request.
   useEffect(() => {
     if (!user) {
@@ -147,14 +151,14 @@ export function useAuth() {
       return
     }
 
-    const syncedFor = JSON.stringify([user.id, activeOrganizationId])
+    const syncedFor = JSON.stringify([user.id, configOrganizationId])
     if (appConfigSyncedFor.get(queryClient) === syncedFor) {
       return
     }
 
     appConfigSyncedFor.set(queryClient, syncedFor)
     void queryClient.invalidateQueries({ queryKey: appConfigQueryKey })
-  }, [queryClient, user, activeOrganizationId])
+  }, [queryClient, user, configOrganizationId])
 
   return {
     // Session data

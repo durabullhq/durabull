@@ -14,6 +14,8 @@ export function useAppMode() {
     billingEnabled: config.billing?.enabled === true,
     /** Redis in a private network can be connected through the connector. */
     connectors: config.connectors === true,
+    /** The answer above can change with the active organization. */
+    connectorsByOrganization: config.connectorsByOrganization === true,
     isLoading,
   }
 }

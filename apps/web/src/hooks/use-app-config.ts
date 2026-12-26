@@ -34,6 +34,7 @@ const FALLBACK_APP_CONFIG: AppConfigResponse = {
     enabled: false,
   },
   connectors: false,
+  connectorsByOrganization: false,
   version: {
     version: APP_BUILD_INFO.version,
     buildId: APP_BUILD_INFO.buildId,

@@ -256,7 +256,10 @@ describe('private connections API', () => {
 
   it('exists only for the organizations the switch names', async () => {
     mutableEnv.DURABULL_CONNECTOR_ENABLED = ['another', AUTHLESS_ORG_ID]
-    expect((await call('GET', '/app/config')).json.connectors).toBe(true)
+    expect((await call('GET', '/app/config')).json).toMatchObject({
+      connectors: true,
+      connectorsByOrganization: true,
+    })
     const { id } = await create()
     expect((await call('GET', `/connectors/${id}`)).status).toBe(200)
 
@@ -270,7 +273,10 @@ describe('private connections API', () => {
     const { id } = await create()
     mutableEnv.DURABULL_CONNECTOR_ENABLED = false
     app = (await createApiApp({ enableLogging: false })).app
-    expect((await call('GET', '/app/config')).json.connectors).toBe(false)
+    expect((await call('GET', '/app/config')).json).toMatchObject({
+      connectors: false,
+      connectorsByOrganization: false,
+    })
     expect((await call('GET', `/connectors/${id}`)).status).toBe(404)
     expect((await call('POST', '/connectors', { name: 'Private' })).status).toBe(404)
     // A connection from before is unreachable. Nothing is dialled and nothing breaks.
