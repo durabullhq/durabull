@@ -80,7 +80,7 @@ DURABULL_REDIS_URL_DEFAULT=MAIN
 Replace the example credentials and host. These connections still use encrypted database rows,
 so `DURABULL_REDIS_URL_ENCRYPTION_KEY` is required.
 
-## Alerts and Redis health history
+## Alerts and history
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -88,7 +88,8 @@ so `DURABULL_REDIS_URL_ENCRYPTION_KEY` is required.
 | `DURABULL_ALERT_POLL_INTERVAL_MS` | `60000` (minimum `5000`) | Polling interval for queue alerts and Redis health sampling. |
 | `DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS` | `300000` (minimum `30000`) | Interval for checking job-failure incidents for recovery. |
 | `DURABULL_REDIS_HEALTH_HISTORY_ENABLED` | `true` | Store Redis health samples for Analytics independently of alert evaluation. |
-| `DURABULL_REDIS_HEALTH_RETENTION_DAYS` | `30` (clamped to `1`–`30`) | Redis health history retention. |
+| `DURABULL_REDIS_HEALTH_RETENTION_DAYS` | `30` (clamped to `1`–`30`) | Retention of Redis health and queue history. |
+| `DURABULL_QUEUE_HISTORY_ENABLED` | `true` | Record [backlog and throughput](/documentation/workflows/queue-history) of every known queue every five minutes. `false` stops recording; stored history stays visible until it expires. |
 | `DURABULL_BILLING_ENABLED` | unset | Durabull Cloud subscriptions. Leave unset for desktop and self-hosted installs: every local feature is available without Stripe. The API refuses to start with billing enabled in authless or env-connection mode. |
 | `DURABULL_WEBHOOK_ALLOW_HTTP` | `false` | Allow HTTP webhook targets for testing. Does not allow private or localhost targets. Development mode also permits HTTP. |
 | `DURABULL_BACKGROUND_LEASE` | `false` | Let several Durabull processes share one PostgreSQL database. Exactly one of them runs alerts, deliveries and other background jobs, and another takes over within about a minute if it stops. Without it, run a single process. |

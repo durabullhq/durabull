@@ -148,6 +148,8 @@ export type {
   NewOrganization,
   Organization,
 } from './organization/types'
+export { queueHistory } from './queue-history/schema'
+export type { NewQueueHistoryRow, QueueHistoryRow } from './queue-history/types'
 // Redis Connection schema exports
 export {
   type ConnectionEnvironment,

@@ -175,6 +175,8 @@ export type {
   NewOrganization,
   Organization,
 } from './db/schemas/organization/types'
+export { queueHistory } from './db/schemas/queue-history/schema'
+export type { NewQueueHistoryRow, QueueHistoryRow } from './db/schemas/queue-history/types'
 export {
   type ConnectionEnvironment,
   connectionEnvironments,
@@ -263,6 +265,18 @@ export { linearJobIssueRepository } from './repositories/linear-job-issue'
 export { linearOauthStateRepository } from './repositories/linear-oauth-state'
 export { mcpPolicyRepository } from './repositories/mcp-policy'
 export { pendingWorkRepository } from './repositories/pending-work'
+export {
+  decodeQueueHistoryEntry,
+  encodeQueueHistoryEntry,
+  QUEUE_HISTORY_ROLLUP_MINUTES,
+  QUEUE_HISTORY_SAMPLE_MINUTES,
+  type QueueHistoryEntry,
+  type QueueHistoryGap,
+  type QueueHistoryPointRow,
+  type QueueHistoryTotalsRow,
+  queueHistoryKey,
+  queueHistoryRepository,
+} from './repositories/queue-history'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'
 export { redisDiscoveredQueueRepository } from './repositories/redis-discovered-queue'

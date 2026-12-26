@@ -37,6 +37,12 @@ import {
 } from './alert-resolution'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
+import {
+  isQueueHistoryDue,
+  isQueueHistoryEnabled,
+  type QueueHistoryProbe,
+  sampleQueueHistory,
+} from './queue-history-sampler'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
 import {
   buildRedisHealthSnapshot,
@@ -310,19 +316,20 @@ export function startAlertMonitor(): void {
   if (isRunning) return
   const alertsEnabled = isAlertMonitorEnabled()
   const redisHealthHistoryEnabled = isRedisHealthHistoryEnabled()
+  const queueHistoryEnabled = isQueueHistoryEnabled()
 
   isRunning = true
   const pollIntervalMs = getPollIntervalMs()
   const deliverySweepIntervalMs = getDeliverySweepIntervalMs()
   const jitter = Math.floor(Math.random() * MAX_STARTUP_JITTER_MS)
   console.log(
-    `[alert-monitor] Starting in ${(jitter / 1000).toFixed(0)}s, poll interval ${Math.round(pollIntervalMs / 1000)}s, alerts ${alertsEnabled ? 'enabled' : 'disabled'}, Redis health history ${redisHealthHistoryEnabled ? `enabled (${getRedisHealthRetentionDays()}d retention)` : 'disabled'}`
+    `[alert-monitor] Starting in ${(jitter / 1000).toFixed(0)}s, poll interval ${Math.round(pollIntervalMs / 1000)}s, alerts ${alertsEnabled ? 'enabled' : 'disabled'}, Redis health history ${redisHealthHistoryEnabled ? `enabled (${getRedisHealthRetentionDays()}d retention)` : 'disabled'}, queue history ${queueHistoryEnabled ? 'enabled' : 'disabled'}`
   )
 
   startupTimer = setTimeout(() => {
     void trackBackgroundTask(runCleanup)
     cleanupTimer = setInterval(() => void trackBackgroundTask(runCleanup), CLEANUP_INTERVAL_MS)
-    if (alertsEnabled || redisHealthHistoryEnabled) {
+    if (alertsEnabled || redisHealthHistoryEnabled || queueHistoryEnabled) {
       void trackBackgroundTask(runPollCycle)
       pollTimer = setInterval(() => void trackBackgroundTask(runPollCycle), pollIntervalMs)
     }
@@ -397,10 +404,11 @@ async function runPollCycle(): Promise<void> {
     // resume automatically on the first poll after the timestamp passes.
     const evaluateAlerts = isAlertMonitorEnabled()
     const collectRedisHealth = isRedisHealthHistoryEnabled()
+    const collectQueueHistory = isQueueHistoryEnabled()
     const filterEnvConnections = evaluateAlerts && shouldUseEnvConnections()
     const [rules, allConnections, suspended] = await Promise.all([
       evaluateAlerts ? alertRuleRepository.findAllActive() : Promise.resolve([]),
-      collectRedisHealth || filterEnvConnections
+      collectRedisHealth || collectQueueHistory || filterEnvConnections
         ? redisConnectionRepository.findAllIdsUnsafe()
         : Promise.resolve([]),
       loadBillingSuspensions(),
@@ -420,8 +428,9 @@ async function runPollCycle(): Promise<void> {
       existing.push(rule)
       rulesByConnection.set(rule.connectionId, existing)
     }
-    if (collectRedisHealth) {
+    if (collectRedisHealth || collectQueueHistory) {
       for (const connectionId of connections) {
+        if (!collectRedisHealth && !isQueueHistoryDue(connectionId)) continue
         if (!rulesByConnection.has(connectionId)) rulesByConnection.set(connectionId, [])
       }
     }
@@ -431,9 +440,16 @@ async function runPollCycle(): Promise<void> {
       MAX_CONCURRENT_CONNECTIONS,
       async ([connectionId, connectionRules]) => {
         if (!mayContinueBackgroundWork()) return
-        await runConnectionPollOnce(connectionId, () =>
-          processConnection(connectionId, connectionRules, { collectRedisHealth })
-        )
+        await runConnectionPollOnce(connectionId, async () => {
+          const queueHistory: QueueHistoryProbe | undefined = isQueueHistoryDue(connectionId)
+            ? {}
+            : undefined
+          await processConnection(connectionId, connectionRules, {
+            collectRedisHealth,
+            queueHistory,
+          })
+          if (queueHistory) await sampleQueueHistory(queueHistory)
+        })
       }
     )
   } catch (error) {
@@ -603,7 +619,7 @@ async function markDeliveryFailedForRetry(delivery: AlertDelivery, error: string
 async function processConnection(
   connectionId: string,
   rules: AlertRule[],
-  options: { collectRedisHealth?: boolean } = {}
+  options: { collectRedisHealth?: boolean; queueHistory?: QueueHistoryProbe } = {}
 ): Promise<void> {
   try {
     // findByIdUnsafe bypasses org-scoping because this internal worker monitors
@@ -612,6 +628,7 @@ async function processConnection(
     const connection = await redisConnectionRepository.findByIdUnsafe(connectionId)
     // Disabled connections get no background polling or alert evaluation.
     if (!connection || !connection.enabled) return
+    if (options.queueHistory) options.queueHistory.connection = connection
 
     const cursors = await alertCheckCursorRepository.findByConnection(connectionId)
     const cursorMap = new Map(cursors.map((cursor) => [cursor.queueName, cursor]))
@@ -631,6 +648,7 @@ async function processConnection(
         // The queues below keep one client open anyway; a second connection would only cost.
         shareClient: queueRules.length > 0,
         activeScopes,
+        queueHistory: options.queueHistory,
       })
     }
 
@@ -835,7 +853,12 @@ async function processRedisHealthRules(
   connection: RedisConnection,
   rules: AlertRule[],
   cursorMap: Map<string, MonitorCursorRow>,
-  options: { persistHistory?: boolean; shareClient?: boolean; activeScopes?: Set<string> } = {}
+  options: {
+    persistHistory?: boolean
+    shareClient?: boolean
+    activeScopes?: Set<string>
+    queueHistory?: QueueHistoryProbe
+  } = {}
 ): Promise<void> {
   try {
     let cursor = cursorMap.get(REDIS_HEALTH_CURSOR_SCOPE)
@@ -902,6 +925,10 @@ async function processRedisHealthRules(
       { cache: options.shareClient === true }
     )
     const observationToken = randomUUID()
+    if (options.queueHistory) {
+      options.queueHistory.redis = redis
+      options.queueHistory.shared = options.shareClient === true
+    }
     let info: string
     try {
       info = await withTimeout(
@@ -913,7 +940,8 @@ async function processRedisHealthRules(
       // History collection is enabled by default for every connection. A
       // caller-owned probe prevents that from retaining one socket forever
       // per tenant connection and bounds live probes by monitor concurrency.
-      if (!options.shareClient) redis.disconnect?.(false)
+      // A due queue history sample still needs it and closes it afterwards.
+      if (!options.shareClient && !options.queueHistory) redis.disconnect?.(false)
     }
     // INFO counters represent the completed response. Timestamping here keeps
     // CPU/eviction/rejection rates accurate even when Redis responds slowly.
@@ -983,6 +1011,7 @@ async function processRedisHealthRules(
       evaluationApplied: true,
     })
   } catch (error) {
+    if (options.queueHistory) options.queueHistory.unreachable = true
     console.error(
       `[alert-monitor] Redis INFO health check failed for ${connection.id}:`,
       describeMonitorError(error)

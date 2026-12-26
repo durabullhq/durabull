@@ -66,12 +66,14 @@ interface RedisHealthChartPoint extends RedisHealthHistoryPoint {
   memoryCapacityMiB: number | null
 }
 
-interface MetricLineSpec {
+export interface MetricLineSpec {
   dataKey: string
   color: string
   axis?: 'left' | 'right'
   type?: 'monotone' | 'stepAfter'
   dashed?: boolean
+  /** Whether the point at this index has no neighbour to draw a line to, and needs a dot. */
+  isLonePoint?: (index: number) => boolean
 }
 
 export function RedisHealthCharts({
@@ -90,17 +92,7 @@ export function RedisHealthCharts({
     residentMemoryMiB: bytesToMiB(point.residentMemoryBytes),
     memoryCapacityMiB: bytesToMiB(point.memoryCapacityBytes),
   }))
-  const rangeDurationMs = Math.max(
-    0,
-    (chartData.at(-1)?.timestamp ?? 0) -
-      (chartData[0]?.timestamp ?? 0) +
-      (chartData.length > 1 ? bucketMinutes * 60_000 : 0)
-  )
-
-  // Multi-day ranges label the axis by date, so tick once per day instead of
-  // repeating the same date on every tick.
-  const dayTicks = rangeDurationMs >= DAY_MS ? firstTimestampPerDay(chartData) : undefined
-  const axis = { rangeDurationMs, ticks: dayTicks }
+  const axis = timeAxisFor(chartData, bucketMinutes)
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -199,6 +191,21 @@ interface TimeAxisSpec {
   ticks?: number[]
 }
 
+export function timeAxisFor(data: { timestamp: number }[], bucketMinutes: number): TimeAxisSpec {
+  const rangeDurationMs = Math.max(
+    0,
+    (data.at(-1)?.timestamp ?? 0) -
+      (data[0]?.timestamp ?? 0) +
+      (data.length > 1 ? bucketMinutes * 60_000 : 0)
+  )
+  // Multi-day ranges label the axis by date, so tick once per day instead of
+  // repeating the same date on every tick.
+  return {
+    rangeDurationMs,
+    ticks: rangeDurationMs >= DAY_MS ? firstTimestampPerDay(data) : undefined,
+  }
+}
+
 function UtilizationChart({
   data,
   axis,
@@ -240,25 +247,27 @@ function UtilizationChart({
   )
 }
 
-function LineMetricChart({
+export function LineMetricChart({
   config,
   data,
   axis,
-  thresholds,
+  thresholds = [],
   lines,
   leftUnit,
   rightUnit,
   formatValue,
+  formatTick,
   thresholdAxis = () => 'left',
 }: {
   config: ChartConfig
-  data: RedisHealthChartPoint[]
+  data: { timestamp: number }[]
   axis: TimeAxisSpec
-  thresholds: RedisHealthThreshold[]
+  thresholds?: RedisHealthThreshold[]
   lines: MetricLineSpec[]
   leftUnit?: string
   rightUnit?: string
   formatValue?: ValueFormatter
+  formatTick?: (value: number) => string
   thresholdAxis?: (threshold: RedisHealthThreshold) => 'left' | 'right'
 }) {
   return (
@@ -272,6 +281,7 @@ function LineMetricChart({
           tickLine={false}
           axisLine={false}
           width={leftUnit ? 60 : 40}
+          tickFormatter={formatTick}
         />
         {rightUnit ? (
           <YAxis
@@ -306,6 +316,7 @@ function MetricLine({
   axis = 'left',
   type = 'monotone',
   dashed = false,
+  isLonePoint,
 }: MetricLineSpec) {
   return (
     <Line
@@ -315,7 +326,16 @@ function MetricLine({
       stroke={color}
       strokeWidth={1.5}
       strokeDasharray={dashed ? '4 3' : undefined}
-      dot={false}
+      dot={
+        isLonePoint
+          ? ({ cx, cy, index }: { cx?: number; cy?: number; index?: number }) =>
+              cx != null && cy != null && index !== undefined && isLonePoint(index) ? (
+                <circle key={index} cx={cx} cy={cy} r={2} fill={color} />
+              ) : (
+                <g key={index} />
+              )
+          : false
+      }
       connectNulls={false}
       isAnimationActive={false}
     />
@@ -373,7 +393,7 @@ function HealthChartTooltip({ formatValue }: { formatValue?: ValueFormatter }) {
   )
 }
 
-function firstTimestampPerDay(data: RedisHealthChartPoint[]) {
+function firstTimestampPerDay(data: { timestamp: number }[]) {
   const ticks: number[] = []
   let previousDay: string | null = null
   for (const point of data) {

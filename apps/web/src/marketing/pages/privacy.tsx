@@ -89,7 +89,7 @@ const retentionRows = [
       'Kept under your Redis and BullMQ retention settings until your application or an authorized operator deletes them. Durabull reads this content to fulfill requests and does not create a separate durable archive of MCP tool inputs or outputs. Incident context and downstream notifications can contain excerpts with separate retention.',
   },
   {
-    category: 'Redis health samples stored by Durabull',
+    category: 'Redis health samples and queue counts stored by Durabull',
     period:
       '30 days by default; deployment operators can configure 1–30 days. On Durabull Cloud the organization’s plan sets the window (24 hours, 14 days, or 30 days); after a downgrade, samples already collected are kept for a seven-day recovery period before cleanup. Older samples are eligible for periodic cleanup, which can be delayed by service downtime, errors, or a backlog. Cancelling a subscription does not delete data in your Redis.',
   },
@@ -121,7 +121,7 @@ export default function PrivacyPage() {
       <PageHeading label="Legal · Durabull" title="Privacy Policy">
         <p>{policyDescription}</p>
         <p className="v2-mono mt-5 text-[var(--v2-muted)]">
-          Last updated: <time dateTime="2026-11-24">November 24, 2026</time>
+          Last updated: <time dateTime="2026-12-26">December 26, 2026</time>
         </p>
       </PageHeading>
 

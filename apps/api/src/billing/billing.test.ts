@@ -11,12 +11,15 @@ import {
   getDb,
   member,
   organization,
+  organizationEntitlement,
+  queueHistory,
   redisConnection,
   user,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
 import { AUTHLESS_ORG_ID, getAuthlessContext, resetAuthlessStateForTests } from '../lib/authless'
+import { __redisHealthCleanupTestUtils } from '../lib/redis-health-cleanup'
 import { evaluateMcpBillingPolicy } from '../mcp/policy/mcp-billing-guard'
 import { createBillingOrganizationPolicy } from './auth-policy'
 import { CheckoutRefusedError, startCheckout } from './checkout'
@@ -712,6 +715,76 @@ describe('Cloud billing', () => {
     const body = await json(response)
     expect(body.rangeClamped).toBe(true)
     expect(body.planHistoryDays).toBe(PLANS.free.limits['history.redis_health_days'])
+  })
+
+  it('gives queue history the same window and offers week-over-week from Team on', async () => {
+    const app = await createApp()
+    const { connection } = await json(await createConnection(app, 'primary'))
+    const read = async (path: string) => {
+      const response = await app.request(
+        `/api/c/${connection.id}/${path}?windowMinutes=10080&compare=true`
+      )
+      expect(response.status).toBe(200)
+      return json(response)
+    }
+    // An encoded slash and other odd characters belong to the queue name.
+    const paths = ['metrics/queue-history', `queues/${encodeURIComponent('a/b ünï?')}/history`]
+    for (const path of paths) {
+      const free = await read(path)
+      expect(free).toMatchObject({ rangeClamped: true, planHistoryDays: 1, retentionDays: 1 })
+      expect(Date.parse(free.range.from)).toBeGreaterThan(Date.now() - 25 * 60 * 60 * 1000)
+      expect(free.previous).toMatchObject({ available: false, reason: 'plan', requiredDays: 14 })
+    }
+    await subscribe(AUTHLESS_ORG_ID)
+    invalidateEntitlementCache()
+    for (const path of paths) {
+      const team = await read(path)
+      expect(team).toMatchObject({ rangeClamped: false, planHistoryDays: 14 })
+      expect(team.previous).toMatchObject({ available: true, offsetDays: 7 })
+    }
+  })
+
+  it('keeps queue history as long as the plan, and a week longer after a downgrade', async () => {
+    const app = await createApp()
+    const { connection } = await json(await createConnection(app, 'primary'))
+    const hoursAgo = (hours: number) =>
+      new Date(Math.floor(Date.now() / 3_600_000 - hours) * 3_600_000)
+    const db = await getDb()
+    const store = (hours: number) =>
+      db.insert(queueHistory).values({
+        connectionId: connection.id,
+        resolutionMinutes: 60,
+        capturedAt: hoursAgo(hours),
+        queueCount: 0,
+        sampledQueues: 0,
+        waiting: 0,
+        delayed: 0,
+        active: 0,
+        failed: 0,
+        queues: {},
+      })
+    const ages = async () =>
+      (await db.select().from(queueHistory))
+        .map((row) => Math.round((hoursAgo(0).getTime() - row.capturedAt.getTime()) / 3_600_000))
+        .sort((a, b) => a - b)
+    for (const hours of [2, 72, 24 * 20]) await store(hours)
+
+    await subscribe(AUTHLESS_ORG_ID)
+    invalidateEntitlementCache()
+    await __redisHealthCleanupTestUtils.runRedisHealthCleanup()
+    expect(await ages()).toEqual([2, 72])
+
+    await subscribe(AUTHLESS_ORG_ID, { status: 'canceled', endedAt: new Date() })
+    invalidateEntitlementCache()
+    await __redisHealthCleanupTestUtils.runRedisHealthCleanup()
+    expect(await ages()).toEqual([2, 72])
+
+    await db
+      .update(organizationEntitlement)
+      .set({ historyRetentionFloorDays: null, historyRetentionFloorExpiresAt: null })
+    invalidateEntitlementCache()
+    await __redisHealthCleanupTestUtils.runRedisHealthCleanup()
+    expect(await ages()).toEqual([2])
   })
 
   it('enforces seat reservations at the auth-plugin boundary', async () => {

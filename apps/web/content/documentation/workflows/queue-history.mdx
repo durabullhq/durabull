@@ -1,0 +1,63 @@
+---
+title: Queue History
+description: Backlog and throughput over time for every queue, recorded by Durabull without changes to your workers.
+---
+
+Durabull records the state of your queues every five minutes. You see when a backlog started, how
+throughput developed, and how this week compares with the last one, even if your workers keep no metrics.
+
+## Where to view it
+
+- One queue: open the queue, then **Observability** → **Queue history**.
+- All queues of a connection together: **Analytics** → **Queue history**.
+
+The first points appear about five minutes after a connection is added. Rates need two samples, so they
+follow one sample later.
+
+## What is recorded
+
+| Value | Meaning |
+| --- | --- |
+| Waiting | Jobs ready to run, including paused and prioritized ones |
+| Delayed, active, failed | Jobs in that state |
+| Oldest waiting | How long the next job in line has been ready. Unknown when only prioritized jobs wait |
+| Added / min | Growth of BullMQ's job counter. It also counts duplicates that BullMQ ignored |
+| Completed / min, failed / min | Finished jobs, see below |
+
+Only counts and ages are stored, never job data. Charts show the highest sampled backlog and the average
+rate of each bucket. A peak between two samples is not seen.
+
+## When completed jobs are not available
+
+Durabull counts finished jobs in one of two ways:
+
+1. From [BullMQ worker metrics](/documentation/workflows/bullmq-native-metrics), if your workers keep them.
+2. Otherwise from the finished jobs that are still in Redis.
+
+With `removeOnComplete` or `removeOnFail` and no worker metrics, jobs are gone before anyone can count
+them. The chart then says **not available** and gives the reason. It never shows a zero that would be
+wrong. Enable worker metrics to fill the gap from then on.
+
+## Comparing weeks
+
+**Compare week over week** adds the same weekdays seven days earlier as a dashed line. For ranges over a
+week the distance is two weeks. The comparison needs history for both periods: 8 days for a 24-hour
+range, 14 days for a 7-day range and 28 days for a 14-day range.
+
+## Limits
+
+- On Durabull Cloud the plan sets the window: 24 hours on Free, 14 days on Team, 30 days on Business. See
+  [Plans and Billing](/documentation/deployment/plans-and-billing#history-retention).
+- Up to 2,000 queues per connection are recorded, the first ones in name order. The page says so when a
+  connection has more.
+- Five-minute detail is kept for a day. Longer ranges, and all comparisons, use hourly values.
+- Disabled connections and connections paused by a plan are not sampled. That time, and time in which
+  Redis or Durabull was not reachable, appears as a gap.
+- A renamed queue starts a new history.
+
+## Self-hosting
+
+- `DURABULL_QUEUE_HISTORY_ENABLED=false` turns recording off.
+- `DURABULL_REDIS_HEALTH_RETENTION_DAYS` (1–30, default 30) also sets how long queue history is kept.
+- The Redis user needs `EVALSHA` and `EVAL`, which BullMQ itself requires. The script only reads.
+- 1,000 busy queues need roughly 30 MB in PostgreSQL for 30 days.

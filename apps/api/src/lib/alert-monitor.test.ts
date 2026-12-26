@@ -13,9 +13,11 @@ import {
   closeDb,
   getDb,
   organization,
+  queueHistoryRepository,
   type RedisConnection,
   redisConnectionRepository,
   redisDiscoveredQueue,
+  redisDiscoveredQueueRepository,
   redisHealthSampleRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
@@ -23,6 +25,7 @@ import { inArray } from 'drizzle-orm'
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
 import type { NotificationChannel } from './alert-notifier'
 import * as alertNotifierModule from './alert-notifier'
+import { __queueHistorySamplerTestUtils } from './queue-history-sampler'
 import * as redisModule from './redis'
 import { buildRedisHealthSnapshot } from './redis-health'
 import { __redisHealthCleanupTestUtils } from './redis-health-cleanup'
@@ -1244,6 +1247,50 @@ describe('alert monitor', () => {
     })
     expect(history.latest?.usedMemoryBytes).toBe(2)
     expect(history.range.sampledBuckets).toBe(1)
+  })
+
+  it('samples queues with the client of the health probe, after which it is closed', async () => {
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(
+      testConnectionId,
+      ['email-send'],
+      new Date()
+    )
+    const order: string[] = []
+    const getRedis = mock(async () => ({
+      info: mock(async () => {
+        order.push('info')
+        return ['used_memory:1', 'maxmemory:100'].join('\r\n')
+      }),
+      pipeline: () => ({
+        evalsha: () => {},
+        exec: async () => {
+          order.push('queues')
+          return [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 60']]]
+        },
+      }),
+      disconnect: () => order.push('closed'),
+    }))
+    mock.module('./redis', () => ({ ...realRedisModule, getRedis }))
+    __queueHistorySamplerTestUtils.reset()
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual(['info', 'queues', 'closed'])
+    expect(getRedis).toHaveBeenCalledTimes(1)
+    const stored = await queueHistoryRepository.findLatest(testConnectionId)
+    expect(stored).toMatchObject({ waiting: 3, active: 1, oldestWaitingSeconds: 60 })
+
+    // The next poll belongs to the same five minutes.
+    order.length = 0
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual(['info', 'closed'])
+
+    // A disabled connection is not even contacted.
+    __queueHistorySamplerTestUtils.reset()
+    await redisConnectionRepository.update(testConnectionId, TEST_ORG_ID, { enabled: false })
+    order.length = 0
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual([])
   })
 
   it('continues pruning expired history when collection is disabled', async () => {

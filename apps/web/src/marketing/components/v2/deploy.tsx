@@ -126,7 +126,7 @@ const tiers = [
   {
     name: 'Business',
     price: '$29',
-    detail: '15 connections · 50 members · 30-day Redis health history',
+    detail: '15 connections · 50 members · 30-day queue and Redis history',
   },
 ]
 
