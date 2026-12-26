@@ -2,9 +2,13 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { search, navigateMock, idle } = vi.hoisted(() => ({
+const { search, navigateMock, useJobs, idle } = vi.hoisted(() => ({
   search: { current: {} as Record<string, unknown> },
   navigateMock: vi.fn(),
+  useJobs: vi.fn((..._args: unknown[]) => ({
+    data: { pages: [{ jobs: [], total: 0 }] },
+    isLoading: false,
+  })),
   idle: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
@@ -35,7 +39,7 @@ vi.mock('@/hooks/use-queues', () => ({
   useRetryJobs: idle,
   usePauseQueue: idle,
   useResumeQueue: idle,
-  useJobs: () => ({ data: { pages: [{ jobs: [], total: 0 }] }, isLoading: false }),
+  useJobs,
   useQueue: () => ({ data: undefined, isLoading: true, error: null }),
   useQueueMetrics: () => ({ data: undefined, refetch: vi.fn() }),
   useQueueScheduledJobs: () => ({ data: undefined }),
@@ -55,6 +59,7 @@ describe('queue detail by error', () => {
   it('offers the view for failed jobs only', () => {
     const { rerender } = render(<Page />)
     expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
+    expect(useJobs).toHaveBeenLastCalledWith('emails', expect.anything(), { enabled: true })
     expect(screen.queryByText('Groups of emails')).not.toBeInTheDocument()
 
     search.current = { ...base, status: 'completed', view: 'errors' }
@@ -79,5 +84,6 @@ describe('queue detail by error', () => {
     render(<Page />)
     expect(screen.getByText('Groups of emails')).toBeInTheDocument()
     expect(screen.queryByRole('search')).not.toBeInTheDocument()
+    expect(useJobs).toHaveBeenLastCalledWith('emails', expect.anything(), { enabled: false })
   })
 })

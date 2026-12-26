@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { type MinimalQueue, Scripts } from 'bullmq'
 import { Hono } from 'hono'
 import { FeatureNotEntitledError } from '../billing/errors'
-import type { FailedJobGroupsResult, GroupRetryResult } from '../lib/failed-job-groups'
+import type {
+  FailedJobGroup,
+  FailedJobGroupsResult,
+  GroupRetryResult,
+} from '../lib/failed-job-groups'
 
 type StoredJob = { name: string; failedReason?: string; opts?: string; data?: string }
 type Reply = [Error | null, unknown]
@@ -19,6 +23,8 @@ class FakeRedis {
   pipelineSizes: number[] = []
   /** Runs before every pipeline, to change things in the middle of a request. */
   beforePipeline: (pipeline: number) => void = () => {}
+  /** Keeps the reply of a pipeline back until the promise settles. */
+  holdPipeline: (pipeline: number) => Promise<void> | undefined = () => undefined
   refuse: string | null = null
   retryError: Error | null = null
   retriesInFlight = 0
@@ -53,18 +59,20 @@ class FakeRedis {
         const score = this.failed.get(String(args[1]))
         return score === undefined ? null : String(score)
       }
-      case 'hstrlen':
-        return Buffer.byteLength(this.jobs.get(id)?.failedReason ?? '')
       case 'hget':
         return this.jobs.get(id)?.opts ?? null
-      case 'hmget':
-        return args.slice(1).map((field) => this.jobs.get(id)?.[field as 'name'] ?? null)
-      case 'eval': {
-        const jobId = String(args[2]).split(':').at(-1) ?? ''
-        return Buffer.from(this.jobs.get(jobId)?.failedReason ?? '')
-          .subarray(0, 2_048)
-          .toString()
-      }
+      // The script that reads names and reasons, cut in Redis
+      case 'eval':
+        return args.slice(2).map((key) => {
+          const job = this.jobs.get(String(key).split(':').at(-1) ?? '')
+          const reason = Buffer.from(job?.failedReason ?? '')
+          const isLong = reason.length > 2_048
+          return [
+            job?.name ?? null,
+            isLong ? reason.subarray(0, 1_536).toString() : (job?.failedReason ?? null),
+            isLong ? reason.subarray(-512).toString() : null,
+          ]
+        })
       default:
         throw new Error(`Unexpected command ${command}`)
     }
@@ -88,7 +96,9 @@ class FakeRedis {
           }
           return async () => {
             this.pipelineSizes.push(queued.length)
-            this.beforePipeline(this.pipelineSizes.length)
+            const pipelineNumber = this.pipelineSizes.length
+            this.beforePipeline(pipelineNumber)
+            await this.holdPipeline(pipelineNumber)
             return queued.map(([name, args]): Reply => {
               try {
                 return [null, this.call(name, args)]
@@ -153,8 +163,12 @@ function requestRetry(app: App, body: unknown) {
   })
 }
 
+function toRequest({ failures, firstSeen, lastSeen }: FailedJobGroup) {
+  return { failures, oldest: firstSeen, newest: lastSeen }
+}
+
 async function retryFirst(app: App, listing: FailedJobGroupsResult): Promise<GroupRetryResult> {
-  const res = await requestRetry(app, { groupId: listing.groups[0].id, window: listing.window })
+  const res = await requestRetry(app, toRequest(listing.groups[0]))
   expect(res.status).toBe(200)
   return (await res.json()) as GroupRetryResult
 }
@@ -210,7 +224,7 @@ describe('failed job groups', () => {
       example: { jobId: '4', reason: 'Order 13 not found' },
     })
     expect(listing).toMatchObject({ examined: 5, total: 5, limited: false })
-    expect(listing.window).toEqual({ newest: 500, oldest: 100, oldestJobId: '1' })
+    expect(listing.groups.map((g) => new Set(g.failures).size)).toEqual([3, 1, 1])
   })
 
   it('gives jobs without a reason a group of their own', async () => {
@@ -233,7 +247,6 @@ describe('failed job groups', () => {
       examined: 0,
       total: 0,
       limited: false,
-      window: null,
     })
   })
 
@@ -243,11 +256,9 @@ describe('failed job groups', () => {
     const listing = await list(await createApp())
 
     expect(listing).toMatchObject({ examined: 1_000, total: 2_500, limited: true })
-    expect(listing.window).toEqual({ newest: 2_499, oldest: 1_500, oldestJobId: 'job-1500' })
-    expect(redis.commands.length).toBe(2_002)
-    expect(redis.commands.some((command) => /hgetall|\bdata\b|returnvalue/.test(command))).toBe(
-      false
-    )
+    expect(listing.groups[0]).toMatchObject({ count: 1_000, firstSeen: 1_500, lastSeen: 2_499 })
+    expect(redis.commands.length).toBe(102)
+    expect(redis.commands.some((command) => /hgetall|'data'|returnvalue/.test(command))).toBe(false)
   })
 
   it('caps the list and sums up the rest', async () => {
@@ -259,18 +270,64 @@ describe('failed job groups', () => {
     expect(listing.rest).toEqual({ groups: 10, jobs: 10 })
   })
 
-  it('lets Redis cut long reasons and still groups them', async () => {
-    redis.fail('1', `Bad body for 7 ${'é '.repeat(50_000)}`, 1)
-    redis.fail('2', `Bad body for 12345 ${'é '.repeat(50_000)}`, 2)
+  it('groups long reasons by their start and end, and shows both', async () => {
+    const body = 'some words '.repeat(5_000)
+    redis.fail('1', `Bad body for 7: "${body}" of order 5: too large`, 1)
+    redis.fail('2', `Bad body for 1234567: "${body}" of order 881234: too large`, 2)
+    redis.fail('3', `Bad body for 8: "${body}" of order 6: not signed`, 3)
 
     const { groups } = await list(await createApp())
 
-    expect(groups).toHaveLength(1)
-    expect(groups[0].example.reason?.length).toBeLessThanOrEqual(301)
-    expect(groups[0].pattern).not.toContain('\uFFFD')
-    expect(
-      redis.commands.filter((c) => c.startsWith('hmget') && c.includes('failedReason'))
-    ).toEqual([])
+    expect(groups.map((g) => g.count)).toEqual([2, 1])
+    for (const [group, end] of [
+      [groups[0], 'too large'],
+      [groups[1], 'not signed'],
+    ] as const) {
+      expect(group.pattern).toStartWith('Bad body for <n>: "some')
+      expect(group.pattern).toEndWith(`of order <n>: ${end}`)
+      expect(group.example.reason).toStartWith('Bad body for')
+      expect(group.example.reason).toEndWith(end)
+      expect(group.example.reason?.length).toBeLessThan(460)
+    }
+  })
+
+  it('never cuts a character in half', async () => {
+    for (const text of ['é '.repeat(5_000), 'é'.repeat(5_000), `x${'é'.repeat(5_000)}`]) {
+      redis.fail('1', text, 1)
+      const [group] = (await list(await createApp())).groups
+      expect(`${group.pattern}${group.example.reason}`).not.toContain('\uFFFD')
+    }
+  })
+
+  it('reads once for everybody who opens the view at the same moment', async () => {
+    for (let i = 0; i < 300; i++) redis.fail(`job-${i}`, 'HTTP 503', i)
+    const app = await createApp()
+
+    const listings = await Promise.all(Array.from({ length: 20 }, () => list(app)))
+
+    expect(listings.every((listing) => listing.examined === 300)).toBe(true)
+    expect(redis.commands.length).toBe(32)
+    await list(app)
+    expect(redis.commands.length).toBe(64)
+  })
+
+  it('does not hand out a listing from before a retry', async () => {
+    for (let i = 0; i < 300; i++) redis.fail(`job-${i}`, 'HTTP 503', i)
+    const app = await createApp()
+    const listing = await list(app)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const first = redis.pipelineSizes.length + 1
+    redis.holdPipeline = (n) => (n === first + 1 ? held : undefined)
+
+    const old = list(app)
+    while (redis.pipelineSizes.length < first + 1) await new Promise((r) => setTimeout(r, 0))
+    await retryFirst(app, listing)
+    expect(await list(app)).toMatchObject({ total: 0 })
+    release()
+    expect(await old).toMatchObject({ total: 300 })
   })
 
   it('leaves out a job that was removed while it was reading', async () => {
@@ -288,7 +345,7 @@ describe('failed job groups', () => {
 
   it('reports a refused read instead of calling it a missing reason', async () => {
     redis.fail('1', 'HTTP 503', 1)
-    redis.refuse = 'hmget'
+    redis.refuse = 'eval'
     const app = await createApp()
 
     expect((await app.request('/emails/failed-groups')).status).toBe(500)
@@ -302,10 +359,11 @@ describe('failed job groups', () => {
     const result = await retryFirst(app, await list(app))
 
     expect(result).toEqual({
-      matched: 120,
+      requested: 120,
       retried: 120,
       skipped: 0,
       failed: 0,
+      unconfirmed: 0,
       remaining: 0,
       errors: [],
     })
@@ -319,22 +377,44 @@ describe('failed job groups', () => {
     const app = await createApp()
     const listing = await list(app)
 
-    const [a, b] = await Promise.all([retryFirst(app, listing), retryFirst(app, listing)])
+    const results = await Promise.all([retryFirst(app, listing), retryFirst(app, listing)])
 
-    expect(a.retried + b.retried).toBe(60)
-    expect(a.failed + b.failed).toBe(0)
-    expect(new Set(redis.waiting).size).toBe(redis.waiting.length)
+    expect(results.map((r) => [r.retried, r.skipped])).toEqual([
+      [60, 0],
+      [0, 60],
+    ])
+    expect(redis.waiting).toHaveLength(60)
   })
 
-  it('does not retry a job again that failed again after the listing', async () => {
+  it('does not retry a new failure when two requests overlap and a job fails at once', async () => {
+    for (let i = 0; i < 30; i++) redis.fail(`job-${i}`, 'HTTP 503', i)
+    const app = await createApp()
+    const listing = await list(app)
+    const reprocess = redis.reprocessJob.bind(redis)
+    redis.reprocessJob = async (args) => {
+      const answer = await reprocess(args)
+      redis.fail(args[8], 'HTTP 503', 1_000)
+      return answer
+    }
+
+    await Promise.all([retryFirst(app, listing), retryFirst(app, listing)])
+
+    expect(redis.waiting).toHaveLength(30)
+    expect(redis.failed.size).toBe(30)
+  })
+
+  it('does not retry a failure that came after the listing, whatever its time', async () => {
     redis.fail('1', 'HTTP 503', 1)
-    redis.fail('2', 'HTTP 503', 2)
+    redis.fail('2', 'HTTP 503', 9)
     const app = await createApp()
     const listing = await list(app)
     await retryFirst(app, listing)
-    redis.fail('1', 'HTTP 503', 50)
+    // A worker whose clock is behind reports a time inside the listing.
+    redis.fail('1', 'HTTP 503', 5)
+    redis.fail('3', 'HTTP 503', 5)
 
-    expect(await retryFirst(app, listing)).toMatchObject({ matched: 0, retried: 0 })
+    expect(await retryFirst(app, listing)).toMatchObject({ requested: 2, retried: 0, skipped: 2 })
+    expect(redis.waiting).toEqual(['1', '2'])
   })
 
   it('does not reach jobs the listing did not count, even in the same millisecond', async () => {
@@ -345,7 +425,11 @@ describe('failed job groups', () => {
     const listing = await list(app)
     redis.failed.delete('job-1004')
 
-    expect(await retryFirst(app, listing)).toMatchObject({ matched: 999, retried: 999 })
+    expect(await retryFirst(app, listing)).toMatchObject({
+      requested: 1_000,
+      retried: 999,
+      skipped: 1,
+    })
     expect([...redis.failed.keys()]).toEqual([
       'job-0000',
       'job-0001',
@@ -355,14 +439,22 @@ describe('failed job groups', () => {
     ])
   })
 
+  it('does not call a job gone that it could not look for', async () => {
+    redis.fail('a', 'HTTP 503', 7)
+    const app = await createApp()
+    const listing = await list(app)
+    for (let i = 0; i < 2_000; i++) redis.fail(`b-${i}`, 'HTTP 503', 7)
+
+    expect(await retryFirst(app, listing)).toMatchObject({ retried: 0, skipped: 0, remaining: 1 })
+  })
+
   it('skips jobs that were removed, retried or failed anew just before their turn', async () => {
     for (const id of ['1', '2', '3', '4']) redis.fail(id, 'HTTP 503', Number(id))
     const app = await createApp()
     const listing = await list(app)
     const before = redis.pipelineSizes.length
     redis.beforePipeline = (n) => {
-      // Two pipelines find the members, the third checks them again.
-      if (n !== before + 3) return
+      if (n !== before + 1) return
       redis.jobs.delete('1')
       redis.failed.delete('1')
       redis.failed.delete('2')
@@ -370,7 +462,7 @@ describe('failed job groups', () => {
     }
 
     expect(await retryFirst(app, listing)).toMatchObject({
-      matched: 4,
+      requested: 4,
       retried: 1,
       skipped: 3,
       failed: 0,
@@ -390,7 +482,7 @@ describe('failed job groups', () => {
     expect(await retryFirst(app, listing)).toMatchObject({ retried: 1, skipped: 1, failed: 0 })
   })
 
-  it('stops and says how many are left when no retry gets through', async () => {
+  it('stops when the connection is lost, and does not claim to know what happened', async () => {
     for (let i = 0; i < 60; i++) redis.fail(`job-${i}`, 'HTTP 503', i)
     const app = await createApp()
     const listing = await list(app)
@@ -398,8 +490,21 @@ describe('failed job groups', () => {
 
     const result = await retryFirst(app, listing)
 
-    expect(result).toMatchObject({ matched: 60, retried: 0, failed: 25, remaining: 35 })
+    expect(result).toMatchObject({ retried: 0, failed: 0, unconfirmed: 25, remaining: 35 })
     expect(result.errors).toHaveLength(20)
+  })
+
+  it('goes on after jobs that BullMQ refuses', async () => {
+    for (let i = 0; i < 60; i++) redis.fail(`job-${i}`, 'HTTP 503', i)
+    const app = await createApp()
+    const listing = await list(app)
+    const reprocess = redis.reprocessJob.bind(redis)
+    redis.reprocessJob = async (args) => {
+      if (Number(args[8].slice(4)) < 30) throw new Error('ERR user script: bad options')
+      return reprocess(args)
+    }
+
+    expect(await retryFirst(app, listing)).toMatchObject({ retried: 30, failed: 30, remaining: 0 })
   })
 
   it('keeps the counts when Redis fails halfway', async () => {
@@ -408,22 +513,45 @@ describe('failed job groups', () => {
     const listing = await list(app)
     const before = redis.pipelineSizes.length
     redis.beforePipeline = (n) => {
-      if (n === before + 4) redis.refuse = 'zscore'
+      if (n === before + 2) redis.refuse = 'zscore'
     }
 
     expect(await retryFirst(app, listing)).toMatchObject({ retried: 25, failed: 0, remaining: 35 })
   })
 
-  it('stops at the time limit', async () => {
-    const { retryFailedJobs } = await import('../lib/failed-job-groups')
-    const { getQueue } = await import('../lib/redis')
-    redis.fail('1', 'HTTP 503', 1)
-    const queue = await getQueue('connection', 'redis://localhost', 'emails')
+  describe('time limit', () => {
+    async function retryWithin(timeLimitMs: number) {
+      const { getFailedJobGroups, retryFailures } = await import('../lib/failed-job-groups')
+      const { getQueue } = await import('../lib/redis')
+      const queue = await getQueue('connection', 'redis://localhost', 'emails')
+      const { groups } = await getFailedJobGroups(queue)
+      return { retry: () => retryFailures(queue, toRequest(groups[0]), timeLimitMs) }
+    }
+    const never = new Promise<never>(() => {})
 
-    expect(await retryFailedJobs(queue, [{ jobId: '1', failedAt: 1 }], 0)).toMatchObject({
-      matched: 1,
-      retried: 0,
-      remaining: 1,
+    beforeEach(() => {
+      for (let i = 0; i < 60; i++) redis.fail(`job-${i}`, 'HTTP 503', i)
+    })
+
+    it('attempts nothing when there is no time left', async () => {
+      const { retry } = await retryWithin(0)
+      expect(await retry()).toMatchObject({ retried: 0, unconfirmed: 0, remaining: 60 })
+      expect(redis.waiting).toEqual([])
+    })
+
+    it('does not send retries after a check that answered too late', async () => {
+      const { retry } = await retryWithin(50)
+      const before = redis.pipelineSizes.length
+      redis.holdPipeline = (n) => (n === before + 1 ? never : undefined)
+      expect(await retry()).toMatchObject({ retried: 0, unconfirmed: 0, remaining: 60 })
+      expect(redis.waiting).toEqual([])
+    })
+
+    it('tells retries without an answer from jobs it never attempted', async () => {
+      const { retry } = await retryWithin(50)
+      const reprocess = redis.reprocessJob.bind(redis)
+      redis.reprocessJob = (args) => (args[8] === 'job-3' ? never : reprocess(args))
+      expect(await retry()).toMatchObject({ retried: 24, unconfirmed: 1, remaining: 35 })
     })
   })
 
@@ -435,29 +563,30 @@ describe('failed job groups', () => {
     redis.fail('2', 'HTTP 503', 2)
     redis.fail('3', 'Card declined', 3)
     const app = await createApp()
-    const { groups, window } = await list(app)
+    const { groups } = await list(app)
 
-    const many = await requestRetry(app, { groupId: groups[0].id, window })
+    const many = await requestRetry(app, toRequest(groups[0]))
     expect(many.status).toBe(403)
     expect(requireFeature).toHaveBeenCalledWith('org', 'jobs.bulk_recovery')
     expect(redis.waiting).toEqual([])
 
-    const one = await requestRetry(app, { groupId: groups[1].id, window })
+    const one = await requestRetry(app, toRequest(groups[1]))
     expect(one.status).toBe(200)
     expect(redis.waiting).toEqual(['3'])
   })
 
   it('rejects a malformed request before it reads anything', async () => {
     const app = await createApp()
-    const groupId = 'a'.repeat(32)
-    const window = { newest: 2, oldest: 1, oldestJobId: '1' }
+    const failure = 'a'.repeat(10)
+    const valid = { failures: [failure], oldest: 1, newest: 2 }
     for (const body of [
       {},
-      { groupId },
-      { groupId: 'nope', window },
-      { groupId, window: { ...window, oldest: 3 } },
-      { groupId, window: { ...window, newest: '+inf' } },
-      { groupId, window: { newest: 2, oldest: 1 } },
+      { ...valid, failures: [] },
+      { ...valid, failures: ['nope'] },
+      { ...valid, failures: Array(1_001).fill(failure) },
+      { ...valid, oldest: 3 },
+      { ...valid, newest: '+inf' },
+      { failures: [failure], newest: 2 },
     ]) {
       expect((await requestRetry(app, body)).status).toBe(400)
     }

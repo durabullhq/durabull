@@ -18,6 +18,7 @@ import { ApiError, api, fetchApi, handleRes, type InferResponseType } from '@/li
 import { PAGINATION } from '@/lib/constants'
 import type { FlowControlsUpdate } from '@/lib/flow-controls'
 import type { JobOptionsInput } from '@/lib/job-options'
+import { handleUnauthorized, isUnauthorizedError } from '@/lib/unauthorized'
 
 // Re-export ApiError for backward compatibility
 export { ApiError }
@@ -407,7 +408,8 @@ export function useQueueMetrics(queueName: string, options?: QueueMetricsOptions
 // Job Queries - uses fetchApi since route doesn't have zValidator for query params
 export function useJobs(
   queueName: string,
-  filters?: { status?: string; name?: string; jobId?: string; data?: string; pageSize?: number }
+  filters?: { status?: string; name?: string; jobId?: string; data?: string; pageSize?: number },
+  options?: { enabled?: boolean }
 ) {
   const connectionId = useConnectionIdFromContextOrRoute()
 
@@ -457,7 +459,7 @@ export function useJobs(
       return lastPage.nextCursor === lastPage.cursor ? undefined : lastPage.nextCursor
     },
     initialPageParam: undefined as string | undefined,
-    enabled: !!queueName && !!connectionId,
+    enabled: !!queueName && !!connectionId && (options?.enabled ?? true),
   })
 }
 
@@ -480,7 +482,11 @@ export function useFailedJobGroups(queueName: string) {
     staleTime: 30_000,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    retry: false,
+    // Asking again is up to the person. This replaces the default, which also ends dead sessions.
+    retry: (_failureCount, error) => {
+      if (isUnauthorizedError(error)) handleUnauthorized()
+      return false
+    },
   })
 }
 
@@ -1088,16 +1094,14 @@ export function useRetryFailedJobGroup() {
   return useMutation({
     mutationFn: async ({
       queueName,
-      groupId,
-      window,
+      group,
     }: {
       queueName: string
-      groupId: string
-      window: NonNullable<FailedJobGroupsResponse['window']>
+      group: Pick<FailedJobGroup, 'failures' | 'firstSeen' | 'lastSeen'>
     }) => {
       const res = await api.c[':connectionId'].queues[':queueName']['failed-groups'].retry.$post({
         param: { connectionId: connectionId!, queueName },
-        json: { groupId, window },
+        json: { failures: group.failures, oldest: group.firstSeen, newest: group.lastSeen },
       })
       return handleRes<RetryFailedJobGroupResponse>(res)
     },
@@ -1105,11 +1109,12 @@ export function useRetryFailedJobGroup() {
     onSuccess: (data, { queueName }) => {
       trackEvent(AnalyticsEvents.JOBS_RETRIED, {
         [AnalyticsProperties.QUEUE_NAME]: queueName,
-        [AnalyticsProperties.JOB_COUNT]: data.matched,
-        [AnalyticsProperties.SUCCESS]: data.failed === 0 && data.remaining === 0,
+        [AnalyticsProperties.JOB_COUNT]: data.retried,
+        [AnalyticsProperties.SUCCESS]: data.retried + data.skipped === data.requested,
       })
     },
-    onError: (_, { queueName }) => {
+    onError: (error, { queueName }) => {
+      if (isUnauthorizedError(error)) handleUnauthorized()
       trackEvent(AnalyticsEvents.JOBS_RETRIED, {
         [AnalyticsProperties.QUEUE_NAME]: queueName,
         [AnalyticsProperties.SUCCESS]: false,

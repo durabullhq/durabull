@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { describeRetryResult, FailedJobGroups } from '@/components/failed-job-groups'
+import { FailedJobGroups } from '@/components/failed-job-groups'
 import type { FailedJobGroupsResponse } from '@/hooks/use-queues'
 import { ApiError } from '@/lib/api'
 import { setTestEntitlement } from '@/test/entitlement'
@@ -37,6 +37,7 @@ const listing: FailedJobGroupsResponse = {
       firstSeen: 1_000,
       lastSeen: 9_000,
       example: { jobId: 'job-9', reason: 'Order 9 not found' },
+      failures: ['abcdefghij'],
     },
     {
       id: 'b'.repeat(32),
@@ -46,15 +47,23 @@ const listing: FailedJobGroupsResponse = {
       firstSeen: 2_000,
       lastSeen: 2_000,
       example: { jobId: 'job-2', reason: null },
+      failures: ['klmnopqrst'],
     },
   ],
   rest: { groups: 0, jobs: 0 },
   examined: 701,
   total: 701,
   limited: false,
-  window: { newest: 9_000, oldest: 1_000, oldestJobId: 'job-1' },
 }
-const settled = { matched: 700, retried: 700, skipped: 0, failed: 0, remaining: 0, errors: [] }
+const settled = {
+  requested: 700,
+  retried: 700,
+  skipped: 0,
+  failed: 0,
+  unconfirmed: 0,
+  remaining: 0,
+  errors: [],
+}
 
 function renderGroups(isPaused = false) {
   return render(
@@ -98,6 +107,23 @@ describe('FailedJobGroups', () => {
     expect(screen.getByRole('row', { name: /7 more errors/ })).toHaveTextContent('299')
   })
 
+  it('shows the end of a long error, where two of them can differ', () => {
+    const start = 'Invalid invocation in the worker. '.repeat(20)
+    query.current = {
+      data: {
+        ...listing,
+        groups: ['a', 'b'].map((column) => ({
+          ...listing.groups[0],
+          id: column,
+          pattern: `${start}column "${column}" is missing`,
+        })),
+      },
+    }
+    renderGroups()
+    expect(screen.getByText(/column "a" is missing$/)).toBeInTheDocument()
+    expect(screen.getByText(/column "b" is missing$/)).toBeInTheDocument()
+  })
+
   it('retries one group after a confirmation', async () => {
     const user = userEvent.setup()
     renderGroups()
@@ -106,13 +132,14 @@ describe('FailedJobGroups', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Retry 700 jobs?' })
     expect(dialog).toHaveTextContent('Order <n> not found')
+    expect(dialog).toHaveTextContent('Parts shown as <…> can differ from job to job')
+    expect(dialog).toHaveTextContent('Order 9 not found')
     await user.click(within(dialog).getByRole('button', { name: 'Retry these' }))
 
     expect(mutate).toHaveBeenCalledTimes(1)
     expect(mutate.mock.calls[0][0]).toEqual({
       queueName: 'emails',
-      groupId: 'a'.repeat(32),
-      window: listing.window,
+      group: listing.groups[0],
     })
   })
 
@@ -121,11 +148,11 @@ describe('FailedJobGroups', () => {
     const { rerender } = renderGroups()
     await user.click(screen.getByRole('button', { name: /Retry these: 700/ }))
     query.current = {
-      data: { ...listing, window: { newest: 99_000, oldest: 50_000, oldestJobId: 'x' } },
+      data: { ...listing, groups: [{ ...listing.groups[0], failures: ['0123456789'] }] },
     }
     rerender(<FailedJobGroups orgSlug="acme" connectionId="c" queueName="emails" />)
     await user.click(screen.getByRole('button', { name: 'Retry these' }))
-    expect(mutate.mock.calls[0][0].window).toEqual(listing.window)
+    expect(mutate.mock.calls[0][0].group).toEqual(listing.groups[0])
   })
 
   it('retries nothing when the person cancels', async () => {
@@ -191,7 +218,7 @@ describe('FailedJobGroups', () => {
   it('shows an empty queue, a failed load and a failed refresh', async () => {
     const user = userEvent.setup()
     query.current = {
-      data: { ...listing, groups: [], examined: 0, total: 0, window: null },
+      data: { ...listing, groups: [], examined: 0, total: 0 },
     }
     const { rerender } = renderGroups()
     expect(screen.getByText('No failed jobs')).toBeInTheDocument()
@@ -206,28 +233,5 @@ describe('FailedJobGroups', () => {
     rerender(<FailedJobGroups orgSlug="acme" connectionId="c" queueName="emails" />)
     expect(screen.getByRole('status')).toHaveTextContent('Refresh failed: Redis is away')
     expect(screen.getByText('Order <n> not found')).toBeInTheDocument()
-  })
-})
-
-describe('describeRetryResult', () => {
-  it('accounts for every job', () => {
-    expect(describeRetryResult({ ...settled, retried: 690, skipped: 10 })).toEqual({
-      tone: 'success',
-      title: 'Retried 690 jobs',
-      description: '10 jobs skipped: no longer failed.',
-    })
-    expect(
-      describeRetryResult({ ...settled, retried: 600, failed: 25, remaining: 75 })
-    ).toMatchObject({
-      tone: 'warning',
-      description:
-        '25 jobs could not be retried. 75 jobs not attempted. Retry the group again to continue.',
-    })
-    expect(describeRetryResult({ ...settled, retried: 0, failed: 25, remaining: 675 }).tone).toBe(
-      'error'
-    )
-    expect(describeRetryResult({ ...settled, matched: 0, retried: 0 }).title).toBe(
-      'Nothing left to retry'
-    )
   })
 })

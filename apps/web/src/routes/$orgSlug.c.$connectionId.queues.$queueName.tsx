@@ -192,6 +192,7 @@ function QueueDetailPage() {
     })
 
   const { data: queue, isLoading: queueLoading, error: queueError } = useQueue(queueName)
+  const showErrorGroups = status === 'failed' && view === 'errors'
   const {
     data: jobsData,
     isLoading: jobsLoading,
@@ -199,13 +200,18 @@ function QueueDetailPage() {
     isFetchingNextPage: jobsFetchingNextPage,
     hasNextPage: hasMoreJobs,
     fetchNextPage: fetchNextJobsPage,
-  } = useJobs(queueName, {
-    status: status || undefined,
-    jobId: jobId || undefined,
-    name: name || undefined,
-    data: dataSearch || undefined,
-    pageSize: 20,
-  })
+  } = useJobs(
+    queueName,
+    {
+      status: status || undefined,
+      jobId: jobId || undefined,
+      name: name || undefined,
+      data: dataSearch || undefined,
+      pageSize: 20,
+    },
+    // The list carries payloads, so it is not read behind the groups.
+    { enabled: !showErrorGroups }
+  )
   const {
     data: metrics,
     isLoading: metricsLoading,
@@ -249,7 +255,6 @@ function QueueDetailPage() {
     setVisibleJobCount(20)
   }, [jobId, name, dataSearch, status, hideScheduled, queueName])
   const jobsScrollRef = useRef<HTMLDivElement | null>(null)
-  const showErrorGroups = status === 'failed' && view === 'errors'
   const metricsPoints = metrics?.series.points ?? []
   const metricsTotals = metrics?.series.totals
   const selectedWindowLabel = selectedMetricsWindow.label

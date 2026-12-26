@@ -9,54 +9,17 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useEntitlement } from '@/hooks/use-entitlement'
-import {
-  type FailedJobGroup,
-  type FailedJobGroupsResponse,
-  type RetryFailedJobGroupResponse,
-  useFailedJobGroups,
-  useRetryFailedJobGroup,
-} from '@/hooks/use-queues'
+import { type FailedJobGroup, useFailedJobGroups, useRetryFailedJobGroup } from '@/hooks/use-queues'
 import { isPlanDenial } from '@/lib/api'
 import { requestUpgrade } from '@/lib/billing'
+import { countJobs, describeRetryResult, splitLongReason } from '@/lib/failed-job-groups'
 import { cn, formatDate, formatNumber, getTimezoneAbbreviation } from '@/lib/utils'
 
 const NO_REASON = 'No failure reason recorded'
 
-function countJobs(count: number): string {
-  return `${formatNumber(count)} ${count === 1 ? 'job' : 'jobs'}`
-}
-
-/** Says what happened to every job of the group, not only to the retried ones. */
-export function describeRetryResult(result: RetryFailedJobGroupResponse): {
-  tone: 'success' | 'warning' | 'error'
-  title: string
-  description?: string
-} {
-  const { matched, retried, skipped, failed, remaining } = result
-  if (matched === 0) {
-    return {
-      tone: 'warning',
-      title: 'Nothing left to retry',
-      description: 'These jobs were already retried or removed.',
-    }
-  }
-  const details = [
-    skipped > 0 && `${countJobs(skipped)} skipped: no longer failed.`,
-    failed > 0 && `${countJobs(failed)} could not be retried.`,
-    remaining > 0 && `${countJobs(remaining)} not attempted. Retry the group again to continue.`,
-  ].filter(Boolean)
-  const incomplete = failed > 0 || remaining > 0
-  return {
-    tone: incomplete ? (retried > 0 ? 'warning' : 'error') : 'success',
-    title: `Retried ${countJobs(retried)}`,
-    description: details.length > 0 ? details.join(' ') : undefined,
-  }
-}
-
 /** Kept from the listing the person saw: a refresh behind the dialog must not change the request. */
 interface ConfirmedRetry {
   group: FailedJobGroup
-  window: NonNullable<FailedJobGroupsResponse['window']>
   limited: boolean
 }
 
@@ -85,13 +48,13 @@ export function FailedJobGroups({
       requestUpgrade('jobs.bulk_recovery')
       return
     }
-    if (data?.window) setConfirming({ group, window: data.window, limited: data.limited })
+    if (data) setConfirming({ group, limited: data.limited })
   }
 
   const confirmRetry = () => {
     if (!confirming || retryMutation.isPending) return
     retryMutation.mutate(
-      { queueName, groupId: confirming.group.id, window: confirming.window },
+      { queueName, group: confirming.group },
       {
         onSuccess: (result) => {
           const { tone, title, description } = describeRetryResult(result)
@@ -231,6 +194,15 @@ export function FailedJobGroups({
               <span className="mb-2 block max-h-32 overflow-y-auto break-words rounded-md bg-muted px-2 py-1.5 font-mono text-xs text-foreground">
                 {confirming.group.pattern ?? NO_REASON}
               </span>
+              {confirming.group.example.reason !== confirming.group.pattern ? (
+                <span className="mb-2 block">
+                  Parts shown as <span className="font-mono text-xs">{'<…>'}</span> can differ from
+                  job to job. The newest job failed with:
+                  <span className="mt-1 block max-h-32 overflow-y-auto break-words rounded-md bg-muted px-2 py-1.5 font-mono text-xs text-foreground">
+                    {confirming.group.example.reason}
+                  </span>
+                </span>
+              ) : null}
               Every <span className="break-all font-mono text-xs">{confirming.group.jobName}</span>{' '}
               job listed with this error runs again with its stored data. If the cause is not fixed,
               they will fail again.
@@ -269,17 +241,19 @@ function GroupRow({
   onRetry: () => void
 }) {
   const jobName = group.jobName || 'unnamed'
+  const [reasonStart, reasonEnd] = splitLongReason(group.pattern ?? NO_REASON)
   return (
     <TableRow>
       <TableCell className="w-full max-w-0">
         <p
           className={cn(
-            'line-clamp-2 break-words',
+            'break-words',
             group.pattern ? 'text-status-danger' : 'text-muted-foreground'
           )}
           title={group.example.reason ?? undefined}
         >
-          {group.pattern ?? NO_REASON}
+          <span className="line-clamp-2">{reasonStart}</span>
+          {reasonEnd ? <span className="block truncate"> {reasonEnd}</span> : null}
         </p>
         <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-3 text-xs text-muted-foreground">
           <span className="max-w-full truncate font-mono text-foreground" title={jobName}>
@@ -312,7 +286,7 @@ function GroupRow({
           size="xs"
           onClick={onRetry}
           disabled={disabled}
-          aria-label={`Retry these: ${countJobs(group.count)} ${jobName}, ${group.pattern ?? NO_REASON}`}
+          aria-label={`Retry these: ${countJobs(group.count)} ${jobName}, ${reasonEnd ?? reasonStart}`}
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           <span className="hidden sm:inline">Retry these</span>
