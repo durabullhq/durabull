@@ -128,17 +128,19 @@ function configurationChanges(): Array<[string, string, unknown?]> {
   ]
 }
 
-async function expectAllRefused(as: string) {
+async function expectAllRefused(as: string, reason: 'org_admin_required' | 'not_a_member') {
   for (const [method, path, body] of configurationChanges()) {
     const response = await call(as, method, path, body)
     expect([method, path, response.status, response.body?.code]).toEqual([
       method,
       path,
       403,
-      'org_admin_required',
+      reason,
     ])
     expect(response.body.error).toBe('Forbidden')
-    expect(response.body.message).toContain('Only organization owners and admins can')
+    if (reason === 'org_admin_required') {
+      expect(response.body.message).toContain('Only organization owners and admins can')
+    }
   }
 }
 
@@ -210,9 +212,12 @@ describe('organization configuration permissions', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  for (const as of ['member', 'outsider']) {
+  for (const [as, reason] of [
+    ['member', 'org_admin_required'],
+    ['outsider', 'not_a_member'],
+  ] as const) {
     it(`refuses every change by a ${as} and leaves the configuration as it was`, async () => {
-      await expectAllRefused(as)
+      await expectAllRefused(as, reason)
       const connections = await redisConnectionRepository.findAll(ORG)
       expect(connections).toHaveLength(1)
       expect(connections[0]).toMatchObject({
@@ -265,7 +270,7 @@ describe('organization configuration permissions', () => {
     )
 
     await db.delete(member).where(isAdmin)
-    await expectAllRefused('admin')
+    await expectAllRefused('admin', 'not_a_member')
   })
 
   it('reports a paused seat as paused, for admins too', async () => {
