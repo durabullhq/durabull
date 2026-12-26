@@ -23,7 +23,11 @@ function rowsOf(result: unknown): Array<Record<string, unknown>> {
   return (result as { rows?: Array<Record<string, unknown>> }).rows ?? []
 }
 
-/** Call right after Drizzle's own `migrate`, under the same migration lock. */
+/**
+ * Call right before Drizzle's own `migrate`, under the same migration lock. Before and not after,
+ * because a newer migration may need what a skipped one creates. Only those older than the newest
+ * recorded one are applied here, so Drizzle still finds everything it would have found.
+ */
 export async function applyLateMigrations(
   database: unknown,
   migrationsFolder: string
@@ -34,6 +38,12 @@ export async function applyLateMigrations(
   )
   if (recent.length === 0) return 0
 
+  // A new database has no history yet: Drizzle applies everything, in order.
+  const [history] = rowsOf(
+    await db.execute(sql`SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS found`)
+  )
+  if (!history?.found) return 0
+
   const applied = rowsOf(
     await db.execute(
       sql`SELECT created_at FROM drizzle.__drizzle_migrations WHERE created_at > ${LATE_MIGRATIONS_SINCE}`
@@ -41,7 +51,10 @@ export async function applyLateMigrations(
   )
   // By date and not by hash: a checkout with other line endings has other hashes.
   const dates = new Set(applied.map((row) => Number(row.created_at)))
-  const late = recent.filter((migration) => !dates.has(migration.folderMillis))
+  const newest = Math.max(...dates)
+  const late = recent.filter(
+    (migration) => migration.folderMillis < newest && !dates.has(migration.folderMillis)
+  )
 
   // One transaction each, so a failure leaves the ones before it recorded and the next start
   // continues from there.
