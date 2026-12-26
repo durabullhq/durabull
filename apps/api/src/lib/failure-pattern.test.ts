@@ -117,6 +117,8 @@ describe('toFailurePattern', () => {
     URLs: [
       'GET https://node12345.example.com/ failed',
       'GET https://node98765.example.com/ failed',
+      'GET http://10.0.0.1:8080/ failed',
+      'GET http://10.0.0.2:8080/ failed',
       'No answer from redis://cache:6379/0',
       'No answer from redis://cache:6380/0',
     ],

@@ -171,8 +171,10 @@ export function toFailurePattern(reason: string | null | undefined): string | nu
     .replace(UUID, '<id>')
     .replace(TIMESTAMP, '<time>')
     .replace(CLOCK_TIME, '<time>')
-    .replace(IP_ADDRESS, (ip, offset: number, all: string) =>
-      UNREACHABLE.test(all.slice(Math.max(0, offset - CONTEXT_LENGTH), offset)) ? ip : '<ip>'
-    )
+    .replace(IP_ADDRESS, (ip, offset: number, all: string) => {
+      const before = all.slice(Math.max(0, offset - CONTEXT_LENGTH), offset)
+      // The server that failed, not one of many clients
+      return before.endsWith('://') || UNREACHABLE.test(before) ? ip : '<ip>'
+    })
   return maskRuns(withoutFixedForms).replace(REPEATED, '<$1>')
 }
