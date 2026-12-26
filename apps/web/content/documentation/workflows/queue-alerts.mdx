@@ -78,8 +78,8 @@ A rule for all queues can fire on many of them in the same minute. Every queue g
 but each channel receives at most four messages per rule and poll: one each for the first three
 queues, and one that names the others. That last message belongs to the incident of the queue it
 names first, and shows as resolved when that queue recovers. Follow the others in Durabull, where
-they show **Announced with another incident**. If that message cannot be delivered to anyone, the
-other incidents are announced again.
+they show **Announced with another incident**. If that message does not reach one of the channels,
+the other incidents are announced there on their own.
 
 ## Changed in December 2026
 
