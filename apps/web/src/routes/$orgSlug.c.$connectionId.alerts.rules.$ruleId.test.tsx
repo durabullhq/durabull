@@ -14,7 +14,7 @@ type RulesQueryFixture = {
       queueFilterMode: 'include'
       filterQueueNames: string[]
       name: string
-      type: 'failure_threshold'
+      type: 'failure_threshold' | 'unknown'
       config: { count: number; windowMinutes: number }
       enabled: boolean
       notificationChannels: []
@@ -228,7 +228,7 @@ describe('EditAlertRuleRoute', () => {
     rulesQueryState.current = {
       isLoading: false,
       data: { rules: [{ ...rule, type: 'unknown' }] },
-    } as typeof rulesQueryState.current
+    }
     render(<EditAlertRuleRoute />)
     expect(screen.getByText('This rule cannot be edited here')).toBeInTheDocument()
     expect(builderPropsSpy).not.toHaveBeenCalled()

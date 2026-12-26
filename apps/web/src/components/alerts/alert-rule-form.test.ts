@@ -13,7 +13,7 @@ import {
   validateAlertRuleDraft,
   validateAlertRuleDraftFields,
 } from '@/components/alerts/alert-rule-form'
-import type { AlertRuleRecord } from '@/hooks/use-alerts'
+import type { EditableAlertRule } from '@/hooks/use-alerts'
 
 describe('alert rule form helpers', () => {
   it('serializes connection-scoped Redis health rules without queue filters', () => {
@@ -304,7 +304,7 @@ describe('alert rule form helpers', () => {
     expect(validateAlertRuleDraft(draft)).toBeNull()
     expect(serializeAlertRuleDraft(draft)).toMatchObject({ type, config })
     expect(buildSentenceTokens(draft)[1]).toMatchObject({ label: fragment, invalid: false })
-    const saved = { type, name: 'Rule', config } as unknown as AlertRuleRecord
+    const saved = { type, name: 'Rule', config } as unknown as EditableAlertRule
     expect(createAlertRuleDraft(saved)).toMatchObject({ type, ...input })
 
     const broken = { ...draft, ...invalid }
