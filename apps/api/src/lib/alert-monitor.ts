@@ -48,7 +48,7 @@ import {
 } from './alert-resolution'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
-import { PagerDutyJobPages } from './pagerduty/pages'
+import { isPageMissing, PagerDutyJobPages } from './pagerduty/pages'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
 import {
   buildRedisHealthSnapshot,
@@ -563,7 +563,8 @@ async function processDueAlertDelivery(delivery: AlertDelivery): Promise<void> {
       claimedDeliveries: [delivery],
       background: true,
     })
-    await markLegacyNotificationSentIfComplete(event.id)
+    // Once it counts as sent, no poll looks at it again, so a page that got lost would stay lost.
+    if (!(await isPageMissing(rule, event))) await markLegacyNotificationSentIfComplete(event.id)
   } catch (error) {
     console.error('[alert-monitor] Due delivery sweep failed:', {
       deliveryId: delivery.id,

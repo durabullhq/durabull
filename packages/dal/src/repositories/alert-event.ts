@@ -1053,11 +1053,11 @@ export const alertEventRepository = {
   async findStillFiring(
     ids: string[],
     organizationId: string
-  ): Promise<Array<Pick<AlertEvent, 'id' | 'queueName'>>> {
+  ): Promise<Array<Pick<AlertEvent, 'id' | 'queueName' | 'summary'>>> {
     if (ids.length === 0) return []
     const db = await getDb()
     const rows = await db
-      .select({ id: alertEvent.id, queueName: alertEvent.queueName })
+      .select({ id: alertEvent.id, queueName: alertEvent.queueName, summary: alertEvent.summary })
       .from(alertEvent)
       .where(
         and(

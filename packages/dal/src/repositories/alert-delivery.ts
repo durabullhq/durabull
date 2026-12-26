@@ -654,8 +654,8 @@ export const alertDeliveryRepository = {
   },
 
   /**
-   * Hands a summary page that was never sent to another alert it covers, because its own alert
-   * was resolved. False if that alert cannot take it.
+   * Hands a summary page that PagerDuty never accepted to another alert it covers, because its own
+   * alert was resolved. False if that alert cannot take it.
    */
   async movePagerDutySummary(input: {
     fromId: string
@@ -664,6 +664,8 @@ export const alertDeliveryRepository = {
     /** Null when only this one alert is left: it then gets a normal page. */
     summary: Record<string, unknown> | null
     coveredEventIds: string[]
+    /** Tells the covered alerts where their page is now. */
+    coveredReason: string
   }): Promise<boolean> {
     const db = await getDb()
     return db.transaction(async (tx) => {
@@ -683,7 +685,9 @@ export const alertDeliveryRepository = {
           status: 'pending',
           lastError: null,
           nextRetryAt: null,
-          providerMetadata: sql`(${alertDelivery.providerMetadata} - 'pagerDutyState' - 'pagerDutySummaryEventId')${summary}`,
+          providerMetadata: sql`(${alertDelivery.providerMetadata} - 'pagerDutyState' - 'pagerDutySummaryEventId')
+            -- A page that starts now gets its full time to be delivered.
+            || jsonb_build_object('pagerDutyRetriedAt', ${now.toISOString()}::text)${summary}`,
           updatedAt: now,
         })
         .where(
@@ -701,6 +705,11 @@ export const alertDeliveryRepository = {
           .update(alertDelivery)
           .set({
             providerMetadata: sql`${alertDelivery.providerMetadata} || jsonb_build_object('pagerDutySummaryEventId', ${input.toEventId}::text)`,
+            lastError: sql`CASE
+              WHEN ${alertDelivery.providerMetadata}->>'pagerDutyState' = 'left_out'
+                THEN ${input.coveredReason}
+              ELSE ${alertDelivery.lastError}
+            END`,
             updatedAt: now,
           })
           .where(

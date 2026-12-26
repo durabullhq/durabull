@@ -125,6 +125,31 @@ export class PagerDutyJobPages {
   }
 }
 
+/**
+ * Whether a failed job should have paged but has no record of it. Its pages are stored after the
+ * other channels' deliveries, a summary even after the whole poll, and the process can end before.
+ */
+export async function isPageMissing(rule: AlertRule, event: AlertEvent): Promise<boolean> {
+  if (rule.type !== 'job_failed') return false
+  for (const { destination, since } of await loadRoutes(rule)) {
+    if (event.firedAt.getTime() < since) continue
+    const target = getSavedWebhookDeliveryTarget(destination.id)
+    if (!(await alertDeliveryRepository.findByEventAndTarget(event.id, 'destination', target))) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Why an alert in a summary has no page of its own. `carrier` is the alert that has the page. */
+export function summaryReason(
+  summary: Pick<PagerDutySummary, 'count' | 'atLeast'>,
+  carrier: Pick<AlertEvent, 'summary'>
+): string {
+  const count = `${summary.atLeast ? 'at least ' : ''}${summary.count}`
+  return `Not paged on its own: many jobs failed at once, so this one belongs to one summary page for ${count} failed jobs. That page is listed under the alert "${carrier.summary.slice(0, 100)}".`
+}
+
 /** One page for several failed jobs, listed under the first. The others say where it is. */
 function summaryRows(
   destination: AlertDestination,
@@ -139,13 +164,12 @@ function summaryRows(
     queues: [...new Set(events.map((event) => event.queueName))],
     eventIds: rest.map((event) => event.id),
   }
-  const count = `${atLeast ? 'at least ' : ''}${summary.count}`
   return [
     pageRow(first, destination, rest.length > 0 ? { pagerDutySummary: summary } : {}),
     ...rest.map((event) =>
       pageRow(event, destination, {
         pagerDutySummaryEventId: first.id,
-        leftOutReason: `Not paged on its own: many jobs failed at once, so this one belongs to one summary page for ${count} failed jobs. That page is listed under the alert "${first.summary.slice(0, 100)}".`,
+        leftOutReason: summaryReason(summary, first),
       })
     ),
   ]

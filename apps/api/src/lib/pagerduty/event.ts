@@ -42,9 +42,10 @@ export interface PagerDutySummary {
 
 /**
  * An alert that announces others too (alert-announcements.ts) ends by saying that it is only about
- * its own queue. In PagerDuty it is not: closing it would be a false all-clear for the rest.
+ * its own queue. A page that stands for the others is not: closing it would be a false all-clear.
  */
-function ownSummary(event: AlertEvent): string {
+function ownSummary(event: AlertEvent, standsForOthers: boolean): string {
+  if (!standsForOthers) return event.summary
   return event.summary.replace(
     / Their incidents are in Durabull; this one is only about .*\.$/s,
     ' This page stays open until all of them recover.'
@@ -69,6 +70,8 @@ export function buildPagerDutyTrigger(input: {
   connectionName: string
   organizationSlug: string | null
   summary?: PagerDutySummary
+  /** Other queues share this page, so it stays open until they have recovered too. */
+  standsForOthers?: boolean
 }): PagerDutyTriggerEvent {
   const { event, summary } = input
   const connectionWide = event.type === 'redis_health'
@@ -88,7 +91,7 @@ export function buildPagerDutyTrigger(input: {
     ? summaryText(summary)
     : event.type === 'job_failed'
       ? `Job ${jobId ?? 'unknown'} failed in ${event.queueName}`
-      : ownSummary(event)
+      : ownSummary(event, input.standsForOthers ?? false)
   const links = [{ href: urls.rule, text: 'Open the alert in Durabull' }]
   if (urls.job) links.push({ href: urls.job, text: 'Open the failed job in Durabull' })
   else if (!connectionWide && queue)

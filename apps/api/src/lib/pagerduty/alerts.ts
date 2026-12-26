@@ -15,6 +15,7 @@ import {
   type PagerDutySummary,
   pagerDutyDedupKey,
 } from './event'
+import { summaryReason } from './pages'
 
 const DELIVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const TEST_TIMEOUT_MS = 5_000
@@ -162,11 +163,16 @@ export async function sendPagerDutyDestinationAlert(input: {
     await alertDeliveryRepository.rearmPagerDutyResolution(event.id)
   }
 
+  // Not after they were released: a page sent then, by hand, closes with its own queue.
+  const standsForOthers =
+    Boolean((event.context as Metadata | null)?.alsoFiredFor) &&
+    (await alertEventRepository.isPageStillNeeded(event, delivery.target))
+
   let result: Awaited<ReturnType<typeof sendPagerDutyEvent>>
   try {
     result = await sendPagerDutyEvent(
       target,
-      buildPagerDutyTrigger({ ...input, summary: summaryOf(recorded) })
+      buildPagerDutyTrigger({ ...input, summary: summaryOf(recorded), standsForOthers })
     )
   } catch (error) {
     if (!(error instanceof PagerDutyApiError)) throw error
@@ -252,18 +258,12 @@ export async function resolvePagerDutyIncidents(
   return failure
 }
 
-/** Never sent, and now never will be, because its own alert was resolved. */
-function wasOvertaken(delivery: AlertDelivery): boolean {
-  if (delivery.status === 'pending') return true
-  return (
-    delivery.status === 'failed' &&
-    (delivery.nextRetryAt !== null || delivery.lastError === RESOLVED_BEFORE_DELIVERY)
-  )
-}
-
-/** A page for several alerts must not be lost because the one that carries it was resolved. */
+/**
+ * A page for several alerts must not be lost because the one that carries it was resolved. That
+ * goes for one PagerDuty rejected, too: nothing else would page for the others.
+ */
 async function handSummaryOn(delivery: AlertDelivery): Promise<void> {
-  if (!wasOvertaken(delivery)) return
+  if (delivery.status === 'delivered') return
   const summary = summaryOf(metadataOf(delivery))
   if (!summary) return
   const firing = await alertEventRepository.findStillFiring(
@@ -275,20 +275,14 @@ async function handSummaryOn(delivery: AlertDelivery): Promise<void> {
     const next = firing.shift()
     if (!next) return
     const coveredEventIds = firing.map((event) => event.id)
+    const left = { count: firing.length + 1, atLeast: summary.atLeast }
     const moved = await alertDeliveryRepository.movePagerDutySummary({
       fromId: delivery.id,
       toEventId: next.id,
       target: delivery.target,
-      summary:
-        firing.length > 0
-          ? {
-              count: firing.length + 1,
-              atLeast: summary.atLeast,
-              queues,
-              eventIds: coveredEventIds,
-            }
-          : null,
+      summary: firing.length > 0 ? { ...left, queues, eventIds: coveredEventIds } : null,
       coveredEventIds,
+      coveredReason: summaryReason(left, next),
     })
     if (!moved) continue
     // What an unclear attempt may have opened for the old summary is now closed on its own.

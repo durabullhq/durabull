@@ -221,6 +221,20 @@ async function resolve(event: AlertEvent): Promise<{ failedEventIds: string[] }>
   return syncLinearIssuesForResolvedEvents([resolved])
 }
 
+/** Returns the summaries of the mails that went out. */
+function mockMail(works: () => boolean): string[] {
+  const mailed: string[] = []
+  mock.module('@durabull/email', () => ({
+    ...realEmail,
+    isEmailConfigured: () => true,
+    sendAlertNotificationEmail: async ({ summary }: { summary: string }) => {
+      if (!works()) throw new Error('Mail provider is unavailable')
+      mailed.push(summary)
+    },
+  }))
+  return mailed
+}
+
 const shortTimeouts = () => spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(100))
 
 const actions = () => received.map((event) => event.event_action)
@@ -816,6 +830,129 @@ describe('PagerDuty alerts', () => {
       expect(openIncidents.size).toBe(0)
     })
 
+    it('hands on a summary that PagerDuty rejected, and says where it is now', async () => {
+      const destination = await createDestination()
+      const { scan, rows } = await setUp([to(destination)])
+      script = [...Array(5).fill(accept), reply(400)]
+      await scan({ emails: jobs(12) })
+      const { events, deliveries } = await rows()
+      const metadata = (row: AlertDelivery) => row.providerMetadata as Record<string, unknown>
+      const carrier = deliveries.find((row) => metadata(row).pagerDutySummary)
+      expect(carrier).toMatchObject({ status: 'failed', nextRetryAt: null })
+      expect(triggers()).toHaveLength(6)
+      expect(openIncidents.size).toBe(5)
+      // Someone pages for one of the others by hand. Its row must keep its own story.
+      const byHand = deliveries.find((row) => metadata(row).pagerDutySummaryEventId)
+      if (!byHand) throw new Error('Nothing was left out')
+      script = [reply(400)]
+      await alertDeliveryRepository.resetForRetry(byHand.id, byHand.alertEventId)
+      await __alertMonitorTestUtils.processDueAlertDeliveries()
+
+      await resolveAll(events.filter((event) => event.id === carrier?.alertEventId))
+      await __alertMonitorTestUtils.processDueAlertDeliveries()
+      expect(triggers()).toHaveLength(8)
+      expect(triggers().at(-1)?.payload?.summary).toContain('5 more jobs failed')
+      expect(openIncidents.size).toBe(6)
+
+      const after = await rows()
+      const next = after.deliveries.find((row) => metadata(row).pagerDutySummary)
+      const nextEvent = after.events.find((event) => event.id === next?.alertEventId)
+      const leftOut = after.deliveries.filter((row) => metadata(row).pagerDutyState === 'left_out')
+      expect(leftOut).toHaveLength(4)
+      for (const row of leftOut) {
+        expect(row.lastError).toContain('one summary page for 5 failed jobs')
+        expect(row.lastError).toContain(`listed under the alert "${nextEvent?.summary}"`)
+      }
+      expect(after.deliveries.find((row) => row.id === byHand.id)?.lastError).not.toContain(
+        'Not paged'
+      )
+      await resolveAll(after.events)
+      expect(openIncidents.size).toBe(0)
+    })
+
+    it('pages for a summary lost in a crash although another channel was served since', async () => {
+      let mailWorks = false
+      const mailed = mockMail(() => mailWorks)
+      try {
+        const { scan, rows } = await setUp([
+          to(await createDestination()),
+          { type: 'email', target: 'a@example.test' },
+        ])
+        const write = alertDeliveryRepository.writePagerDutyDeliveries
+        // The process ends before the summary is stored.
+        alertDeliveryRepository.writePagerDutyDeliveries = async (list) => {
+          if (list.length > 1) throw new Error('Process ended')
+          return write(list)
+        }
+        const failed = { emails: jobs(12) }
+        try {
+          await scan(failed)
+        } finally {
+          alertDeliveryRepository.writePagerDutyDeliveries = write
+        }
+        expect(triggers()).toHaveLength(5)
+
+        mailWorks = true
+        await (await getDb())
+          .update(alertDelivery)
+          .set({ nextRetryAt: new Date(0) })
+          .where(eq(alertDelivery.channelType, 'email'))
+        await __alertMonitorTestUtils.processDueAlertDeliveries()
+        expect(mailed).toHaveLength(12)
+
+        await scan(failed)
+        await scan(failed)
+        const { deliveries } = await rows()
+        expect(deliveries.filter((row) => row.channelType === 'destination')).toHaveLength(12)
+        // The seven that are left: five pages and one for the last two.
+        expect(triggers()).toHaveLength(11)
+        expect(mailed).toHaveLength(12)
+      } finally {
+        mock.module('@durabull/email', () => realEmail)
+      }
+    })
+
+    it('does not wait for a PagerDuty destination that was added, removed or deleted', async () => {
+      const destination = await createDestination()
+      const { rule } = await setUp([])
+      const later = new Date(Date.now() + 60_000).toISOString()
+      const channels = {
+        none: [],
+        'added later': [to(destination, { addedAt: later })],
+        deleted: [{ type: 'destination', destinationId: crypto.randomUUID() }],
+        due: [to(destination)],
+      }
+      const sent: Record<string, boolean> = {}
+      mockMail(() => true)
+      for (const [name, notificationChannels] of Object.entries(channels)) {
+        await alertRuleRepository.update(rule.id, ORG_ID, { notificationChannels })
+        const event = await alertEventRepository.create({
+          alertRuleId: rule.id,
+          organizationId: ORG_ID,
+          connectionId: connection.id,
+          queueName: 'emails',
+          type: 'job_failed',
+          status: 'firing',
+          summary: name,
+          context: {},
+          firedAt: new Date(),
+        })
+        await alertDeliveryRepository.enqueueMany([
+          {
+            alertEventId: event.id,
+            organizationId: ORG_ID,
+            channelType: 'email',
+            target: 'a@example.test',
+          },
+        ])
+        await __alertMonitorTestUtils.processDueAlertDeliveries()
+        expect(await deliveryOf(event)).toMatchObject({ status: 'delivered' })
+        sent[name] = (await readEvent(event)).notificationSentAt !== null
+      }
+      mock.module('@durabull/email', () => realEmail)
+      expect(sent).toEqual({ none: true, 'added later': true, deleted: true, due: false })
+    })
+
     it('bounds pages an older release refused, too', async () => {
       const destination = await createDestination()
       const { rule, rows } = await setUp([to(destination)])
@@ -1339,6 +1476,47 @@ describe('PagerDuty alerts', () => {
         expect(mailed).toEqual(['queue-3'])
         expect(isOpen(carrier)).toBe(false)
         for (const event of covered) expect(isOpen(event)).toBe(true)
+        for (const event of covered) await resolve(event)
+        expect(openIncidents.size).toBe(0)
+      })
+
+      it('promises nothing for the others when a rejected page is retried by hand', async () => {
+        script = [reply(400)]
+        const { rule, carrier, covered } = await fireSix([byMail])
+        await announceMissing(rule, covered)
+        const { page } = await rowsOf(carrier)
+        await alertDeliveryRepository.resetForRetry(page?.id ?? '', carrier.id)
+        await __alertMonitorTestUtils.processDueAlertDeliveries()
+        const text = received.at(-1)?.payload?.summary
+        expect(received.at(-1)?.dedup_key).toBe(pagerDutyDedupKey(carrier.id))
+        expect(text).not.toContain('stays open')
+        expect(text).toContain('this one is only about queue-3')
+        // Which is what happens: each closes on its own.
+        await resolve(carrier)
+        expect(isOpen(carrier)).toBe(false)
+        for (const event of covered) expect(isOpen(event)).toBe(true)
+      })
+
+      it('nor when another PagerDuty destination has the shared page', async () => {
+        script = [reply(400)]
+        const second = await createDestination({ name: 'Second', signingSecret: OTHER_KEY })
+        const { rule, carrier, covered } = await fireSix([
+          { type: 'destination', destinationId: second.id },
+        ])
+        await announceMissing(rule, covered)
+        const rejected = (await alertDeliveryRepository.listByEvent(carrier.id)).find(
+          (row) => row.status === 'failed'
+        )
+        await alertDeliveryRepository.resetForRetry(rejected?.id ?? '', carrier.id)
+        await __alertMonitorTestUtils.processDueAlertDeliveries()
+        expect(received.at(-1)?.payload?.summary).not.toContain('stays open')
+        expect(
+          received.filter((item) => item.payload?.summary.includes('stays open'))
+        ).toHaveLength(2)
+        await resolve(carrier)
+        // The shared page stands, the retried one does not outlive its queue.
+        const open = [...openIncidents].filter((id) => id.endsWith(pagerDutyDedupKey(carrier.id)))
+        expect(open).toHaveLength(1)
         for (const event of covered) await resolve(event)
         expect(openIncidents.size).toBe(0)
       })
