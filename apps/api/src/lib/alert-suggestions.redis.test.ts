@@ -13,7 +13,6 @@ import { Queue, Worker } from 'bullmq'
 import { Hono } from 'hono'
 import { Redis } from 'ioredis'
 import alertsRoutes from '../routes/alerts'
-import { readQueueSnapshot } from './alert-queue-sample'
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
 import { readSuggestionFacts } from './alert-suggestions'
 import { closeRedisConnection } from './redis'
@@ -50,11 +49,7 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       backlogs: [{ minWaiting: 1, backlogMinutes: 1 }],
       graceMinutes: null,
     }
-    const { jobCounts } = await readQueueSnapshot(queue, queue.name, 'Redis', {
-      plan: { failureMinutes: 0, countCompletions: false, trackWork: false, signals },
-      newestFailure: null,
-    })
-    return (await readQueueSignals(queue, signals, jobCounts.waiting, createWorkerNames()))?.waiting
+    return (await readQueueSignals(queue, signals, createWorkerNames()))?.waiting
   }
 
   it('counts waiting jobs like the Backlog rule', async () => {
@@ -66,7 +61,12 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
     await other.add('one', {})
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(await backlogOf(queue)).toBe(7)
-    expect(await facts()).toEqual({ hasSchedules: false, mostWaiting: 7, mostFailuresLastHour: 0 })
+    expect(await facts()).toEqual({
+      hasSchedules: false,
+      mostWaiting: 7,
+      mostFailuresLastHour: 0,
+      failuresEstimated: false,
+    })
 
     await queue.pause()
     expect(await backlogOf(queue)).toBe(0)

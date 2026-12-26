@@ -5,7 +5,12 @@ import {
   setSuggestedAlertsDismissed,
 } from '@/lib/suggested-alerts'
 
-const NOTHING_MEASURED = { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
+const NOTHING_MEASURED = {
+  hasSchedules: null,
+  mostWaiting: null,
+  mostFailuresLastHour: null,
+  failuresEstimated: false,
+}
 type Facts = Parameters<typeof buildSuggestedAlerts>[0]
 
 const keys = (facts: Partial<Facts> = {}) =>
@@ -62,6 +67,25 @@ describe('buildSuggestedAlerts', () => {
       condition: expect.stringContaining('150'),
       reason: expect.stringContaining('600'),
     })
+    expect(failures(null).reason).toContain('could not be checked')
+    expect(failures(0).reason).not.toContain('could not be checked')
+  })
+
+  it('calls an estimated number of failures an estimate', () => {
+    const { reason } = suggestionFor('failure-spike', {
+      mostFailuresLastHour: 1000,
+      failuresEstimated: true,
+    })
+    expect(reason).toContain('about 1,000')
+    expect(reason).toContain('review')
+  })
+
+  it('does not suggest a failure limit that the server refuses', () => {
+    const at = (mostFailuresLastHour: number) =>
+      suggestionFor('failure-spike', { mostFailuresLastHour })
+    expect(at(40_000)).toMatchObject({ draft: { failureThresholdCount: '10000' } })
+    expect(at(40_000).unavailable).toBeUndefined()
+    expect(at(48_000).unavailable).toMatch(/48,000 .* 10,000/)
   })
 })
 

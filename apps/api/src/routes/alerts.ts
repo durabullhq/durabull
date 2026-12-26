@@ -43,6 +43,7 @@ import {
   WORKER_LIST_PROBLEMS,
   workersMissingConfigSchema,
 } from '../lib/alert-signals'
+import { readSuggestionFacts, type SuggestionFacts, UNKNOWN_FACTS } from '../lib/alert-suggestions'
 import {
   mergeWebhookSecretsOnUpdate,
   resolveWebhookTestSecret,
@@ -53,6 +54,7 @@ import {
 import { sendRateLimitedTestWebhook } from '../lib/alert-webhook-rate-limit'
 import { withVisibleActor } from '../lib/authless'
 import { getConnectionRedisOptions } from '../lib/connection-options'
+import { waitForQueueDiscovery } from '../lib/queue-discovery'
 import { getQueue, getRedis } from '../lib/redis'
 import {
   buildRedisHealthSnapshot,
@@ -63,7 +65,6 @@ import {
   restoreRedisHealthSnapshot,
 } from '../lib/redis-health'
 import { getRedisHealthSampleIntervalMs } from '../lib/redis-health-history'
-import { readSuggestionFacts, type SuggestionFacts } from '../lib/alert-suggestions'
 import {
   findActiveSlackInstallation,
   queueSlackMessageSync,
@@ -229,29 +230,32 @@ const SUGGESTION_TIMEOUT_MS = 3_000
 
 /** Unknown, not an error, when Redis does not answer in time: the suggestions work without it. */
 async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
-  const unknown = { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
   const connectionId = c.get('connectionId')
-  const found = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
-    offset: 0,
-    limit: SUGGESTION_MAX_QUEUES + 1,
-  })
-  if (found.length === 0) return unknown
-  const names = found.slice(0, SUGGESTION_MAX_QUEUES).map((queue) => queue.name)
-  const read = async () => {
+  const read = async (): Promise<SuggestionFacts> => {
+    // The answer is asked for once, so it should not miss the queues that are being discovered.
+    // If that fails, the queues that are known already still count.
+    await waitForQueueDiscovery(connectionId).catch(() => {})
+    const found = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
+      offset: 0,
+      limit: SUGGESTION_MAX_QUEUES + 1,
+    })
+    if (found.length === 0) return UNKNOWN_FACTS
+    const names = found.slice(0, SUGGESTION_MAX_QUEUES).map((queue) => queue.name)
     const redis = await getRedis(
       connectionId,
       c.get('connectionUrl'),
       c.get('connectionName'),
       getConnectionRedisOptions(c)
     )
-    return readSuggestionFacts(redis, c.get('connectionPrefix') || 'bull', names)
+    const facts = await readSuggestionFacts(redis, c.get('connectionPrefix') || 'bull', names)
+    if (found.length === names.length) return facts
+    // Some queues say nothing about the ones that were left out, except that there are schedules.
+    return { ...UNKNOWN_FACTS, hasSchedules: facts.hasSchedules || null }
   }
   try {
-    const facts = await withTimeout(read(), SUGGESTION_TIMEOUT_MS)
-    // The largest of some queues says nothing about the ones that were left out.
-    return found.length > names.length ? { ...unknown, hasSchedules: facts.hasSchedules } : facts
+    return await withTimeout(read(), SUGGESTION_TIMEOUT_MS)
   } catch {
-    return unknown
+    return UNKNOWN_FACTS
   }
 }
 

@@ -50,7 +50,7 @@ type RuleBody = {
 const server = {
   rules: [] as Array<RuleBody & { id: string }>,
   destinations: [] as Array<Record<string, unknown>>,
-  hasSchedules: false,
+  hasSchedules: false as boolean | null,
   mostWaiting: 0 as number | null,
   canManage: undefined as boolean | undefined,
   posted: [] as RuleBody[],
@@ -71,6 +71,7 @@ async function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<
       hasSchedules: server.hasSchedules,
       mostWaiting: server.mostWaiting,
       mostFailuresLastHour: 0,
+      failuresEstimated: false,
     })
   if (path.endsWith('/alerts/destinations'))
     return json({ destinations: server.destinations, canManage: server.canManage })
@@ -198,6 +199,13 @@ describe('SuggestedAlerts', () => {
     show()
     expect(await confirmButton()).toHaveTextContent('Turn on 4 alerts')
     expect(screen.getByText(/scheduled job has not started/)).toBeInTheDocument()
+  })
+
+  it('says so when it is not known whether the connection has schedules', async () => {
+    server.hasSchedules = null
+    show()
+    expect(await screen.findByText(/scheduled jobs could not be checked/)).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /missed/i })).not.toBeInTheDocument()
   })
 
   it('sets the backlog above what the server measured, whatever lists are cached', async () => {

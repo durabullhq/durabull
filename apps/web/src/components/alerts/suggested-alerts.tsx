@@ -452,9 +452,13 @@ function SuggestedAlertsForm({
     )
   }
 
-  const suggestions = buildSuggestedAlerts(
-    factsQuery.data ?? { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
-  )
+  const facts = factsQuery.data ?? {
+    hasSchedules: null,
+    mostWaiting: null,
+    mostFailuresLastHour: null,
+    failuresEstimated: false,
+  }
+  const suggestions = buildSuggestedAlerts(facts)
   const isDone = (key: string) => {
     const status = outcomes.get(key)?.status
     return status === 'on' || status === 'existing'
@@ -620,6 +624,12 @@ function SuggestedAlertsForm({
           )
         })}
       </fieldset>
+      {facts.hasSchedules === null ? (
+        <p className="text-xs leading-5 text-muted-foreground">
+          Whether this connection has scheduled jobs could not be checked. If it has, add a rule for
+          missed schedules on the Rules page.
+        </p>
+      ) : null}
 
       <div className="space-y-1.5" hidden={room === 0}>
         {recipients.length > 1 ? (

@@ -23,12 +23,16 @@ export interface SuggestedAlert {
 
 /** Measured by the server. Null is "not known". */
 export interface SuggestedAlertFacts {
-  hasSchedules: boolean
+  hasSchedules: boolean | null
   mostWaiting: number | null
   mostFailuresLastHour: number | null
+  /** Projected from the failed jobs that Redis still has. */
+  failuresEstimated: boolean
 }
 
+// What the server accepts.
 const BACKLOG_MAX = 10_000_000
+const FAILURES_MAX = 10_000
 
 /** 1234 -> 1300: round up to two digits, so a derived threshold reads like one a person chose. */
 function roundUp(value: number): number {
@@ -54,7 +58,9 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
   const failuresLastHour = facts.mostFailuresLastHour ?? 0
   const failureLimit = failuresLastHour > 0 ? roundUp((failuresLastHour / 12) * 3) : 0
   const failuresRaised = failureLimit > Number(failures.failureThresholdCount)
-  if (failuresRaised) failures.failureThresholdCount = String(failureLimit)
+  const failuresTooMany = failureLimit > FAILURES_MAX
+  if (failuresRaised && !failuresTooMany) failures.failureThresholdCount = String(failureLimit)
+  const failuresText = `${facts.failuresEstimated ? 'about ' : ''}${formatNumber(failuresLastHour)}`
 
   // Twice what waits now, so that the rule does not fire on the queues as they are.
   const waiting = facts.mostWaiting ?? 0
@@ -67,10 +73,20 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
     {
       key: 'failure-spike',
       draft: failures,
-      condition: `${failures.failureThresholdCount} or more jobs fail in one queue within ${failures.failureThresholdWindowMinutes} minutes.`,
-      reason: failuresRaised
-        ? `A bad deploy or a broken API shows up here first. The limit allows for the ${formatNumber(failuresLastHour)} jobs that failed in one queue in the last hour.`
-        : 'A bad deploy or a broken API shows up here first.',
+      condition: `${formatNumber(Number(failures.failureThresholdCount))} or more jobs fail in one queue within ${failures.failureThresholdWindowMinutes} minutes.`,
+      reason:
+        facts.mostFailuresLastHour === null
+          ? 'A bad deploy or a broken API shows up here first. How many jobs fail normally could not be checked, so review the limit.'
+          : !failuresRaised
+            ? 'A bad deploy or a broken API shows up here first.'
+            : facts.failuresEstimated
+              ? `A bad deploy or a broken API shows up here first. The limit allows for ${failuresText} failed jobs an hour in one queue. That is an estimate from the failed jobs still in Redis, so review it.`
+              : `A bad deploy or a broken API shows up here first. The limit allows for the ${failuresText} jobs that failed in one queue in the last hour.`,
+      ...(failuresTooMany
+        ? {
+            unavailable: `Not available: ${failuresText} jobs an hour fail in one queue, and the limit cannot be set safely above that. The maximum is ${formatNumber(FAILURES_MAX)} in ${failures.failureThresholdWindowMinutes} minutes.`,
+          }
+        : {}),
     },
     {
       key: 'workers-gone',

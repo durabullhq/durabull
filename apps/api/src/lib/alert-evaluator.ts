@@ -238,7 +238,7 @@ const effectiveWindow = (minutes: number) => Math.min(minutes, MAX_WINDOW_MINUTE
  * The points belong to the minutes before `prevTS`, which can lie far back on an idle queue. The
  * oldest minute the window touches began before it, so it only raises what there may be `atMost`.
  */
-function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
+export function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
   const minuteOf = (time: number) => Math.floor(time / MINUTE_MS)
   const first = minuteOf(now - windowMinutes * MINUTE_MS)
   if (!series.prevTS) return { count: 0, atMost: 0, active: false, covered: false }

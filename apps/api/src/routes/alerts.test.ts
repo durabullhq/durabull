@@ -1826,7 +1826,12 @@ describe('alerts routes', () => {
       return asked
     }
 
-    const UNKNOWN = { hasSchedules: false, mostWaiting: null, mostFailuresLastHour: null }
+    const UNKNOWN = {
+      hasSchedules: null,
+      mostWaiting: null,
+      mostFailuresLastHour: null,
+      failuresEstimated: false,
+    }
 
     async function getSuggestions() {
       const app = await createAlertsRouteApp()
@@ -1838,14 +1843,23 @@ describe('alerts routes', () => {
     it('measures the busiest queue in one pipeline', async () => {
       for (const name of ['a-first', 'b-second']) await seedDiscoveredQueue(name)
       const asked = mockRedis((command, queue) =>
-        command === 'llen' ? (queue === 'a-first' ? 300 : 200) : command === 'zcard' ? 1 : 0
+        command === 'llen'
+          ? queue === 'a-first'
+            ? 300
+            : 200
+          : command === 'zcard'
+            ? 1
+            : command === 'zcount' || command === 'hexists'
+              ? 0
+              : []
       )
       expect(await getSuggestions()).toEqual({
         hasSchedules: true,
         mostWaiting: 301,
         mostFailuresLastHour: 0,
+        failuresEstimated: false,
       })
-      expect(asked.length).toBeLessThanOrEqual(2 * 6)
+      expect(asked.length).toBeLessThanOrEqual(2 * 9)
     })
 
     it('does not claim a largest queue when there are more than it counts', async () => {
@@ -1861,9 +1875,38 @@ describe('alerts routes', () => {
           updatedAt: now,
         }))
       )
-      const asked = mockRedis(() => 1)
+      const asked = mockRedis((command) =>
+        ['zrange', 'hmget', 'lrange'].includes(command) ? [] : 1
+      )
       expect(await getSuggestions()).toEqual({ ...UNKNOWN, hasSchedules: true })
       expect(new Set(asked.map(([, key]) => key.split(':')[1])).size).toBe(500)
+    })
+
+    it('does not measure half of the queues while they are still being discovered', async () => {
+      await seedDiscoveredQueue('a-first')
+      const asked = mockRedis((command) =>
+        ['zrange', 'hmget', 'lrange'].includes(command) ? [] : 1
+      )
+      let finish = () => {}
+      const running = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const realDiscovery = { ...(await import('../lib/queue-discovery')) }
+      mock.module('../lib/queue-discovery', () => ({
+        ...realDiscovery,
+        waitForQueueDiscovery: () => running,
+      }))
+      try {
+        const answer = getSuggestions()
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(asked).toEqual([])
+        await seedDiscoveredQueue('b-second')
+        finish()
+        expect(await answer).toMatchObject({ mostWaiting: expect.any(Number) })
+        expect(new Set(asked.map(([, key]) => key.split(':')[1])).size).toBe(2)
+      } finally {
+        mock.module('../lib/queue-discovery', () => realDiscovery)
+      }
     })
 
     it('does not ask Redis without queues', async () => {
