@@ -24,8 +24,8 @@ declare module 'hono' {
     session: SessionWithOrg | null
     organizationId: string | null
     organization: OrganizationContext | null
-    /** The member's seat in the active organization is suspended by its plan. */
-    memberSuspended: boolean
+    /** Why the session's active organization is withheld, or null when it is not. */
+    organizationRefusal: OrganizationRefusal | null
   }
 }
 
@@ -36,6 +36,14 @@ export const MEMBER_SUSPENDED_BODY = {
     'Your access to this organization is paused because it is above its plan’s member limit. Ask the organization owner to restore your seat or upgrade.',
 } as const
 
+export const NOT_A_MEMBER_BODY = {
+  error: 'Forbidden',
+  code: 'not_a_member',
+  message: 'You are no longer a member of this organization.',
+} as const
+
+type OrganizationRefusal = typeof MEMBER_SUSPENDED_BODY | typeof NOT_A_MEMBER_BODY
+
 /**
  * A session names its active organization for days, so it outlives a removal
  * from that organization. Removal and seat suspension both apply immediately:
@@ -44,15 +52,15 @@ export const MEMBER_SUSPENDED_BODY = {
 export async function resolveActiveOrganization(
   userId: string,
   organizationId: string | null
-): Promise<{ organizationId: string | null; memberSuspended: boolean }> {
-  if (!organizationId) return { organizationId: null, memberSuspended: false }
+): Promise<{ organizationId: string | null; refusal: OrganizationRefusal | null }> {
+  if (!organizationId) return { organizationId: null, refusal: null }
   const [membership, suspended] = await Promise.all([
     billingRepository.findMembership(organizationId, userId),
     isMemberSuspended(organizationId, userId),
   ])
-  if (!membership) return { organizationId: null, memberSuspended: false }
-  if (suspended) return { organizationId: null, memberSuspended: true }
-  return { organizationId, memberSuspended: false }
+  if (!membership) return { organizationId: null, refusal: NOT_A_MEMBER_BODY }
+  if (suspended) return { organizationId: null, refusal: MEMBER_SUSPENDED_BODY }
+  return { organizationId, refusal: null }
 }
 
 /**
@@ -115,7 +123,7 @@ export function createSessionMiddleware(auth?: Auth) {
     c.set('user', session.user)
     c.set('session', sessionWithOrg)
     const active = await resolveActiveOrganization(session.user.id, organizationId)
-    c.set('memberSuspended', active.memberSuspended)
+    c.set('organizationRefusal', active.refusal)
     c.set('organizationId', active.organizationId)
     c.set('organization', null)
     return next()
@@ -169,7 +177,7 @@ export function createRequireAuthMiddleware(auth?: Auth) {
       session.user.id,
       sessionWithOrg.activeOrganizationId ?? null
     )
-    c.set('memberSuspended', active.memberSuspended)
+    c.set('organizationRefusal', active.refusal)
     c.set('organizationId', active.organizationId)
     c.set('organization', null)
     return next()
@@ -207,9 +215,8 @@ export const requireSession = createMiddleware(async (c, next) => {
 export const requireOrganization = createMiddleware(async (c, next) => {
   const organizationId = c.get('organizationId')
 
-  if (c.get('memberSuspended')) {
-    return c.json(MEMBER_SUSPENDED_BODY, 403)
-  }
+  const refusal = c.get('organizationRefusal')
+  if (refusal) return c.json(refusal, 403)
 
   if (!organizationId) {
     return c.json(

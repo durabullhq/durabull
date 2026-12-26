@@ -5,7 +5,7 @@ import { createMiddleware } from 'hono/factory'
 import { getBillingUrl } from '../billing/config'
 import { isResourceSuspended } from '../billing/entitlements'
 import { getAuthlessContext, isAuthlessMode } from '../lib/authless'
-import { MEMBER_SUSPENDED_BODY, resolveActiveOrganization } from './auth'
+import { resolveActiveOrganization } from './auth'
 
 // Extend Hono's context to include the connection info
 declare module 'hono' {
@@ -112,9 +112,7 @@ export function createConnectionMiddleware(auth?: Auth) {
       c.set('organizationId', active.organizationId)
       c.set('organization', null)
 
-      if (active.memberSuspended) {
-        return c.json(MEMBER_SUSPENDED_BODY, 403)
-      }
+      if (active.refusal) return c.json(active.refusal, 403)
     }
 
     const organizationId = c.get('organizationId')
