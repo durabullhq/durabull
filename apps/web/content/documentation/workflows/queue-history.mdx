@@ -27,16 +27,18 @@ follow one sample later.
 Only counts and ages are stored, never job data. Charts show the highest sampled backlog and the average
 rate of each bucket. A peak between two samples is not seen.
 
-## When completed jobs are not available
+## When finished jobs cannot be counted
 
 Durabull counts finished jobs in one of two ways:
 
 1. From [BullMQ worker metrics](/documentation/workflows/bullmq-native-metrics), if your workers keep them.
-2. Otherwise from the finished jobs that are still in Redis.
+2. From the finished jobs that are still in Redis.
+
+It uses the higher of the two.
 
 With `removeOnComplete` or `removeOnFail` and no worker metrics, jobs are gone before anyone can count
-them. Durabull notices that more jobs left the queue than it can account for, says **not available** and
-gives the reason instead of showing a zero that may be wrong. That includes failed jobs: with
+them. Durabull notices that more jobs left the queue than it can account for, says that the
+number is **not known** and gives the reason instead of showing a zero that may be wrong. That includes failed jobs: with
 `removeOnComplete` alone, Durabull cannot tell whether a job that is gone completed or failed. The chart
 **Failed jobs in Redis** still shows the failed jobs that are kept. Enable metrics in every worker to fill
 the gap from then on. If only some workers keep them, the counts can be too low, and the page says so.
@@ -56,7 +58,7 @@ after a daylight saving change the earlier line is shifted by one hour of local 
 - On Durabull Cloud the plan sets the window: 24 hours on Free, 14 days on Team, 30 days on Business. See
   [Plans and Billing](/documentation/deployment/plans-and-billing#history-retention).
 - Up to 2,000 queues per connection are recorded, the first ones in name order, or fewer if Redis
-  needs more than five seconds to answer. The page says so when queues are left out.
+  needs more than five seconds to answer. Queues that the Redis user may not read are left out as well. The page says so when queues are left out.
 - Five-minute detail is kept for a day. Longer ranges, and all comparisons, use hourly values.
 - Disabled connections and connections paused by a plan are not sampled. That time, and time in which
   Redis or Durabull was not reachable, appears as a gap.
@@ -66,6 +68,7 @@ after a daylight saving change the earlier line is shifted by one hour of local 
 ## Self-hosting
 
 - `DURABULL_QUEUE_HISTORY_ENABLED=false` turns recording off.
-- `DURABULL_REDIS_HEALTH_RETENTION_DAYS` (1–30, default 30) also sets how long queue history is kept.
+- `DURABULL_REDIS_HEALTH_RETENTION_DAYS` (1–30, default 30) also sets how long queue history is kept. With
+  less than 8 days, weeks cannot be compared.
 - The Redis user needs `EVALSHA` and `EVAL`, which BullMQ itself requires. The script only reads.
 - 1,000 busy queues need roughly 30 MB in PostgreSQL for 30 days.

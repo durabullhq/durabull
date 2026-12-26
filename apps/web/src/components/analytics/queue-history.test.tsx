@@ -204,7 +204,13 @@ describe('QueueHistoryView', () => {
       compare: true,
     })
     expect(screen.getByText('+25% vs 7d earlier')).toBeTruthy()
-    expect(await screen.findByText('Waiting, 7 days earlier')).toBeTruthy()
+    const legend = await screen.findByText('Waiting, 7 days earlier')
+    // The legend shows the dashes of the line, and its colour differs from that of today's line.
+    const swatch = legend.parentElement?.querySelector('line')
+    expect(swatch?.getAttribute('stroke-dasharray')).toBe('4 3')
+    const today = screen.getAllByText('Waiting').map((label) => label.parentElement)
+    expect(today.some((entry) => entry?.querySelector('span[style]'))).toBe(true)
+    expect(today.some((entry) => entry?.querySelector('line'))).toBe(false)
     expect(
       screen.getByRole('button', { name: /week over week/ }).getAttribute('aria-pressed')
     ).toBe('true')
