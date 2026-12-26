@@ -61,7 +61,8 @@ Durabull counts the connections that BullMQ workers name after their queue, the 
   up, the rule does not fire. This can happen with proxies, with libraries other than BullMQ, and with a
   worker `name` that contains a space: Redis refuses such names, so use `worker-1` instead of `Worker 1`.
   While a rate limit is active, a waiting worker without a visible name cannot be told from a missing
-  one. The time then starts when the limit ends.
+  one. The time then starts when the limit ends. With "Always", it also starts again while the queue is
+  empty or paused, if no worker of the queue shows a name.
 - **Workers that die during a job** leave the job's lock behind, and the job counts as being processed
   until the lock expires. The time starts after that: 30 seconds with BullMQ's default `lockDuration`,
   but later if you set a longer one.
@@ -100,9 +101,8 @@ edited schedules, and very frequent ones need no settings.
 - Repeatable jobs of the older API work too. For BullMQ versions before about 5.45, a schedule that stopped
   without a pending run looks the same as one that ended, so Durabull does not alert on it.
 - Each check looks at up to 500 schedules per queue that are due in the past. Remove ended schedules if
-  a live test tells you there are more. An open incident about up to 50
-  schedules still ends, because those are checked in any case. One about more stays open until Durabull
-  can see all of them again.
+  a live test tells you there are more. An open incident about up to 50 schedules still ends, because
+  those are checked in any case. One about more stays open until Durabull can see all of them again.
 
 ## New Rules and Missing Data
 
@@ -119,12 +119,12 @@ resolves an open incident, and **Run live test** shows **Unavailable**. This hap
 - If the queue keeps no events at all (`streams.events.maxLen: 0`) and its workers collect no metrics.
   Stalled rules then never fire, and neither do failure rate rules, because completed jobs cannot be
   counted. Turn on one of the two.
-
 - If Redis does not answer, or does not allow what a rule needs.
 
 The rules about workers, backlogs, and schedules start when they are created. Missing workers and
-backlogs need their full time from then on. The monitor may be away for up to five minutes, for example
-during an update, without starting the time again.
+backlogs need their full time from then on. The monitor may be away for up to five minutes (longer if you
+poll less often than every two minutes, see above), for example during an update, without starting the
+time again.
 
 ## Turn On BullMQ Metrics for Exact Counts
 
