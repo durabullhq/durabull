@@ -25,19 +25,25 @@ const WORD = /[A-Za-z0-9]+/g
 const TOKEN = /[A-Za-z0-9_-]{16,}/g
 const REPEATED = /<(\w+)>(?:[,.] ?<\1>)+/g
 
-/** What follows is the server that could not be reached: `connect ECONNREFUSED redis:6379`. */
-const UNREACHABLE =
-  /\b(?:ECONN[A-Z]+|ETIMEDOUT|EHOST[A-Z]+|ENET[A-Z]+|ENOTFOUND|EAI_[A-Z]+|EADDR[A-Z]+|EPIPE) $/
-const CONNECTING = /\b(?:connect|connection|connecting|connected) (?:to )?$|\b(?:host|server) $/i
-const HOST_AND_PORT = /^[a-z][\w.-]*:\d{1,5}[.:]?$/i
+/** Text that names the cause. It is found first, so that no part of it is taken for an id. */
+const NAMED = new RegExp(
+  [
+    // A URL, also mongodb://a:1,b:2/db and http://[::1]:80/. Lists in its query belong to the query.
+    String.raw`(?<scheme>[a-z][a-z0-9+.-]{1,20}):\/\/(?<authority>(?:\[[^\s\]]{1,64}\])?[^\s/?#"'\`<>()[\]{};|\\]*)(?<path>[^\s?#"'\`<>()[\]{},;|]*)(?<query>[?#][^\s"'\`<>(){}]*)?`,
+    // The server that could not be reached: connect ECONNREFUSED redis:6379
+    String.raw`(?<=\b(?:ECONN[A-Z]{1,12}|ETIMEDOUT|EHOST[A-Z]{1,12}|ENET[A-Z]{1,12}|ENOTFOUND|EAI_[A-Z]{1,12}|EADDR[A-Z]{1,12}|EPIPE) )(?=\d*[^\d\s])(?:\[[^\s\]]{1,64}\])?[^\s"'\`<>()[\]{},;|]*`,
+    String.raw`(?<=\b(?:connect|connection|connecting|connected) (?:to )?|\b(?:host|server) )[a-z][\w.-]*:\d{1,5}(?!\w)`,
+    // reading 'address2', column "field1234", module './user12345'
+    String.raw`(?<=(?:reading|setting|property|attribute|field|column|relation|table|index|constraint|function|method|module|package|variable|parameter|param|argument|option) ?["'\`])(?<name>(?=[^\s"'\`]{0,99}[a-z])[a-z_$@./-][^\s"'\`<>]{0,199})`,
+  ].join('|'),
+  'gi'
+)
+/** An id in the place of a name, as in `argument "a50e8400-…"` */
+const ONLY_UUID = new RegExp(`^${UUID.source}$`, 'i')
 /** `localhost:5432`, `db.internal:6379`: another port is another service. */
 const BEFORE_PORT = /(?:<ip>|localhost|[a-z0-9-]\.[a-z][a-z0-9-]{1,20}):$/i
 /** Systems hand out ports from here on for the near end of a connection. */
 const FIRST_EPHEMERAL_PORT = 32_768
-
-/** `reading 'address2'`, `column "field1234"`: the name is the cause, whatever it looks like. */
-const BEFORE_NAME =
-  /(?:reading|setting|property|attribute|field|column|relation|table|index|constraint|function|method|module|package|variable|parameter|param|argument|option) ?["'`]$/i
 
 const SEPARATOR = String.raw`[\s:=>#("'\[\\_-]{0,6}`
 /** `status code 302`, `"code": "23505"`, `[Errno 111]`, `SQLSTATE[HY000] [2002]`, `WinError 10061`. */
@@ -125,18 +131,16 @@ function maskTokens(run: string): string {
   )
 }
 
-/** Keeps which host and endpoint failed. Credentials and the query never reach the pattern. */
-function maskUrl(run: string, schemeEnd: number): string {
-  const rest = run.slice(schemeEnd + 3)
-  const authorityEnd = rest.search(/[/?#]/)
-  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd)
-  const tail = authorityEnd === -1 ? '' : rest.slice(authorityEnd)
-  const queryStart = tail.search(/[?#]/)
-  const path = queryStart === -1 ? tail : tail.slice(0, queryStart)
+const TRAILING_PUNCTUATION = '.,;:!]'
+
+/** Keeps which host and endpoint failed, but not the query. */
+function maskUrl({ scheme, authority, path, query = '' }: Record<string, string>): string {
   const host = authority.slice(authority.lastIndexOf('@') + 1)
-  return `${run.slice(0, schemeEnd)}://${host}${maskWords(maskTokens(path), 'host')}${
-    queryStart === -1 ? '' : '?<query>'
-  }`
+  let end = query.length
+  while (end > 1 && TRAILING_PUNCTUATION.includes(query[end - 1])) end--
+  return `${scheme}://${host}${maskWords(maskTokens(maskFixedForms(path)), 'host')}${
+    query && '?<query>'
+  }${query.slice(end)}`
 }
 
 function isEmail(run: string): boolean {
@@ -148,13 +152,8 @@ function isEmail(run: string): boolean {
 
 function maskRuns(text: string): string {
   return text.replace(RUN, (run, offset: number) => {
-    const schemeEnd = run.indexOf('://')
-    if (schemeEnd > 0) return maskUrl(run, schemeEnd)
     if (isEmail(run)) return '<email>'
     const before = text.slice(Math.max(0, offset - CONTEXT_LENGTH), offset)
-    if (UNREACHABLE.test(before) && /\D/.test(run)) return run
-    if (CONNECTING.test(before) && HOST_AND_PORT.test(run)) return run
-    if (BEFORE_NAME.test(before) && /^[A-Za-z_$@]/.test(run)) return run
     // Base64 ends in padding
     if (/^[A-Za-z0-9+/]{12,}={1,2}$/.test(run) && /\d/.test(run)) return '<id>'
     const end = offset + run.length
@@ -162,19 +161,30 @@ function maskRuns(text: string): string {
   })
 }
 
+function maskFixedForms(text: string): string {
+  return text
+    .replace(UUID, '<id>')
+    .replace(TIMESTAMP, '<time>')
+    .replace(CLOCK_TIME, '<time>')
+    .replace(IP_ADDRESS, '<ip>')
+}
+
 /** Returns null for a job that failed without a reason. */
 export function toFailurePattern(reason: string | null | undefined): string | null {
   const text = reason?.replace(/\s+/g, ' ').trim()
   if (!text) return null
-  const withoutFixedForms = text
-    .replace(URL_CREDENTIALS, '://')
-    .replace(UUID, '<id>')
-    .replace(TIMESTAMP, '<time>')
-    .replace(CLOCK_TIME, '<time>')
-    .replace(IP_ADDRESS, (ip, offset: number, all: string) => {
-      const before = all.slice(Math.max(0, offset - CONTEXT_LENGTH), offset)
-      // The server that failed, not one of many clients
-      return before.endsWith('://') || UNREACHABLE.test(before) ? ip : '<ip>'
-    })
-  return maskRuns(withoutFixedForms).replace(REPEATED, '<$1>')
+  const readable = text.replace(URL_CREDENTIALS, '://')
+  let pattern = ''
+  let end = 0
+  for (const match of readable.matchAll(NAMED)) {
+    const [span] = match
+    const { scheme, name } = match.groups ?? {}
+    // Ids and addresses in the place of a name are masked with the text around them.
+    if (name && (ONLY_UUID.test(name) || isEmail(name))) continue
+    pattern += maskRuns(maskFixedForms(readable.slice(end, match.index)))
+    pattern += scheme ? maskUrl(match.groups as Record<string, string>) : span
+    end = match.index + span.length
+  }
+  pattern += maskRuns(maskFixedForms(readable.slice(end)))
+  return pattern.replace(REPEATED, '<$1>')
 }

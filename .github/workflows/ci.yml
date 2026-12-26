@@ -157,6 +157,11 @@ jobs:
           POSTGRES: ${{ job.services.postgres.id }}
           DURABULL_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/durabull_jobs_test
 
+      - name: Run job retry tests on Redis
+        run: bun test apps/api/src/lib/retry-failure.redis.test.ts
+        env:
+          DURABULL_TEST_REDIS_URL: redis://localhost:6379/15
+
       - name: Run E2E tests
         run: bun run test:e2e
         working-directory: apps/web

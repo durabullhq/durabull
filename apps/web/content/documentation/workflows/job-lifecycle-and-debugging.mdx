@@ -36,7 +36,7 @@ the newest of them.
 Parts that differ from job to job are replaced, so `Order 1042 not found` and `Order 1043 not found`
 are both `Order <n> not found`. This covers numbers, IDs, UUIDs, hashes, email and IP addresses,
 timestamps, and URL queries. Everything else stays, also inside quotes: HTTP status codes, error
-codes, hosts, ports, and names tell causes apart. When it is unclear whether a value is part of the
+codes, names, and the hosts and ports of URLs and connection errors tell causes apart. When it is unclear whether a value is part of the
 cause, it stays too, so one cause can take several rows. Jobs that failed without a reason have a
 group of their own. Reasons longer than 2 KB are compared by their beginning and end only.
 
@@ -47,11 +47,13 @@ The 50 largest groups are listed and the others are summed up in one row.
 ### Retry one group
 
 Fix a cause, then choose **Retry these** on its row. The confirmation shows the error with its replaced
-parts and the full reason of the newest job, so you can check that they belong together. Only the
-failures that were counted in that row are retried, oldest first. A job that was retried, removed, or
-failed again since the list was loaded is skipped, so confirming twice does not retry a job twice. The
-result says how many jobs were retried, skipped, could not be retried, may have been retried because
-Redis did not confirm it, or were not attempted. Jobs of a paused queue wait until you resume it.
+parts and the reason of the newest job, so you can check that they belong together. Reasons longer than
+450 characters are shown without their middle; open the newest job to read all of it. Only the failures
+that were counted in that row are retried, oldest first. Redis checks each failure and retries it in one
+step, so a job that was retried, removed, or failed again since the list was loaded is skipped, and
+confirming twice does not retry a job twice. The result says how many jobs were retried, skipped,
+could not be retried, may have been retried because Redis did not confirm it, or were not attempted.
+Jobs of a paused queue wait until you resume it.
 
 Retrying a group of several jobs is bulk recovery, like every retry of many jobs at once. See
 [Plans and Billing](/documentation/deployment/plans-and-billing). The view itself, and retrying a

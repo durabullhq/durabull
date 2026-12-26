@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { Job, type JobJsonRaw, type Queue } from 'bullmq'
+import type { Queue } from 'bullmq'
 import { toFailurePattern } from './failure-pattern'
+import { type Failure, RUN_FIELDS, RUN_IN_LUA, retryFailure, toRun } from './retry-failure'
 
 /**
  * Newest failed jobs one request looks at. A thousand show what is wrong right now, and cost
@@ -27,12 +28,13 @@ const RETRY_TIME_LIMIT_MS = 20_000
 const MAX_REPORTED_ERRORS = 20
 
 /**
- * Returns name, reason and, when the reason was too long, its end. Measuring and cutting happen in
+ * Returns the run that failed, name, reason and, when the reason was too long, its end. Measuring and cutting happen in
  * one step, so a reason that changes meanwhile cannot slip past the limit.
  */
-const READ_CAPPED = `local out = {}
+const READ_CAPPED = `${RUN_IN_LUA}
+local out = {}
 for i, key in ipairs(KEYS) do
-  local job = redis.call('HMGET', key, 'name', 'failedReason')
+  local job = redis.call('HMGET', key, 'name', 'failedReason', ${RUN_FIELDS.map((f) => `'${f}'`).join(', ')})
   local name, reason, tail = job[1], job[2], false
   if name and #name > ${MAX_NAME_BYTES} then
     name = string.sub(name, 1, ${MAX_NAME_BYTES}) .. redis.sha1hex(name)
@@ -41,7 +43,7 @@ for i, key in ipairs(KEYS) do
     tail = string.sub(reason, -${REASON_TAIL_BYTES})
     reason = string.sub(reason, 1, ${REASON_HEAD_BYTES})
   end
-  out[i] = { name, reason, tail }
+  out[i] = { toRun(job[3], job[4], job[5]), name, reason, tail }
 end
 return out`
 
@@ -97,7 +99,7 @@ interface FailedEntry {
   failedAt: number
 }
 
-interface FailedJobReason extends FailedEntry {
+interface FailedJobReason extends Failure {
   name: string
   /** Start and end of a long reason */
   reason: string | null
@@ -125,9 +127,25 @@ function parseEntries(reply: string[]): FailedEntry[] {
   return entries
 }
 
+function shortHash(text: string, length: number): string {
+  return createHash('sha256').update(text).digest('base64url').slice(0, length)
+}
+
+const ENTRY_HASH_LENGTH = 10
+export const FINGERPRINT_LENGTH = 16
+
+/** The part of a fingerprint that the failed set alone can answer. */
+function hashEntry({ jobId, failedAt }: FailedEntry): string {
+  return shortHash(`${failedAt}:${jobId}`, ENTRY_HASH_LENGTH)
+}
+
+function hashRun(run: string): string {
+  return shortHash(run, FINGERPRINT_LENGTH - ENTRY_HASH_LENGTH)
+}
+
 /** Names one failure of one job: when the job fails again, that is another failure. */
-export function getFailureFingerprint({ jobId, failedAt }: FailedEntry): string {
-  return createHash('sha256').update(`${failedAt}:${jobId}`).digest('base64url').slice(0, 10)
+function getFailureFingerprint(failure: Failure): string {
+  return hashEntry(failure) + hashRun(failure.run)
 }
 
 function getGroupId(name: string, pattern: string | null): string {
@@ -184,11 +202,11 @@ async function readReasons(
 
   const jobs: FailedJobReason[] = []
   entries.forEach((entry, index) => {
-    const [name, head, tail] = replies[index]
+    const [run, name, head, tail] = replies[index]
     // Removed since the list was read: BullMQ stores a name for every job.
-    if (name === null) return
+    if (name === null || run === null) return
     const { reason, pattern } = readReason(head, tail)
-    jobs.push({ ...entry, name, reason, pattern, groupId: getGroupId(name, pattern) })
+    jobs.push({ ...entry, run, name, reason, pattern, groupId: getGroupId(name, pattern) })
   })
   return jobs
 }
@@ -261,7 +279,12 @@ async function loadFailedJobGroups(queue: Queue): Promise<FailedJobGroupsResult>
 
 /** Finds the requested failures that are still there, oldest first. */
 async function findFailures(queue: Queue, client: RedisClient, request: RetryRequest) {
-  const wanted = new Set(request.failures)
+  const wanted = new Map(
+    request.failures.map((fingerprint) => [
+      fingerprint.slice(0, ENTRY_HASH_LENGTH),
+      fingerprint.slice(ENTRY_HASH_LENGTH),
+    ])
+  )
   // Other causes failed in between, and more jobs than were examined can share the oldest time.
   const limit = 2 * MAX_EXAMINED_JOBS
   const reply = await client.zrevrangebyscore(
@@ -275,7 +298,12 @@ async function findFailures(queue: Queue, client: RedisClient, request: RetryReq
   )
   const entries = parseEntries(reply)
   return {
-    found: entries.filter((entry) => wanted.has(getFailureFingerprint(entry))).reverse(),
+    found: entries
+      .flatMap((entry) => {
+        const runHash = wanted.get(hashEntry(entry))
+        return runHash === undefined ? [] : [{ ...entry, runHash }]
+      })
+      .reverse(),
     sawAll: entries.length < limit,
   }
 }
@@ -310,10 +338,9 @@ async function until<T>(deadline: number, work: Promise<T>): Promise<T | typeof 
 
 type Outcome = 'retried' | 'skipped' | 'failed' | 'unconfirmed'
 
-async function retryJob(queue: Queue, jobId: string, opts: string | null) {
+async function retryJob(queue: Queue, client: RedisClient, failure: Failure, opts: string) {
   try {
-    // retry() needs only the id and options, so the payload stays in Redis.
-    await Job.fromJSON(queue, { id: jobId, opts: opts ?? '{}' } as JobJsonRaw, jobId).retry()
+    await retryFailure(queue, client, failure, opts)
     return { outcome: 'retried' as Outcome }
   } catch (error) {
     if (isNoLongerFailed(error)) return { outcome: 'skipped' as Outcome }
@@ -322,10 +349,11 @@ async function retryJob(queue: Queue, jobId: string, opts: string | null) {
   }
 }
 
-async function runRetries(
+/** Retries exactly the requested failures, whoever else works on the queue meanwhile. */
+export async function retryFailures(
   queue: Queue,
   request: RetryRequest,
-  deadline: number
+  timeLimitMs = RETRY_TIME_LIMIT_MS
 ): Promise<GroupRetryResult> {
   const requested = new Set(request.failures).size
   const result: GroupRetryResult = {
@@ -341,10 +369,8 @@ async function runRetries(
     result[outcome] += jobs
     result.remaining -= jobs
   }
-  if (Date.now() >= deadline) return result
-
+  const deadline = Date.now() + timeLimitMs
   const client = await queue.client
-  const failedKey = queue.toKey('failed')
   const search = await until(deadline, findFailures(queue, client, request))
   if (search === TIMED_OUT) return result
   const { found, sawAll } = search
@@ -352,14 +378,11 @@ async function runRetries(
 
   for (let start = 0; start < found.length; start += RETRY_BATCH_SIZE) {
     const batch = found.slice(start, start + RETRY_BATCH_SIZE)
-    const checks = client.pipeline()
-    for (const { jobId } of batch) {
-      checks.zscore(failedKey, jobId)
-      checks.hget(queue.toKey(jobId), 'opts')
-    }
+    const reads = client.pipeline()
+    for (const { jobId } of batch) reads.hmget(queue.toKey(jobId), 'opts', ...RUN_FIELDS)
     let replies: unknown[] | typeof TIMED_OUT
     try {
-      replies = await until(deadline, run(checks))
+      replies = await until(deadline, run(reads))
     } catch (error) {
       if (start === 0) throw error
       // Some jobs are already retried, so the counts matter more than the error.
@@ -367,18 +390,18 @@ async function runRetries(
     }
     if (replies === TIMED_OUT || Date.now() >= deadline) break
 
-    // The same time of failure means the same failure, and therefore the same reason.
-    const checked = replies
-    const current = batch.flatMap(({ jobId, failedAt }, index) => {
-      const score = checked[index * 2]
-      if (score === null || Number(score) !== failedAt) return []
-      return [{ jobId, opts: checked[index * 2 + 1] as string | null }]
+    const jobs = replies as Array<Array<string | null>>
+    const current = batch.flatMap(({ jobId, failedAt, runHash }, index) => {
+      const [opts, ...fields] = jobs[index]
+      const run = toRun(fields)
+      // Removed, or it ran again since the listing. The retry itself checks this once more.
+      return hashRun(run) === runHash ? [{ jobId, failedAt, run, opts: opts ?? '{}' }] : []
     })
     count('skipped', batch.length - current.length)
 
     const answers: Array<Awaited<ReturnType<typeof retryJob>>> = []
-    const sent = current.map(async ({ jobId, opts }, index) => {
-      answers[index] = await retryJob(queue, jobId, opts)
+    const sent = current.map(async ({ opts, ...failure }, index) => {
+      answers[index] = await retryJob(queue, client, failure, opts)
     })
     await until(deadline, Promise.all(sent))
     let connected = true
@@ -396,32 +419,7 @@ async function runRetries(
     // A job that BullMQ refuses must not keep the jobs after it from their turn.
     if (!connected) break
   }
+  // A listing that is being read now still counts the retried jobs.
+  loads.delete(queue)
   return result
-}
-
-/** The last retry of each queue, to run them one after the other. */
-const retries = new WeakMap<Queue, Promise<unknown>>()
-
-/**
- * Retries exactly the requested failures. BullMQ's retry does not compare the time of the failure,
- * so requests for one queue take turns: the second one sees what became of the jobs of the first.
- */
-export function retryFailures(
-  queue: Queue,
-  request: RetryRequest,
-  timeLimitMs = RETRY_TIME_LIMIT_MS
-): Promise<GroupRetryResult> {
-  // Waiting for the turn counts too: the person waits for it as well.
-  const deadline = Date.now() + timeLimitMs
-  const previous = retries.get(queue) ?? Promise.resolve()
-  const current = previous.then(() => runRetries(queue, request, deadline))
-  const settled = current
-    .catch(() => {})
-    .then(() => {
-      // A listing that is being read now still counts the retried jobs.
-      loads.delete(queue)
-      if (retries.get(queue) === settled) retries.delete(queue)
-    })
-  retries.set(queue, settled)
-  return current
 }

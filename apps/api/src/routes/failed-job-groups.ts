@@ -2,14 +2,19 @@ import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { requireFeature } from '../billing/entitlements'
-import { getFailedJobGroups, MAX_EXAMINED_JOBS, retryFailures } from '../lib/failed-job-groups'
+import {
+  FINGERPRINT_LENGTH,
+  getFailedJobGroups,
+  MAX_EXAMINED_JOBS,
+  retryFailures,
+} from '../lib/failed-job-groups'
 import { getQueueFromContext } from '../lib/queue-context'
 
 /** From the listing the person confirmed: other failures are not part of the request. */
 const RETRY_SCHEMA = z
   .object({
     failures: z
-      .array(z.string().regex(/^[\w-]{10}$/))
+      .array(z.string().regex(new RegExp(`^[\\w-]{${FINGERPRINT_LENGTH}}$`)))
       .min(1)
       .max(MAX_EXAMINED_JOBS),
     oldest: z.number().finite(),

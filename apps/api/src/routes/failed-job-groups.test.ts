@@ -8,12 +8,19 @@ import type {
   GroupRetryResult,
 } from '../lib/failed-job-groups'
 
-type StoredJob = { name: string; failedReason?: string; opts?: string; data?: string }
+type StoredJob = {
+  name: string
+  failedReason?: string
+  opts?: string
+  data?: string
+  ats: string
+}
 type Reply = [Error | null, unknown]
 
 /**
  * Holds one queue and answers like Redis. BullMQ's own Job.retry() runs against it, so the tests
- * notice when a retry would stop working or read more than it should.
+ * notice when a retry would stop working or read more than it should. The scripts themselves are
+ * tested in retry-failure.redis.test.ts.
  */
 class FakeRedis {
   jobs = new Map<string, StoredJob>()
@@ -25,13 +32,21 @@ class FakeRedis {
   beforePipeline: (pipeline: number) => void = () => {}
   /** Keeps the reply of a pipeline back until the promise settles. */
   holdPipeline: (pipeline: number) => Promise<void> | undefined = () => undefined
+  /** Runs before the script that checks and retries a job. */
+  beforeRetry: (jobId: string) => void = () => {}
   refuse: string | null = null
   retryError: Error | null = null
   retriesInFlight = 0
   maxRetriesInFlight = 0
 
   fail(id: string, reason: string | undefined, failedAt: number, name = 'send') {
-    this.jobs.set(id, { name, failedReason: reason, opts: '{"attempts":3}', data: '{"card":4242}' })
+    this.jobs.set(id, {
+      name,
+      failedReason: reason,
+      opts: '{"attempts":3}',
+      data: '{"card":4242}',
+      ats: String(Number(this.jobs.get(id)?.ats ?? 0) + 1),
+    })
     this.failed.set(id, failedAt)
   }
 
@@ -55,12 +70,11 @@ class FakeRedis {
             .filter(([, score]) => score <= Number(args[1]) && score >= Number(args[2]))
             .slice(0, Number(args[6]))
         )
-      case 'zscore': {
-        const score = this.failed.get(String(args[1]))
-        return score === undefined ? null : String(score)
+      // Options and run of a job
+      case 'hmget': {
+        const job = this.jobs.get(id)
+        return [job?.opts ?? null, null, job?.ats ?? null, null]
       }
-      case 'hget':
-        return this.jobs.get(id)?.opts ?? null
       // The script that reads names and reasons, cut in Redis
       case 'eval':
         return args.slice(2).map((key) => {
@@ -68,6 +82,7 @@ class FakeRedis {
           const reason = Buffer.from(job?.failedReason ?? '')
           const isLong = reason.length > 2_048
           return [
+            this.runOf(job),
             job?.name ?? null,
             isLong ? reason.subarray(0, 1_536).toString() : (job?.failedReason ?? null),
             isLong ? reason.subarray(-512).toString() : null,
@@ -113,11 +128,34 @@ class FakeRedis {
     return pipeline
   }
 
+  private runOf(job: StoredJob | undefined) {
+    return `:${job?.ats ?? ''}:`
+  }
+
+  /** ioredis keeps defined scripts here and makes a method of each. */
+  scriptsSet: Record<string, { lua: string; numberOfKeys: number }> = {}
+
+  /** Only the retry with the check in front is ever defined. */
+  defineCommand(name: string) {
+    Object.assign(this, {
+      [name]: async (args: Array<string | number>) => {
+        const [jobId, failedAt, run] = args.slice(-3)
+        // Without the job and failed key, which come after the eight of BullMQ
+        const own = [...args.slice(0, 8), ...args.slice(10, -3)].map(String)
+        this.maxRetriesInFlight = Math.max(this.maxRetriesInFlight, ++this.retriesInFlight)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        this.retriesInFlight--
+        this.beforeRetry(String(jobId))
+        const same =
+          this.failed.get(String(jobId)) === failedAt &&
+          this.runOf(this.jobs.get(String(jobId))) === run
+        return same ? this.reprocessJob(own) : -3
+      },
+    })
+  }
+
   /** What BullMQ's reprocessJob script does and returns. */
   async reprocessJob(args: string[]) {
-    this.maxRetriesInFlight = Math.max(this.maxRetriesInFlight, ++this.retriesInFlight)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    this.retriesInFlight--
     if (this.retryError) throw this.retryError
     const jobId = args[8]
     if (!this.jobs.has(jobId)) return -1
@@ -193,9 +231,7 @@ describe('failed job groups', () => {
     const { version } = new Scripts(queue as unknown as MinimalQueue) as unknown as {
       version: string
     }
-    Object.assign(redis, {
-      [`reprocessJob:${version}`]: (args: string[]) => redis.reprocessJob(args),
-    })
+    redis.scriptsSet[`reprocessJob:${version}`] = { lua: '', numberOfKeys: 8 }
     mock.module('../lib/redis', () => ({ getQueue: mock(async () => queue) }))
     mock.module('../billing/entitlements', () => ({ requireFeature }))
   })
@@ -379,10 +415,8 @@ describe('failed job groups', () => {
 
     const results = await Promise.all([retryFirst(app, listing), retryFirst(app, listing)])
 
-    expect(results.map((r) => [r.retried, r.skipped])).toEqual([
-      [60, 0],
-      [0, 60],
-    ])
+    expect(results.reduce((sum, r) => sum + r.retried, 0)).toBe(60)
+    expect(results.reduce((sum, r) => sum + r.skipped, 0)).toBe(60)
     expect(redis.waiting).toHaveLength(60)
   })
 
@@ -415,6 +449,29 @@ describe('failed job groups', () => {
 
     expect(await retryFirst(app, listing)).toMatchObject({ requested: 2, retried: 0, skipped: 2 })
     expect(redis.waiting).toEqual(['1', '2'])
+  })
+
+  it('leaves a job alone that failed again in the same millisecond', async () => {
+    redis.fail('1', 'HTTP 503', 1)
+    const app = await createApp()
+    const listing = await list(app)
+    redis.fail('1', 'HTTP 503', 1)
+
+    expect(await retryFirst(app, listing)).toMatchObject({ retried: 0, skipped: 1 })
+    expect(redis.waiting).toEqual([])
+  })
+
+  it('leaves a job alone that failed again between the last look and the retry', async () => {
+    redis.fail('1', 'HTTP 503', 1)
+    redis.fail('2', 'HTTP 503', 2)
+    const app = await createApp()
+    const listing = await list(app)
+    redis.beforeRetry = (jobId) => {
+      if (jobId === '1') redis.fail('1', 'Card declined', 99)
+    }
+
+    expect(await retryFirst(app, listing)).toMatchObject({ retried: 1, skipped: 1, failed: 0 })
+    expect(redis.waiting).toEqual(['2'])
   })
 
   it('does not reach jobs the listing did not count, even in the same millisecond', async () => {
@@ -513,7 +570,7 @@ describe('failed job groups', () => {
     const listing = await list(app)
     const before = redis.pipelineSizes.length
     redis.beforePipeline = (n) => {
-      if (n === before + 2) redis.refuse = 'zscore'
+      if (n === before + 2) redis.refuse = 'hmget'
     }
 
     expect(await retryFirst(app, listing)).toMatchObject({ retried: 25, failed: 0, remaining: 35 })
@@ -577,7 +634,7 @@ describe('failed job groups', () => {
 
   it('rejects a malformed request before it reads anything', async () => {
     const app = await createApp()
-    const failure = 'a'.repeat(10)
+    const failure = 'a'.repeat(16)
     const valid = { failures: [failure], oldest: 1, newest: 2 }
     for (const body of [
       {},

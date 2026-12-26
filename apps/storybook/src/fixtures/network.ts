@@ -294,16 +294,6 @@ function readFixture(path: string, url: URL): unknown {
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))
     return { canDelete: true, reason: null, jobCounts: counts, workers: [], totalJobs: 0 }
-  if (path.endsWith('/failed-groups/retry'))
-    return {
-      requested: 412,
-      retried: 409,
-      skipped: 3,
-      failed: 0,
-      unconfirmed: 0,
-      remaining: 0,
-      errors: [],
-    }
   if (path.endsWith('/failed-groups')) return failedJobGroupsFixture(state === 'empty')
   if (/\/jobs\/[^/]+\/dependencies$/.test(path))
     return jobDependenciesFixture(url, state === 'empty')
@@ -427,6 +417,20 @@ export const worker = setupWorker(
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
+    // The result accounts for every job of the group that was confirmed.
+    if (request.method === 'POST' && path.endsWith('/failed-groups/retry')) {
+      const { failures } = (await request.json()) as { failures: string[] }
+      const skipped = failures.length > 3 ? 3 : 0
+      return HttpResponse.json({
+        requested: failures.length,
+        retried: failures.length - skipped,
+        skipped,
+        failed: 0,
+        unconfirmed: 0,
+        remaining: 0,
+        errors: [],
+      })
+    }
     if (request.method !== 'GET')
       return HttpResponse.json({
         success: true,

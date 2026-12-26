@@ -56,7 +56,7 @@ export function failedJobGroupsFixture(empty = false): FailedJobGroupsResponse {
       firstSeen: timestamp - (count > 1 ? 7_200_000 : index * 60_000),
       lastSeen: timestamp - index * 60_000,
       example: { jobId: index === 0 ? job.id : `job-${2000 + index}`, reason },
-      failures: Array.from({ length: count }, (_, job) => `${index}-${job}`.padEnd(10, '_')),
+      failures: Array.from({ length: count }, (_, job) => `${index}-${job}`.padEnd(16, '_')),
     })),
     rest: { groups: 37, jobs: 89 },
     examined: 1_000,

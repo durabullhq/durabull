@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { toFailurePattern } from './failure-pattern'
 
+const UUID_A = 'a50e8400-e29b-41d4-a716-446655440000'
+const UUID_B = 'bfa459ea-ee8a-3ca4-894e-db77e160355e'
+
 describe('toFailurePattern', () => {
   const sameCause: Array<[string, string, string]> = [
     ['numbers', 'Order 8123 not found', 'Order 9 not found'],
@@ -22,6 +25,12 @@ describe('toFailurePattern', () => {
     ['nanoids', 'Lost V1StGXR8_Z5jdHi6B-myT', 'Lost 3kTMd92_Qw7xLp-0sBnZa'],
     ['base64', 'Bad digest q83vEjRWeJCrze8=', 'Bad digest AAECAwQFBgc1CQ=='],
     ['ids in a path', 'GET /v1/users/404 failed', 'GET /v1/users/12 failed'],
+    [
+      'lists in a URL query',
+      'GET https://api.example.com/x?tags=red,blue;b[]=1 failed',
+      'GET https://api.example.com/x?tags=green,red;b[]=2 failed',
+    ],
+    ['UUID after "argument"', `Bad argument "${UUID_A}"`, `Bad argument "${UUID_B}"`],
     ['near port', 'ended (10.0.0.2:52344)', 'ended (10.0.0.9:61002)'],
     ['emails', 'Mail to a.b@example.com bounced.', 'Mail to c@mail.example.org bounced.'],
     ['timestamps', 'Expired at 2026-01-02T03:04:05.678Z', 'Expired at 2025-12-31 23:59:59'],
@@ -100,6 +109,12 @@ describe('toFailurePattern', () => {
       'connect ECONNREFUSED 10.0.0.2:5432',
       'getaddrinfo ENOTFOUND node12345.example.com',
       'getaddrinfo ENOTFOUND node98765.example.com',
+      'getaddrinfo ENOTFOUND node-2026-01-01.example.com',
+      'getaddrinfo ENOTFOUND node-2026-01-02.example.com',
+      "Cannot find module './user12345'",
+      "Cannot find module './user98765'",
+      "Cannot find module '/app/jobs/user12345'",
+      "Cannot find module '/app/jobs/user98765'",
       "ENOENT: no such file or directory, open '/etc/a.json'",
       "ENOENT: no such file or directory, open '/etc/b.json'",
       "EACCES: permission denied, open '/etc/a.json'",
@@ -119,6 +134,19 @@ describe('toFailurePattern', () => {
       'GET https://node98765.example.com/ failed',
       'GET http://10.0.0.1:8080/ failed',
       'GET http://10.0.0.2:8080/ failed',
+      'GET http://[2001:db8::2]:8080/x failed',
+      'GET http://[2001:db8::3]:8080/x failed',
+      'GET http://[2001:db8::2]:8081/x failed',
+      'GET https://node-2026-01-01.example.com/x failed',
+      'GET https://node-2026-01-02.example.com/x failed',
+      `GET https://${UUID_A}.example.com/x failed`,
+      `GET https://${UUID_B}.example.com/x failed`,
+      'GET https://api.example.com/x?a=1,2: 401',
+      'GET https://api.example.com/x?a=3,4: 503',
+      '(https://api.example.com/x?a=1): refused',
+      '(https://api.example.com/x?a=2): timed out',
+      'mongodb://db1:27017,db2:27017/app failed',
+      'mongodb://db1:27017,db2:27018/app failed',
       'No answer from redis://cache:6379/0',
       'No answer from redis://cache:6380/0',
     ],
@@ -133,6 +161,10 @@ describe('toFailurePattern', () => {
       'duplicate key value violates unique constraint "users_phone_key"',
       'relation "events_2026" does not exist',
       'relation "events_2027" does not exist',
+      'relation "events_2026-01-01" does not exist',
+      'relation "events_2026-01-02" does not exist',
+      `relation "tmp_${UUID_A}" does not exist`,
+      `relation "tmp_${UUID_B}" does not exist`,
       'null value in column "email" of relation "users" violates not-null constraint',
       'null value in column "phone" of relation "users" violates not-null constraint',
     ],
@@ -260,6 +292,56 @@ describe('toFailurePattern', () => {
     for (const reason of [null, undefined, '', ' \n\t']) expect(toFailurePattern(reason)).toBeNull()
   })
 
+  // Seeded, so that a failure can be repeated.
+  it('separates random causes and joins random ids', () => {
+    let seed = 20_261_226
+    const below = (n: number) => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0
+      return Math.floor((seed / 2 ** 32) * n)
+    }
+    const pick = <T>(items: T[]) => items[below(items.length)]
+    const digits = (n: number) => String(below(9 * 10 ** (n - 1)) + 10 ** (n - 1))
+    const hex = (n: number) =>
+      Array.from({ length: n }, (_, i) => pick([...(i === 0 ? 'abcdef' : '0123456789')])).join('')
+    const uuid = () => [8, 4, 4, 4, 12].map(hex).join('-')
+    const date = () => `20${digits(2)}-0${below(9) + 1}-1${below(10)}`
+    // One of these makes up a cause.
+    const name = () => `${pick(['user', 'node_', 'a-', 'Tmp'])}${pick([digits(5), date(), hex(9)])}`
+    const host = () =>
+      pick([
+        `${name().replace('_', '-').toLowerCase()}.example.com`,
+        `10.${below(256)}.${below(256)}.${below(256)}`,
+        `[2001:db8::${hex(4)}]`,
+      ]) + pick(['', `:${digits(4)}`])
+    const status = () => String(400 + below(200))
+    const causes: Array<[make: () => string, text: (cause: string, id: string) => string]> = [
+      [host, (c, id) => `GET https://${c}/v1/users/${id}?a=${id},${id};b[]=${id} failed`],
+      [host, (c, id) => `Job ${id}: connect ECONNREFUSED ${c}`],
+      [name, (c, id) => `Job ${id}: Cannot find module './lib/${c}'`],
+      [name, (c, id) => `relation "${c}" does not exist (request ${id})`],
+      [status, (c, id) => `POST https://u:${id}@api.example.com/x/${id}?k=${id}: ${c}`],
+      [() => digits(5), (c, id) => `Order ${id} failed: {"code": "${c}", "id": "${id}"}`],
+    ]
+    const id = () => pick([digits(7), uuid(), hex(12), `${date()}T10:11:12.123Z`])
+
+    for (const [make, text] of causes) {
+      const byPattern = new Map<string | null, string>()
+      for (const cause of new Set(Array.from({ length: 400 }, make))) {
+        const patterns = new Set(
+          Array.from({ length: 4 }, () => toFailurePattern(text(cause, id())))
+        )
+        // Each kind of id has its own placeholder.
+        for (const pattern of patterns) {
+          expect(byPattern.get(pattern) ?? cause, String(pattern)).toBe(cause)
+          byPattern.set(pattern, cause)
+        }
+        for (const make of [() => digits(7), uuid, () => hex(12)]) {
+          expect(toFailurePattern(text(cause, make()))).toBe(toFailurePattern(text(cause, make())))
+        }
+      }
+    }
+  })
+
   // A quadratic expression needs seconds for these; a linear one a few milliseconds.
   it('stays linear on hostile input', () => {
     const size = 200_000
@@ -291,6 +373,12 @@ describe('toFailurePattern', () => {
       'aA1_',
       '/',
       'code ',
+      'a://',
+      'a://b?',
+      '?,',
+      'a://[',
+      "field '",
+      'EPIPE ',
       '\\',
       '1/'
     )
