@@ -1,3 +1,5 @@
+import type { ActivityOutcome } from '@durabull/dal'
+
 /** Actions a person repeats for many jobs or incidents, and attempts that were refused. */
 export const ROUTINE_ENTRIES_PER_HOUR = 200
 /** Settings that can be changed back. Far above what a person does, so only a script gets here. */
@@ -147,11 +149,65 @@ export function entriesPerHour(action: ActivityAction, refused: boolean): number
   return refused ? ROUTINE_ENTRIES_PER_HOUR : perHour(action)
 }
 
-/** Unknown names can come from a newer release after a rollback; show them rather than hide them. */
-export function activityLabel(action: string): string {
-  return Object.hasOwn(ACTIVITY_ACTIONS, action)
-    ? ACTIVITY_ACTIONS[action as ActivityAction].label
-    : action
+type FirstWord<Text extends string> = Text extends `${infer Word} ${string}` ? Word : Text
+
+/**
+ * How each label starts after "Tried to". Typed by the labels, so a new action whose first word
+ * is missing here does not compile. Null for entries that are no attempt of a person.
+ */
+const INFINITIVES: Record<
+  FirstWord<(typeof ACTIVITY_ACTIONS)[ActivityAction]['label']>,
+  string | null
+> = {
+  Acknowledged: 'acknowledge',
+  Actions: null,
+  Added: 'add',
+  Cancelled: 'cancel',
+  Changed: 'change',
+  Chose: 'choose',
+  Cleaned: 'clean',
+  Cleared: 'clear',
+  Connected: 'connect',
+  Created: 'create',
+  Declined: 'decline',
+  Deleted: 'delete',
+  Disconnected: 'disconnect',
+  Ended: 'end',
+  Exported: 'export',
+  Invited: 'invite',
+  Joined: 'join',
+  Left: 'leave',
+  Made: 'make',
+  More: null,
+  Opened: 'open',
+  Paused: 'pause',
+  Plan: null,
+  Purged: 'purge',
+  Ran: 'run',
+  Removed: 'remove',
+  Replaced: 'replace',
+  Resolved: 'resolve',
+  Resumed: 'resume',
+  Retried: 'retry',
+  Sent: 'send',
+  Snoozed: 'snooze',
+  Started: 'start',
+}
+
+/**
+ * "Paused queue", or "Tried to pause queue" when it was refused or failed: the first would read
+ * as if it had happened.
+ */
+export function activityLabel(action: string, outcome: ActivityOutcome): string {
+  // Unknown names can come from a newer release after a rollback; show rather than hide them.
+  if (!Object.hasOwn(ACTIVITY_ACTIONS, action)) {
+    return outcome === 'success' ? action : `Tried: ${action}`
+  }
+  const { label } = ACTIVITY_ACTIONS[action as ActivityAction]
+  if (outcome === 'success') return label
+  const [first = '', ...rest] = label.split(' ')
+  const verb = INFINITIVES[first as keyof typeof INFINITIVES]
+  return verb ? ['Tried to', verb, ...rest].join(' ') : label
 }
 
 /**

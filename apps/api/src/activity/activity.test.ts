@@ -36,6 +36,7 @@ import {
 import {
   ACTIVITY_ACTIONS,
   ACTIVITY_CATEGORIES,
+  activityLabel,
   entriesPerHour,
   FREQUENT_ENTRIES_PER_HOUR,
   MCP_TOOL_ACTIONS,
@@ -281,6 +282,43 @@ describe('what is recorded', () => {
       ['snooze_alert_rule', null, 'r'],
       ['unsnooze_alert_rule', null, 'r'],
     ])
+  })
+
+  it('never words a refused or failed action as if it had happened', () => {
+    const unchanged = Object.entries(ACTIVITY_ACTIONS).filter(([action, { label }]) => {
+      expect(activityLabel(action, 'success')).toBe(label)
+      const refused = activityLabel(action, 'refused')
+      expect(activityLabel(action, 'failed')).toBe(refused)
+      return !refused.startsWith('Tried to ')
+    })
+    // Durabull reports these itself, and none of them is an attempt.
+    expect(unchanged.map(([action]) => action)).toEqual([
+      'billing.plan_changed',
+      'activity.limited',
+      'activity.lost',
+    ])
+    expect(activityLabel('queue.paused', 'refused')).toBe('Tried to pause queue')
+    expect(activityLabel('team.member_left', 'failed')).toBe('Tried to leave the organization')
+    expect(activityLabel('future.action', 'refused')).toBe('Tried: future.action')
+  })
+
+  it('words refused actions the same on the page, in the export and when only counted', async () => {
+    for (let i = 0; i < ROUTINE_ENTRIES_PER_HOUR + 1; i++) {
+      recordActivity(entry({ action: 'queue.paused', outcome: 'refused' }))
+      if (i % 50 === 0) await drainBackgroundTasks()
+    }
+    await drainBackgroundTasks()
+    const { entries } = (await call('owner', 'GET', '/api/activity')).body
+    expect(entries[0]).toMatchObject({
+      action: 'activity.limited',
+      outcome: 'refused',
+      targetName: 'Tried to pause queue',
+      count: 1,
+    })
+    expect(entries[1]).toMatchObject({ action: 'queue.paused', label: 'Tried to pause queue' })
+    const file = (await call('owner', 'GET', '/api/activity/export')).text
+    expect(file).toContain('"Tried to pause queue","refused"')
+    expect(file).not.toContain('Paused queue')
   })
 
   it('can filter by every action except those about the log itself', () => {
@@ -1087,7 +1125,9 @@ describe('the recorder under load', () => {
     // What found no place is counted, not lost.
     const noise = await stored(noisy)
     expect(total(noise, 'activity.lost')).toBe(0)
-    const listed = noise.filter((row) => row.outcome === 'refused').length
+    const listed = noise.filter(
+      (row) => row.action === 'queue.purged' && row.outcome === 'refused'
+    ).length
     expect(listed + total(noise, 'activity.limited')).toBe(1_500)
   })
 

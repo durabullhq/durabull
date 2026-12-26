@@ -49,7 +49,7 @@ const samples: Partial<ActivityEntry>[] = [
     actorId: 'demo-bot',
     actorName: 'Nightly recovery',
     action: 'queue.paused',
-    label: 'Paused queue',
+    label: 'Tried to pause queue',
     outcome: 'refused',
     queueName: 'billing',
   },
@@ -66,7 +66,7 @@ const samples: Partial<ActivityEntry>[] = [
   {
     ...production,
     action: 'job.removed',
-    label: 'Removed jobs',
+    label: 'Tried to remove jobs',
     outcome: 'failed',
     queueName: 'images',
     count: 180,

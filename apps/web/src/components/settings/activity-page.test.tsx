@@ -101,20 +101,22 @@ describe('ActivityPage', () => {
       activityState([
         entry({ id: '1', source: 'mcp', sourceLabel: 'MCP', clientName: 'Claude', count: null }),
         entry({ id: '2', source: 'system', sourceLabel: 'Durabull', actorName: null }),
-        entry({ id: '3', outcome: 'refused' }),
+        entry({ id: '3', outcome: 'refused', label: 'Tried to purge queue' }),
         entry({ id: '4', outcome: 'failed' }),
         entry({ id: '5', outcome: 'failed', count: null }),
         entry({ id: '6', source: 'slack', sourceLabel: 'Slack', actorName: null }),
+        entry({ id: '7', action: 'activity.lost', outcome: 'failed', count: 8 }),
       ])
     )
     render(<ActivityPage />)
     const rows = screen.getAllByTestId('activity-entry')
     expect(rows[0]).toHaveTextContent('MCP · Claude')
     expect(rows[1]).toHaveTextContent('Durabull')
-    expect(rows[2]).toHaveTextContent('Refused')
+    expect(rows[2]).toHaveTextContent('Tried to purge queueRefused')
     expect(rows[3]).toHaveTextContent('Partly failed')
     expect(rows[4]).toHaveTextContent('Failed')
     expect(rows[5]).toHaveTextContent('Someone in Slack')
+    expect(rows[6]).not.toHaveTextContent('Partly')
   })
 
   it('shows names as text', () => {

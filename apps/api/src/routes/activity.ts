@@ -77,7 +77,7 @@ function serialize(entry: ActivityEntry) {
     ...entry,
     createdAt: entry.createdAt.toISOString(),
     action,
-    label: activityLabel(action),
+    label: activityLabel(action, entry.outcome),
     sourceLabel: SOURCE_LABELS[entry.source],
   }
 }

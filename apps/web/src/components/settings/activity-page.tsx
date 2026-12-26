@@ -441,7 +441,9 @@ function Actor({ entry }: { entry: ActivityEntry }) {
 function OutcomeBadge({ entry }: { entry: ActivityEntry }) {
   if (entry.outcome === 'refused') return <Badge variant="warning">Refused</Badge>
   if (entry.outcome !== 'failed') return null
-  return <Badge variant="destructive">{entry.count ? 'Partly failed' : 'Failed'}</Badge>
+  // For entries about the log itself the number is what failed, not what worked.
+  const isPartly = entry.count && !entry.action.startsWith('activity.')
+  return <Badge variant="destructive">{isPartly ? 'Partly failed' : 'Failed'}</Badge>
 }
 
 /** What the number of an entry counts. */

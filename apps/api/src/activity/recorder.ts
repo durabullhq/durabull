@@ -9,7 +9,7 @@ import {
 import { isAuthlessMode } from '../lib/authless'
 import { onServerShutdown, trackBackgroundTask } from '../lib/background-tasks'
 import { BatchedWriter, errorCode, isOwnerGone, isRefusedByDatabase } from '../lib/batched-writer'
-import { ACTIVITY_ACTIONS, type ActivityAction, entriesPerHour } from './catalog'
+import { type ActivityAction, activityLabel, entriesPerHour } from './catalog'
 
 const MAX_TEXT_LENGTH = 200
 const MAX_LIST_LENGTH = 20
@@ -67,8 +67,14 @@ const entries = new BatchedWriter<Entry>({
 })
 
 let budgetHour = 0
-/** Entries this hour per organization, person and action, and the one that counts the rest. */
-const budgets = new Map<string, { used: number; countId: string | null }>()
+/**
+ * Entries this hour per organization, person and action, and those that count the rest: one for
+ * each outcome, so a refused attempt is never counted as something that happened.
+ */
+const budgets = new Map<
+  string,
+  { used: number; countIds: Partial<Record<ActivityOutcome, string>> }
+>()
 const lostIds = new Map<string, string>()
 /** Added to their entries with the next write of counts, by the id of the entry. */
 const unwrittenCounts = new Map<string, CountEntry>()
@@ -191,20 +197,22 @@ export function recordActivity(input: ActivityInput): void {
   }
   // Per action, so that many retries never hide something else the person did.
   const key = [entry.organizationId, entry.actorId, entry.action, limit].join('\n')
-  const budget = budgets.get(key) ?? setBounded(budgets, key, { used: 0, countId: null })
+  const budget = budgets.get(key) ?? setBounded(budgets, key, { used: 0, countIds: {} })
   if (budget.used < limit && entries.add(entry, entry.organizationId, true)) {
     budget.used += 1
     return
   }
   // Above the limit, or no place left: counted, but not listed one by one.
-  budget.countId ??= uuidv7()
-  addCount(budget.countId, {
+  const outcome = input.outcome ?? 'success'
+  budget.countIds[outcome] ??= uuidv7()
+  addCount(budget.countIds[outcome], {
     organizationId: entry.organizationId,
     source: entry.source,
     actorId: entry.actorId,
     actorName: entry.actorName,
     action: 'activity.limited' satisfies ActivityAction,
-    targetName: ACTIVITY_ACTIONS[input.action].label,
+    outcome,
+    targetName: activityLabel(input.action, outcome),
   })
 }
 
