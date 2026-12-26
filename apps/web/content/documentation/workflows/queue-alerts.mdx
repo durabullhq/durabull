@@ -21,9 +21,10 @@ Only final failures count. A failed attempt that BullMQ will retry does not. The
 
 ## Windows
 
-Windows can be 1 to 1440 minutes long. Counts are exact to about a minute for windows of up to 20
-minutes, and within 10% of the window's length beyond that: a 60-minute rule may include failures
-that are up to 66 minutes old.
+Windows can be 1 to 1440 minutes long. A failure belongs to the poll that first saw it, so with the
+default poll a window of M minutes adds up the last M polls. Windows of more than 20 minutes can
+include failures that are up to 10% older: up to 66 minutes for a 60-minute rule. If you poll less
+often than the window is long, the rule counts the failures since the last poll.
 
 A failure stays in the window until it is too old, so an incident opened by a burst of failures
 stays open for up to the length of the window after the last one.
@@ -34,8 +35,11 @@ stays open for up to the length of the window after the last one.
   for it.
 - **One long job is a stall** if nothing else finishes in the meantime. Choose a time that is longer
   than your longest job takes.
-- **Paused and rate limited queues** are not stalled. The time starts again when they resume.
-- **Delayed jobs** and parents that wait for their children are not due, so they do not count as work.
+- **Paused and rate limited queues** are not stalled. The time starts again when they resume. This
+  covers a global rate limit and `rateLimit()`. A limit set only in the worker's `limiter` option is
+  unknown to Durabull, so choose a time longer than its `duration`.
+- **Prioritized jobs** count as waiting, and so do **delayed jobs that are overdue** because no worker
+  picks them up. Delayed jobs that are not due and parents that wait for their children do not.
 - A queue that was empty gets the full time from the moment work arrives.
 
 Before a stalled rule fires, Durabull checks the queue's BullMQ event stream for finished jobs. This
@@ -92,9 +96,12 @@ resolves an open incident, and **Run live test** shows **Unavailable**. This hap
 
 - For up to one window after a rule is created, because the queue has not been watched long enough. A
   failure threshold can fire earlier, as soon as enough failures were seen.
-- After the monitor was not running for a while. Failures from such a gap count only in windows that
-  contain the whole gap. A stalled rule starts its time again if the gap was longer than five minutes.
+- After the monitor was not running for a while, if the failures from that time could make a
+  difference and the event stream no longer shows when they happened. A stalled rule starts its time
+  again if the gap was longer than five minutes.
 - If the queue produces so many events that its event stream no longer covers what has to be checked.
+- For stalled rules, if the queue keeps no events at all (`streams.events.maxLen: 0`) and its workers
+  collect no metrics. Such a rule never decides, so turn on one of the two.
 
 - If Redis does not answer, or does not allow what a rule needs.
 
@@ -108,12 +115,20 @@ Rules work without [BullMQ metrics](/documentation/workflows/bullmq-native-metri
 job counts. Those counts miss jobs that are gone again before the next poll. Configure
 `metrics.maxDataPoints` on **every** worker of the queue if:
 
-- Workers use `removeOnFail: true` or keep only a few failed jobs. Without metrics, a failure
-  threshold or rate rule cannot see those failures.
+- Workers use `removeOnFail: true`. Without metrics, a failure threshold or rate rule cannot see those
+  failures and stays quiet. Keeping the last few failed jobs (`removeOnFail: { count: 100 }`) is
+  enough: if more jobs than that fail between two polls, Durabull looks them up in the event stream.
 - Failure rate rules watch a busy queue. Without metrics, completed jobs are counted from the event
   stream, which holds about 10,000 events (roughly 2,500 jobs) by default.
 
 With metrics, rules also know the last hour from before they were created.
+
+## Many Queues at Once
+
+A rule for all queues can fire on many of them in the same minute. Every queue gets its own incident,
+but each channel receives at most four messages per rule and poll: one each for the first three
+queues, and one that names the others. That last message belongs to the incident of the queue it
+names first, and shows as resolved when that queue recovers. Follow the others in Durabull.
 
 ## Changed in December 2026
 

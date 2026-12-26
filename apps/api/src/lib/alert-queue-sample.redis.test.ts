@@ -8,7 +8,7 @@ import type { AlertRule } from '@durabull/dal'
 import { Queue, Worker, type WorkerOptions } from 'bullmq'
 import { Redis } from 'ioredis'
 import { evaluateRule, planHistory, type QueueSnapshot } from './alert-evaluator'
-import { countInWindow, MINUTE_MS, type QueueHistory } from './alert-history'
+import { countInWindow, MINUTE_MS, type QueueHistory, toSecond } from './alert-history'
 import { confirmWithEvents, createScanBudget, readQueueSnapshot } from './alert-queue-sample'
 
 const url = process.env.DURABULL_TEST_REDIS_URL
@@ -63,14 +63,18 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
 
   /** The totals have not moved for `since` minutes, as the monitor would remember it. */
   async function check(rules: AlertRule[], since = 20, failed = 0) {
-    const sampled = await readQueueSnapshot(queue, queue.name, 'Redis')
+    const sampled = await readQueueSnapshot(queue, queue.name, 'Redis', {
+      plan: planHistory(rules),
+      newestFailure: null,
+    })
     const now = new Date()
-    const minute = Math.floor(now.getTime() / MINUTE_MS)
     const history: QueueHistory = {
       failuresFrom: now.getTime() - 60 * MINUTE_MS,
       completionsFrom: null,
-      buckets: failed ? [{ minute, failed, completed: 0 }] : [],
+      buckets: failed ? [{ at: toSecond(now.getTime()), failed, completed: 0 }] : [],
+      gap: null,
       metricCounts: { failed: 0, completed: 0 },
+      newestFailure: null,
       work: { since: now.getTime() - since * MINUTE_MS, known: true },
       scan: null,
     }
@@ -117,7 +121,7 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     await pastEvent(30, 'added')
     await work(600, { removeOnComplete: { count: 0 }, removeOnFail: { count: 0 } }, 10)
     const { count, results, calls } = await check([rate], 0, 60)
-    expect(count).toEqual({ failed: 60, completed: 540 })
+    expect(count).toMatchObject({ failed: 60, completed: 540 })
     expect(calls).toBeGreaterThan(1)
     expect(results[0]).toMatchObject({ triggered: false, available: true })
   })
@@ -142,6 +146,9 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     await queue.rateLimit(60_000)
     expect((await check([stalled])).results[0]).toMatchObject({ triggered: false, available: true })
     await queue.removeRateLimitKey()
+    expect((await check([stalled])).results[0]).toMatchObject({ triggered: true })
+    // The counter of a worker's own limit does not say whether that limit is reached.
+    await redis.set(queue.keys.limiter ?? '', '3', 'PX', 60_000)
     expect((await check([stalled])).results[0]).toMatchObject({ triggered: true })
     // A limit that still has room does not explain the silence.
     await queue.setGlobalRateLimit(10, 60_000)
@@ -174,5 +181,84 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     const { calls, count } = await check([rate], 0, 60)
     expect(calls).toBeLessThanOrEqual(10)
     expect(count?.completed).toBe(2_475)
+  })
+
+  it('counts prioritized jobs and overdue delayed ones as waiting', async () => {
+    await pastEvent(30, 'added')
+    await queue.add('later', {}, { delay: 3_600_000 })
+    expect((await check([stalled])).snapshot.jobCounts.waiting).toBe(0)
+    await queue.add('soon', {}, { delay: 1 })
+    await Bun.sleep(20)
+    expect((await check([stalled])).snapshot.jobCounts.waiting).toBe(1)
+    await queue.add('first', {}, { priority: 2 })
+    const { snapshot, results } = await check([stalled])
+    expect(snapshot.jobCounts.waiting).toBe(1)
+    expect(results[0]).toMatchObject({ triggered: true })
+  })
+
+  it('counts new failures although the queue keeps only the last few', async () => {
+    const plan = planHistory([rule('failure_threshold', { count: 5, windowMinutes: 5 })])
+    const read = (newestFailure: number | null) =>
+      readQueueSnapshot(queue, queue.name, 'Redis', { plan, newestFailure })
+    expect((await read(null)).newFailures).toEqual({ count: 0, newest: 0 })
+    await work(12, { removeOnFail: { count: 5 }, concurrency: 1 }, 1)
+    const first = await read(0)
+    expect(first).toMatchObject({ jobCounts: { failed: 5 }, newFailures: { count: 5 } })
+    await Bun.sleep(5)
+    await work(3, { removeOnFail: { count: 5 }, concurrency: 1 }, 1)
+    const second = await read(first.newFailures?.newest ?? 0)
+    expect(second).toMatchObject({ jobCounts: { failed: 5 }, newFailures: { count: 3 } })
+    expect((await read(second.newFailures?.newest ?? 0)).newFailures?.count).toBe(0)
+  })
+
+  it('leaves events after the totals to the next poll', async () => {
+    await pastEvent(30, 'added')
+    const plan = planHistory([rate])
+    const readAt = Date.now()
+    await Bun.sleep(20)
+    await work(5, {}, 1)
+    const now = new Date()
+    const earlier = toSecond(now.getTime() - 5 * MINUTE_MS)
+    const history: QueueHistory = {
+      failuresFrom: now.getTime() - 60 * MINUTE_MS,
+      completionsFrom: null,
+      buckets: [{ at: earlier, failed: 20, completed: 0 }],
+      gap: null,
+      metricCounts: { failed: 0, completed: 0 },
+      newestFailure: null,
+      work: null,
+      scan: null,
+    }
+    const sampled = await readQueueSnapshot(queue, queue.name, 'Redis')
+    const confirmed = await confirmWithEvents(
+      queue,
+      { ...sampled, readAt, history },
+      [rate],
+      now,
+      plan,
+      createScanBudget()
+    )
+    expect(confirmed.history?.buckets).toEqual([{ at: earlier, failed: 20, completed: 0 }])
+  })
+
+  it('reads less at once if the entries are large', async () => {
+    await pastEvent(30, 'added')
+    for (let index = 0; index < 200; index += 1) {
+      await redis.xadd(
+        queue.keys.events ?? '',
+        '*',
+        'event',
+        'completed',
+        'returnvalue',
+        'x'.repeat(100_000)
+      )
+    }
+    const started = performance.now()
+    const { calls, count } = await check([rate], 0, 60)
+    console.log(
+      `200 entries of 100 KB: ${calls} calls, ${(performance.now() - started) / calls} ms each`
+    )
+    expect(calls).toBeGreaterThan(5)
+    expect(count?.completed).toBeGreaterThan(150)
   })
 })

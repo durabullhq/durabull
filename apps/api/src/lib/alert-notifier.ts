@@ -117,12 +117,17 @@ export async function dispatchAlertNotification(
   ruleName: string,
   options?: Pick<ProcessAlertDeliveriesOptions, 'background'>
 ): Promise<void> {
-  const deliveries = await Promise.all(
+  await alertDeliveryRepository.enqueueMany(await buildDeliveryInputs(channels, event))
+  await processAlertDeliveries(event, connection, ruleName, options)
+}
+
+export function buildDeliveryInputs(
+  channels: NotificationChannel[],
+  event: Pick<AlertEvent, 'id' | 'organizationId'>
+) {
+  return Promise.all(
     channels.map((channel) => buildDeliveryInput(channel, event.id, event.organizationId))
   )
-
-  await alertDeliveryRepository.enqueueMany(deliveries)
-  await processAlertDeliveries(event, connection, ruleName, options)
 }
 
 async function buildDeliveryInput(
@@ -206,6 +211,8 @@ export async function processAlertDeliveries(
         })
       )
     )
+    // Its message would have announced other incidents too.
+    await alertEventRepository.releaseAnnouncedWith(event)
     return
   }
 

@@ -19,6 +19,7 @@ import {
 import { env } from '@durabull/env'
 import type { Queue } from 'bullmq'
 import { isBillingEnabled } from '../billing/config'
+import { AnnouncementLimit } from './alert-announcements'
 import {
   type AlertEvaluation,
   type CursorState,
@@ -27,7 +28,13 @@ import {
   planHistory,
   type QueueSnapshot,
 } from './alert-evaluator'
-import { advanceHistory, restoreHistory, serializeHistory } from './alert-history'
+import {
+  advanceHistory,
+  historySource,
+  lastScanAt,
+  restoreHistory,
+  serializeHistory,
+} from './alert-history'
 import {
   dispatchAlertNotification,
   type NotificationChannel,
@@ -646,9 +653,21 @@ async function processConnection(
     const queueNames = getUniqueQueueNames(queueRules, discoveredQueueNames)
     if (queueNames.length === 0) return
 
+    const source = historySource(connection)
+    for (const [queueName, row] of cursorMap) {
+      const stored = restoreHistory(objectValue(row.lastMetricsSnapshot)?.history)
+      // Written before the connection was changed, or by a poll that was still under way then.
+      if (stored?.source && stored.source !== source) cursorMap.delete(queueName)
+    }
+    // Reading events is limited per poll, so those who have waited longest for it go first.
+    const scannedAt = (queueName: string) =>
+      lastScanAt(objectValue(cursorMap.get(queueName)?.lastMetricsSnapshot)?.history)
+    queueNames.sort((a, b) => scannedAt(a) - scannedAt(b))
+
     const quietObservations: QuietObservation[] = []
     const scanBudget = createScanBudget()
     const workerNames = createWorkerNames()
+    const announcements = new AnnouncementLimit()
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
       const queue = await getQueue(
@@ -689,12 +708,13 @@ async function processConnection(
               cursorRow.lastCheckedAt,
               queueName,
               cursorRow.lastObservationToken,
-              activeScopes
+              activeScopes,
+              announcements
             )
           }
         }
 
-        const source = objectValue(cursorRow.lastMetricsSnapshot) ?? {}
+        const pending = objectValue(cursorRow.lastMetricsSnapshot) ?? {}
         const replayedCursor = await alertCheckCursorRepository.upsert({
           connectionId,
           queueName,
@@ -702,7 +722,7 @@ async function processConnection(
           observationToken: cursorRow.lastObservationToken,
           lastFailedCount: pendingSnapshot?.jobCounts.failed ?? cursorRow.lastFailedCount,
           lastCompletedCount: pendingSnapshot?.jobCounts.completed ?? cursorRow.lastCompletedCount,
-          lastMetricsSnapshot: { ...source, evaluationApplied: true },
+          lastMetricsSnapshot: { ...pending, evaluationApplied: true },
         })
         if (
           replayedCursor.lastCheckedAt.getTime() !== cursorRow.lastCheckedAt.getTime() ||
@@ -722,8 +742,11 @@ async function processConnection(
       const applicableRules = queueRules.filter((rule) => isRuleApplicableToQueue(rule, queueName))
       const replayableRules = applicableRules.filter((rule) => rule.type !== 'job_failed')
       const plan = planHistory(replayableRules)
-
-      let sampled = await readQueueSnapshot(queue, queueName, connection.name)
+      const previous = restoreHistory(objectValue(cursorRow?.lastMetricsSnapshot)?.history)
+      let sampled = await readQueueSnapshot(queue, queueName, connection.name, {
+        plan,
+        newestFailure: previous?.newestFailure ?? null,
+      })
       if (plan.signals) {
         const { waiting } = sampled.jobCounts
         const signals = await readQueueSignals(queue, plan.signals, waiting, workerNames)
@@ -736,12 +759,13 @@ async function processConnection(
       let snapshot = sampled
       if (replayableRules.length > 0) {
         const history = advanceHistory({
-          previous: restoreHistory(objectValue(cursorRow?.lastMetricsSnapshot)?.history),
+          previous,
           cursor,
           snapshot: sampled,
           capturedAt,
           plan,
           pollIntervalMs: getPollIntervalMs(),
+          source,
         })
         snapshot = await confirmWithEvents(
           queue,
@@ -819,7 +843,8 @@ async function processConnection(
             capturedAt,
             queueName,
             observationToken,
-            activeScopes
+            activeScopes,
+            announcements
           )
         }
 
@@ -840,6 +865,9 @@ async function processConnection(
       await processWithConcurrency(queueNames, MAX_CONCURRENT_QUEUES, processQueue)
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
+      if (mayContinueBackgroundWork()) {
+        await announcements.sendSummaries(connection, markLegacyNotificationSentIfComplete)
+      }
     }
   } catch (error) {
     console.error(`[alert-monitor] Connection ${connectionId} failed:`, describeMonitorError(error))
@@ -850,7 +878,11 @@ async function processRedisHealthRules(
   connection: RedisConnection,
   rules: AlertRule[],
   cursorMap: Map<string, MonitorCursorRow>,
-  options: { persistHistory?: boolean; shareClient?: boolean; activeScopes?: Set<string> } = {}
+  options: {
+    persistHistory?: boolean
+    shareClient?: boolean
+    activeScopes?: Map<string, boolean>
+  } = {}
 ): Promise<void> {
   try {
     let cursor = cursorMap.get(REDIS_HEALTH_CURSOR_SCOPE)
@@ -1013,7 +1045,8 @@ async function evaluateAndMaybeAlert(
   capturedAt?: Date,
   cursorScope?: string,
   observationToken?: string,
-  activeScopes?: Set<string>
+  activeScopes?: Map<string, boolean>,
+  announcements?: AnnouncementLimit
 ): Promise<void> {
   const evaluation = evaluateRule(rule, snapshot, cursor, capturedAt)
 
@@ -1025,19 +1058,24 @@ async function evaluateAndMaybeAlert(
     capturedAt,
     cursorScope,
     observationToken,
-    activeScopes
+    activeScopes,
+    announcements
   )
 }
 
-/** Nothing to report and nothing open to resolve: the usual case, which needs no queries. */
+/**
+ * Nothing changes: no incident is open or due, or it is open and its messages are on their way.
+ * This is the usual case, which needs no queries.
+ */
 function isUneventful(
   rule: AlertRule,
   eventScope: string,
   evaluation: AlertEvaluation,
-  activeScopes: Set<string>
+  activeScopes: Map<string, boolean>
 ): boolean {
   if (evaluation.available === false) return true
-  return !evaluation.triggered && !activeScopes.has(`${rule.id}:${eventScope}`)
+  const announced = activeScopes.get(`${rule.id}:${eventScope}`)
+  return evaluation.triggered ? announced === true : announced === undefined
 }
 
 async function processAlertEvaluation(
@@ -1049,11 +1087,12 @@ async function processAlertEvaluation(
   cursorScope?: string,
   observationToken?: string,
   /** Open incidents of this poll's rules, see `findActiveFiringScopes`. */
-  activeScopes?: Set<string>
+  activeScopes?: Map<string, boolean>,
+  announcements?: AnnouncementLimit
 ): Promise<void> {
   if (activeScopes) {
     if (isUneventful(rule, eventScope, evaluation, activeScopes)) return
-    if (evaluation.triggered) activeScopes.add(`${rule.id}:${eventScope}`)
+    if (evaluation.triggered) activeScopes.set(`${rule.id}:${eventScope}`, false)
   }
 
   const currentRule = await alertRuleRepository.findById(rule.id, rule.organizationId)
@@ -1096,6 +1135,7 @@ async function processAlertEvaluation(
   if (activeEvent) {
     // Announced everywhere; the delivery sweep takes care of manual retries.
     if (activeEvent.notificationSentAt) return
+    if (announcements && !announcements.admit(rule, activeEvent)) return
     try {
       await resumeAlertNotification(activeEvent, rule, connection)
       await markLegacyNotificationSentIfComplete(activeEvent.id)
@@ -1177,6 +1217,9 @@ async function processAlertEvaluation(
 
   if (staleRule || !event) return
 
+  if (created) console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
+  if (announcements && !event.notificationSentAt && !announcements.admit(rule, event)) return
+
   if (!created) {
     try {
       await resumeAlertNotification(event, rule, connection)
@@ -1186,8 +1229,6 @@ async function processAlertEvaluation(
     }
     return
   }
-
-  console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
 
   const channels = (rule.notificationChannels ?? []) as NotificationChannel[]
   if (channels.length === 0) return

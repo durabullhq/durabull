@@ -3,10 +3,11 @@
  * over its whole window. Redis only offers totals that also go down (jobs are removed, retried and
  * cleaned), and BullMQ's per-minute metrics exist only if the customer turned them on.
  *
- * It is stored in the queue's cursor on every poll, so it is kept small: only minutes in which
- * something finished, in buckets that grow with age (one minute up to 20 minutes back, then at
- * most a tenth of their age).
+ * It is stored in the queue's cursor on every poll, so it is kept small: only polls in which
+ * something finished, in buckets that grow with age (one poll or minute up to 20 minutes back, then
+ * at most a tenth of their age).
  */
+import { createHash } from 'node:crypto'
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
 import {
   advanceSignals,
@@ -19,37 +20,55 @@ import {
 export const MINUTE_MS = 60_000
 /** The longest window the rule form allows. */
 export const MAX_WINDOW_MINUTES = 1440
-/** Beyond this, a change since the last poll can no longer be said to have happened just now. */
-const MAX_FRESH_SAMPLE_MS = 90_000
+/** Beyond this, or one and a half poll intervals, nobody knows when in between a job finished. */
+const MIN_GAP_MS = 90_000
 /** Work seen before and after a longer gap need not be the same work. */
 const MIN_WORK_GAP_MS = 5 * MINUTE_MS
 /** An older scan is not continued: reading again from the start of the window costs the same. */
 const MAX_SCAN_AGE_MS = 15 * MINUTE_MS
+/**
+ * Polls are never exactly a minute apart. What belongs to a window is decided at half a minute, so
+ * that a window of W minutes always takes W polls and not sometimes one more.
+ */
+const HALF_MINUTE_MS = MINUTE_MS / 2
 const MAX_STORED_BUCKETS = 400
 
-/** `minute` is the newest minute the bucket covers, in minutes since the epoch. */
+/** Jobs that finished in about the minute (or longer, for old buckets) up to `at`, in ms. */
 export interface FinishedBucket {
-  minute: number
+  at: number
   failed: number
   completed: number
 }
 
 export interface QueueHistory {
-  /** From when on every failure the counters showed is in `buckets`. */
+  /** From when on every failure the counters showed is in `buckets` or `gap`. */
   failuresFrom: number
   /** From when on metrics counted the completions too. Only kept for failure rate rules. */
   completionsFrom: number | null
   /** Oldest first. */
   buckets: FinishedBucket[]
+  /**
+   * Jobs that finished while nobody looked, at an unknown time in between. `lossy` if there were
+   * also failures that nobody can count, because the queue keeps only its last few failed jobs.
+   */
+  gap: { from: number; to: number; failed: number; completed: number; lossy: boolean } | null
   /** BullMQ's lifetime counts, which removing jobs does not lower. Zero without metrics. */
   metricCounts: { failed: number; completed: number }
+  /** When the newest failed job seen so far finished, by the worker's clock. Null if unknown. */
+  newestFailure: number | null
   /**
    * `since` is when a job last finished or work arrived. If that is not `known`, it is only when
-   * we began to watch. Null if no stalled rule needs it.
+   * we began to watch. `held` if the queue was paused or rate limited when last asked. Null if no
+   * stalled rule needs it.
    */
-  work: 'idle' | { since: number; known: boolean } | null
-  /** The stretch for which the queue's event stream was read completely. */
-  scan: { from: number; to: number; trimmed: boolean } | null
+  work: 'idle' | { since: number; known: boolean; held?: boolean } | null
+  /**
+   * The stretch for which the queue's event stream was read completely, by the poll at `to`. Its
+   * totals were read at `until`, and later events are left to the next poll.
+   */
+  scan: { from: number; to: number; until: number; trimmed: boolean; empty: boolean } | null
+  /** Tells apart the Redis servers and prefixes a connection has pointed to. */
+  source?: string
   /** Only kept for the rules in `alert-signals.ts`. */
   signals?: SignalHistory
 }
@@ -66,51 +85,53 @@ export interface EventScan {
   /** Paused or rate limited: nothing is supposed to finish. */
   held: boolean
   from: number
+  /** Events after this are not in `buckets`. */
+  until: number
   /** The stream no longer reaches back to where the scan should have ended. */
   trimmed: boolean
+  /** The queue keeps no events at all. */
+  empty: boolean
   newestFinishAt: number | null
   /** False if the scan ended at the newest finished job, so older ones were not counted. */
   counted: boolean
   buckets: FinishedBucket[]
 }
 
-export const minuteOf = (time: number): number => Math.floor(time / MINUTE_MS)
 const increase = (now: number, before: number): number => Math.max(0, now - before)
+/** Buckets are stored to the second. */
+export const toSecond = (time: number): number => Math.floor(time / 1_000) * 1_000
 
-/** First minute that a window ending at `now` touches. */
-export function firstMinuteOfWindow(now: number, windowMinutes: number): number {
-  return minuteOf(now - windowMinutes * MINUTE_MS)
-}
-
-function addTo(buckets: FinishedBucket[], minute: number, failed: number, completed: number) {
+function addTo(buckets: FinishedBucket[], at: number, failed: number, completed: number) {
   if (failed === 0 && completed === 0) return
-  const same = buckets.find((bucket) => bucket.minute === minute)
+  const same = buckets.find((bucket) => bucket.at === at)
   if (same) {
     same.failed += failed
     same.completed += completed
     return
   }
-  buckets.push({ minute, failed, completed })
-  buckets.sort((a, b) => a.minute - b.minute)
+  buckets.push({ at, failed, completed })
+  buckets.sort((a, b) => a.at - b.at)
 }
 
-/** Powers of two, so that a bucket never has to be split when it grows. */
-function bucketWidth(ageMinutes: number): number {
+/** Minutes, in powers of two, so that a bucket never has to be split when it grows. */
+function bucketWidth(ageMs: number): number {
   let width = 1
-  while (width * 2 <= ageMinutes / 10) width *= 2
+  while (width * 2 <= ageMs / MINUTE_MS / 10) width *= 2
   return width
 }
 
 function compact(buckets: FinishedBucket[], now: number, windowMinutes: number) {
-  const first = firstMinuteOfWindow(now, windowMinutes)
-  const nowMinute = minuteOf(now)
   const kept: FinishedBucket[] = []
   // Newest first: a bucket joins the next newer one while both fit the width of its age.
   for (const bucket of [...buckets].reverse()) {
-    if (bucket.minute < first || (bucket.failed === 0 && bucket.completed === 0)) continue
+    if (bucket.at <= now - windowMinutes * MINUTE_MS) continue
+    if (bucket.failed === 0 && bucket.completed === 0) continue
     const newer = kept.at(-1)
-    const width = newer ? bucketWidth(nowMinute - newer.minute) : 1
-    if (newer && Math.floor(newer.minute / width) === Math.floor(bucket.minute / width)) {
+    const width = newer ? bucketWidth(now - newer.at) : 1
+    const slot = (at: number) => Math.floor(at / (width * MINUTE_MS))
+    // Two polls a minute apart can fall into the same minute of the clock. They stay apart.
+    const near = newer && (width > 1 || newer.at - bucket.at < HALF_MINUTE_MS)
+    if (newer && near && slot(newer.at) === slot(bucket.at)) {
       newer.failed += bucket.failed
       newer.completed += bucket.completed
     } else {
@@ -128,6 +149,7 @@ export function advanceHistory(options: {
   capturedAt: Date
   plan: HistoryPlan
   pollIntervalMs?: number
+  source?: string
 }): QueueHistory {
   const { cursor, snapshot, plan } = options
   const now = options.capturedAt.getTime()
@@ -142,7 +164,7 @@ export function advanceHistory(options: {
     completed: snapshot.completedMetrics.count,
   }
 
-  // Both sources can only miss jobs, never invent them, so the larger one is nearer the truth.
+  // Every source can only miss jobs, never invent them, so the largest is nearest the truth.
   // A total that went down says nothing and counts as zero.
   let failed = 0
   let completed = 0
@@ -157,20 +179,38 @@ export function advanceHistory(options: {
       increase(metricCounts.completed, previous.metricCounts.completed)
     )
   }
+  const recent = previous ? (snapshot.newFailures?.count ?? 0) : 0
+  // All failed jobs the queue kept are new, yet its total did not grow by as many: older ones had
+  // to make room (`removeOnFail: { count }`), and some of the new ones may have had to as well.
+  const lossy = recent > failed && recent >= snapshot.jobCounts.failed
+  failed = Math.max(failed, recent)
+  const finished = failed + completed > 0
 
   const watchedFrom = before ? before.lastCheckedAt.getTime() : now
   const windowStart = now - plan.failureMinutes * MINUTE_MS
+  const pollIntervalMs = options.pollIntervalMs ?? 0
   const hadMetrics = previous && previous.metricCounts.failed + previous.metricCounts.completed > 0
   let buckets: FinishedBucket[] = []
+  let gap: QueueHistory['gap'] = null
   if (plan.failureMinutes > 0) {
+    if (!plan.countCompletions) completed = 0
     buckets = (previous?.buckets ?? []).map((bucket) => ({
       ...bucket,
       completed: plan.countCompletions ? bucket.completed : 0,
     }))
-    // After a gap in the monitoring nobody knows when these jobs finished. Dating them to the
-    // start of the gap counts them only in windows that contain all of it.
-    const at = elapsed !== null && elapsed > MAX_FRESH_SAMPLE_MS ? watchedFrom : now
-    addTo(buckets, minuteOf(at), failed, plan.countCompletions ? completed : 0)
+    gap = previous?.gap && previous.gap.to > windowStart ? previous.gap : null
+    const inGap = (elapsed ?? 0) > Math.max(MIN_GAP_MS, 1.5 * pollIntervalMs)
+    if (lossy || (inGap && finished)) {
+      // One stretch is enough: joining two can only leave more undecided, not decide wrongly.
+      gap = {
+        from: Math.min(gap?.from ?? watchedFrom, watchedFrom),
+        to: now,
+        failed: (gap?.failed ?? 0) + (inGap ? failed : 0),
+        completed: (gap?.completed ?? 0) + (inGap ? completed : 0),
+        lossy: lossy || gap?.lossy === true,
+      }
+    }
+    if (!inGap) addTo(buckets, toSecond(now), failed, completed)
     buckets = compact(buckets, now, plan.failureMinutes)
   }
 
@@ -181,17 +221,14 @@ export function advanceHistory(options: {
       ? Math.max((hadMetrics && previous?.completionsFrom) || now, windowStart)
       : null,
     buckets,
+    gap,
     metricCounts,
+    newestFailure: snapshot.newFailures?.newest ?? previous?.newestFailure ?? null,
     work: plan.trackWork
-      ? advanceWork(
-          previous?.work ?? null,
-          snapshot,
-          now,
-          failed + completed > 0,
-          (elapsed ?? 0) <= maxGapMs
-        )
+      ? advanceWork(previous?.work ?? null, snapshot, now, finished, (elapsed ?? 0) <= maxGapMs)
       : null,
     scan: previous?.scan && now - previous.scan.to <= MAX_SCAN_AGE_MS ? previous.scan : null,
+    ...(options.source ? { source: options.source } : {}),
     ...(plan.signals
       ? {
           signals: advanceSignals({
@@ -199,7 +236,7 @@ export function advanceHistory(options: {
             previousAt: before?.lastCheckedAt.getTime() ?? null,
             plan: plan.signals,
             signals: snapshot.signals,
-            finished: failed + completed > 0,
+            finished,
             now,
             maxGapMs,
           }),
@@ -229,26 +266,52 @@ export function applyEventScan(
   now: number,
   plan: HistoryPlan
 ): QueueHistory {
-  let { work, buckets, failuresFrom } = history
+  let { work, buckets, gap, failuresFrom } = history
   if (work !== null && work !== 'idle') {
-    if (scan.held) work = { since: now, known: true }
-    else if (scan.newestFinishAt !== null && scan.newestFinishAt > work.since) {
+    if (scan.held) work = { since: now, known: true, held: true }
+    else if (work.held) {
+      // It has resumed since the last poll, and gets its full time from here.
+      work = { since: now, known: true }
+    } else if (scan.newestFinishAt !== null && scan.newestFinishAt > work.since) {
       work = { since: Math.min(scan.newestFinishAt, now), known: true }
     }
   }
 
   if (scan.counted && plan.failureMinutes > 0) {
-    // Minutes the stream covers in full are replaced: a poll dates jobs up to a minute late, so
-    // adding the two up would count them twice.
-    const firstFull = Math.ceil(scan.from / MINUTE_MS)
-    buckets = buckets.filter((bucket) => bucket.minute < firstFull).map((b) => ({ ...b }))
-    for (const { minute, failed, completed } of scan.buckets) {
-      if (minute >= firstFull) {
-        addTo(buckets, minute, failed, plan.countCompletions ? completed : 0)
-      }
+    // Polls that the stream covers are replaced: adding the two up would count jobs twice. The
+    // oldest may reach back further than the stream was read, so it keeps the larger number.
+    const covered = scan.from + Math.min(HALF_MINUTE_MS, (now - scan.from) / 2)
+    const replaced = buckets.filter((bucket) => bucket.at > covered)
+    buckets = buckets.filter((bucket) => bucket.at <= covered).map((bucket) => ({ ...bucket }))
+    let found = scan.buckets
+    const oldest = replaced[0]
+    if (oldest) {
+      const same = countUntil(found, oldest.at + HALF_MINUTE_MS)
+      found = found.filter((bucket) => bucket.at > oldest.at + HALF_MINUTE_MS)
+      addTo(
+        buckets,
+        oldest.at,
+        Math.max(oldest.failed, same.failed),
+        Math.max(oldest.completed, same.completed)
+      )
     }
+    for (const bucket of found) addTo(buckets, bucket.at, bucket.failed, bucket.completed)
+    if (!plan.countCompletions) for (const bucket of buckets) bucket.completed = 0
     buckets = compact(buckets, now, plan.failureMinutes)
     failuresFrom = Math.min(failuresFrom, scan.from)
+
+    if (gap && gap.to > scan.from) {
+      const dated = countUntil(scan.buckets, gap.to)
+      gap =
+        gap.from >= scan.from
+          ? null
+          : {
+              ...gap,
+              to: scan.from,
+              failed: increase(gap.failed, dated.failed),
+              completed: increase(gap.completed, dated.completed),
+            }
+    }
   }
 
   // A continued scan extends the stretch already read, unless the stream lost its beginning.
@@ -260,54 +323,94 @@ export function applyEventScan(
     ...history,
     work,
     buckets,
+    gap,
     failuresFrom,
     scan: {
       from,
       to: now,
+      until: scan.until,
       trimmed: scan.trimmed || (scan.counted && history.scan?.trimmed === true),
+      empty: scan.empty,
     },
   }
 }
 
-export function countInWindow(
-  history: QueueHistory,
-  now: number,
-  windowMinutes: number
-): { failed: number; completed: number } {
-  const first = firstMinuteOfWindow(now, windowMinutes)
+function countUntil(buckets: FinishedBucket[], time: number) {
   let failed = 0
   let completed = 0
-  for (const bucket of history.buckets) {
-    if (bucket.minute < first) continue
+  for (const bucket of buckets) {
+    if (bucket.at > time) continue
     failed += bucket.failed
     completed += bucket.completed
   }
   return { failed, completed }
 }
 
+/**
+ * Jobs that certainly finished in the window. `failedAtMost` adds those that may have, which is
+ * infinite if some cannot be counted; `partial` tells that there are any such jobs.
+ */
+export function countInWindow(
+  history: QueueHistory,
+  now: number,
+  windowMinutes: number
+): { failed: number; completed: number; failedAtMost: number; partial: boolean } {
+  const start = now - windowMinutes * MINUTE_MS
+  let failed = 0
+  let completed = 0
+  for (const bucket of history.buckets) {
+    if (bucket.at <= start + HALF_MINUTE_MS) continue
+    failed += bucket.failed
+    completed += bucket.completed
+  }
+  const { gap } = history
+  if (!gap || gap.to <= start + HALF_MINUTE_MS) {
+    return { failed, completed, failedAtMost: failed, partial: false }
+  }
+  const contained = gap.from >= start - HALF_MINUTE_MS
+  if (contained) {
+    failed += gap.failed
+    completed += gap.completed
+  }
+  return {
+    failed,
+    completed,
+    failedAtMost: gap.lossy ? Number.POSITIVE_INFINITY : contained ? failed : failed + gap.failed,
+    partial: gap.lossy || !contained,
+  }
+}
+
 /** Short keys and flat numbers: this travels to Postgres and back for every queue and poll. */
 export function serializeHistory(history: QueueHistory): Record<string, unknown> {
   let last = 0
-  const { work, scan, metricCounts } = history
+  const { work, scan, gap, metricCounts } = history
   return {
-    v: 1,
+    v: 2,
     f: history.failuresFrom,
     ...(history.completionsFrom === null ? {} : { c: history.completionsFrom }),
     ...(history.buckets.length === 0
       ? {}
       : {
-          // Minutes since the bucket before, failures, completions.
+          // Seconds since the bucket before, failures, completions.
           b: history.buckets.flatMap((bucket) => {
-            const step = bucket.minute - last
-            last = bucket.minute
+            const second = bucket.at / 1_000
+            const step = second - last
+            last = second
             return [step, bucket.failed, bucket.completed]
           }),
         }),
+    ...(gap ? { g: [gap.from, gap.to, gap.failed, gap.completed, gap.lossy ? 1 : 0] } : {}),
     ...(metricCounts.failed || metricCounts.completed
       ? { m: [metricCounts.failed, metricCounts.completed] }
       : {}),
-    ...(work === null ? {} : { w: work === 'idle' ? 0 : [work.since, work.known ? 1 : 0] }),
-    ...(scan ? { s: [scan.from, scan.to, scan.trimmed ? 1 : 0] } : {}),
+    ...(history.newestFailure === null ? {} : { n: history.newestFailure }),
+    ...(work === null
+      ? {}
+      : { w: work === 'idle' ? 0 : [work.since, (work.known ? 1 : 0) + (work.held ? 2 : 0)] }),
+    ...(scan
+      ? { s: [scan.from, scan.to, scan.until, (scan.trimmed ? 1 : 0) + (scan.empty ? 2 : 0)] }
+      : {}),
+    ...(history.source ? { h: history.source } : {}),
     ...(history.signals ? { q: serializeSignals(history.signals) } : {}),
   }
 }
@@ -320,28 +423,77 @@ function numbers(value: unknown, length?: number): number[] | null {
 /** Null for rows without a history, or with one this release cannot read: watching starts anew. */
 export function restoreHistory(value: unknown): QueueHistory | null {
   if (typeof value !== 'object' || value === null) return null
-  const source = value as Record<string, unknown>
-  if (source.v !== 1 || typeof source.f !== 'number') return null
-  const flat = numbers(source.b ?? [])
+  const stored = value as Record<string, unknown>
+  if (stored.v !== 2 || typeof stored.f !== 'number') return null
+  const flat = numbers(stored.b ?? [])
   if (!flat || flat.length % 3 !== 0 || flat.length > MAX_STORED_BUCKETS * 3) return null
 
   const buckets: FinishedBucket[] = []
-  let minute = 0
+  let second = 0
   for (let index = 0; index < flat.length; index += 3) {
-    minute += flat[index] ?? 0
-    buckets.push({ minute, failed: flat[index + 1] ?? 0, completed: flat[index + 2] ?? 0 })
+    second += flat[index] ?? 0
+    buckets.push({
+      at: second * 1_000,
+      failed: flat[index + 1] ?? 0,
+      completed: flat[index + 2] ?? 0,
+    })
   }
-  const metrics = numbers(source.m, 2)
-  const work = numbers(source.w, 2)
-  const scan = numbers(source.s, 3)
-  const signals = restoreSignals(source.q)
+  const [gapFrom = 0, gapTo = 0, gapFailed = 0, gapCompleted = 0, lossy = 0] =
+    numbers(stored.g, 5) ?? []
+  const metrics = numbers(stored.m, 2)
+  const work = numbers(stored.w, 2)
+  const [scanFrom = 0, scanTo = 0, until = 0, flags = 0] = numbers(stored.s, 4) ?? []
+  const signals = restoreSignals(stored.q)
   return {
-    failuresFrom: source.f,
-    completionsFrom: typeof source.c === 'number' ? source.c : null,
+    failuresFrom: stored.f,
+    completionsFrom: typeof stored.c === 'number' ? stored.c : null,
     buckets,
+    gap: gapTo
+      ? {
+          from: gapFrom,
+          to: gapTo,
+          failed: gapFailed,
+          completed: gapCompleted,
+          lossy: lossy === 1,
+        }
+      : null,
     metricCounts: { failed: metrics?.[0] ?? 0, completed: metrics?.[1] ?? 0 },
-    work: source.w === 0 ? 'idle' : work ? { since: work[0] ?? 0, known: work[1] === 1 } : null,
-    scan: scan ? { from: scan[0] ?? 0, to: scan[1] ?? 0, trimmed: scan[2] === 1 } : null,
+    newestFailure: typeof stored.n === 'number' ? stored.n : null,
+    work:
+      stored.w === 0
+        ? 'idle'
+        : work
+          ? {
+              since: work[0] ?? 0,
+              known: ((work[1] ?? 0) & 1) !== 0,
+              ...((work[1] ?? 0) & 2 ? { held: true } : {}),
+            }
+          : null,
+    scan: scanTo
+      ? { from: scanFrom, to: scanTo, until, trimmed: (flags & 1) !== 0, empty: (flags & 2) !== 0 }
+      : null,
+    ...(typeof stored.h === 'string' ? { source: stored.h } : {}),
     ...(signals ? { signals } : {}),
   }
+}
+
+/** When the event stream was last read for a stored history, 0 if never or long ago. */
+export function lastScanAt(stored: unknown): number {
+  const scan = (stored as { s?: unknown } | null | undefined)?.s
+  return Array.isArray(scan) && typeof scan[1] === 'number' ? scan[1] : 0
+}
+
+/**
+ * Identifies a connection's Redis and prefix, so that totals are never compared with those of
+ * another one. Login data is left out: a new password does not make it another Redis.
+ */
+export function historySource(connection: { url: string; prefix: string }): string {
+  let address = ''
+  try {
+    const { host, pathname } = new URL(connection.url)
+    address = `${host}${pathname}`
+  } catch {
+    // The prefix has to do.
+  }
+  return createHash('sha256').update(`${address} ${connection.prefix}`).digest('hex').slice(0, 8)
 }

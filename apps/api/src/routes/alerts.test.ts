@@ -223,7 +223,7 @@ describe('alerts routes', () => {
             info: async () => {
               throw denied
             },
-            durabullQueueSignals: async () => [Date.now(), 0, 0, 0, 9, 0, 0, []],
+            durabullQueueSignals: async () => [Date.now(), 0, 0, 9, 0, 0, []],
           }),
         }
       },

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from '
 import { randomUUID } from 'node:crypto'
 import { Queue, QueueEvents, Worker, type WorkerOptions } from 'bullmq'
 import { Redis } from 'ioredis'
+import { readQueueSnapshot } from './alert-queue-sample'
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
 import type { SignalPlan } from './alert-signals'
 
@@ -40,19 +41,17 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
   })
 
   const read = async (plan: Partial<SignalPlan> = {}, target = queue) => {
-    const { waiting = 0 } = await target.getJobCounts('waiting')
-    return readQueueSignals(
-      target,
-      {
-        workers: [{ minWorkers: 1, missingMinutes: 1, onlyWhenWaiting: true }],
-        backlogs: [],
-        graceMinutes: 10,
-        ...plan,
-      },
-      waiting,
-      createWorkerNames(),
-      true
-    )
+    const signals = {
+      workers: [{ minWorkers: 1, missingMinutes: 1, onlyWhenWaiting: true }],
+      backlogs: [],
+      graceMinutes: 10,
+      ...plan,
+    }
+    const { jobCounts } = await readQueueSnapshot(target, target.name, 'Redis', {
+      plan: { failureMinutes: 0, countCompletions: false, trackWork: false, signals },
+      newestFailure: null,
+    })
+    return readQueueSignals(target, signals, jobCounts.waiting, createWorkerNames(), true)
   }
   const work = (
     options: Partial<WorkerOptions> = {},

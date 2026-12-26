@@ -26,17 +26,11 @@ local time = rcall('TIME')
 local at = math.min(tonumber(ARGV[1]), tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
 local jobPrefix = ARGV[2]
 local paused = rcall('HEXISTS', KEYS[1], 'paused')
-local waiting = 0
-if paused == 0 then
-  -- Without a worker, nobody moves delayed jobs to the waiting ones when they are due.
-  waiting = rcall('ZCARD', KEYS[2])
-    + rcall('ZCOUNT', KEYS[3], '-inf', string.format('%.0f', (at + 1) * 4096 - 1))
-end
 
 local working = 0
 if ARGV[3] == '1' then
   -- The newest ones: those of a worker that died stay at the other end.
-  for _, id in ipairs(rcall('LRANGE', KEYS[4], 0, 4)) do
+  for _, id in ipairs(rcall('LRANGE', KEYS[3], 0, 4)) do
     if rcall('EXISTS', jobPrefix .. id .. ':lock') == 1 then working = 1 break end
   end
 end
@@ -45,7 +39,7 @@ local overdue, checked, unclear = {}, 0, 0
 if ARGV[4] ~= '' then
   local limit = tonumber(ARGV[5])
   local grace = tonumber(ARGV[4])
-  local entries = rcall('ZRANGEBYSCORE', KEYS[5], '(0', string.format('%.0f', at - grace),
+  local entries = rcall('ZRANGEBYSCORE', KEYS[4], '(0', string.format('%.0f', at - grace),
     'WITHSCORES', 'LIMIT', 0, limit)
   checked = #entries / 2
   for i = 1, #entries, 2 do
@@ -53,12 +47,12 @@ if ARGV[4] ~= '' then
     local id = entries[i]
     local due = tonumber(entries[i + 1])
     local dueText = string.format('%.0f', due)
-    local job = rcall('HMGET', KEYS[5] .. ':' .. id .. ':' .. dueText, 'timestamp', 'processedOn')
+    local job = rcall('HMGET', KEYS[4] .. ':' .. id .. ':' .. dueText, 'timestamp', 'processedOn')
     local started = tonumber(job[2] or '')
     local waits = job[1] and not started
     if not job[1] then
       -- Repeatable jobs of old versions have other ids, but can be told by the time they are due.
-      local ids = rcall('ZRANGEBYSCORE', KEYS[3], string.format('%.0f', due * 4096),
+      local ids = rcall('ZRANGEBYSCORE', KEYS[2], string.format('%.0f', due * 4096),
         string.format('%.0f', due * 4096 + 4095), 'LIMIT', 0, 10)
       for _, jobId in ipairs(ids) do
         if string.match(jobId, '^repeat:%x+:' .. dueText .. '$') then waits = true end
@@ -70,7 +64,7 @@ if ARGV[4] ~= '' then
       overdue[#overdue + 1] = 0
       overdue[#overdue + 1] = due
     else
-      local s = rcall('HMGET', KEYS[5] .. ':' .. id, 'ic', 'limit', 'endDate', 'every', 'pattern')
+      local s = rcall('HMGET', KEYS[4] .. ':' .. id, 'ic', 'limit', 'endDate', 'every', 'pattern')
       local endsAt = tonumber(s[3] or '')
       local pattern = s[5] or ''
       -- A strategy of the customer's own can end whenever it likes; cron patterns do not.
@@ -91,13 +85,12 @@ if ARGV[4] ~= '' then
     end
   end
 end
-return {at, paused, waiting, working, tonumber(rcall('GET', KEYS[6]) or '0'), checked, unclear, overdue}
+return {at, paused, working, tonumber(rcall('GET', KEYS[5]) or '0'), checked, unclear, overdue}
 `
 
 type SignalsReply = [
   at: number,
   paused: number,
-  waiting: number,
   working: number,
   added: number,
   checked: number,
@@ -164,7 +157,7 @@ export function countWorkerNames(list: string): Map<string, number> {
 export async function readQueueSignals(
   queue: SignalQueue,
   plan: SignalPlan,
-  /** From the counts that were read anyway. Zero while the queue is paused. */
+  /** `jobCounts.waiting` of the queue's snapshot. */
   waitingJobs: number,
   workerNames: (queue: SignalQueue) => Promise<WorkerNames>,
   /** Lists the clients even if no rule needs them now, to find out whether that works. */
@@ -173,13 +166,12 @@ export async function readQueueSignals(
   try {
     const client = (await queue.client) as unknown as SignalsClient
     if (!client.durabullQueueSignals) {
-      client.defineCommand('durabullQueueSignals', { numberOfKeys: 6, lua: QUEUE_SIGNALS_SCRIPT })
+      client.defineCommand('durabullQueueSignals', { numberOfKeys: 5, lua: QUEUE_SIGNALS_SCRIPT })
     }
     const wantsWorkers = plan.workers.length > 0
-    const { meta, prioritized, delayed, active, repeat, id } = queue.keys
+    const { meta, delayed, active, repeat, id } = queue.keys
     const reply = await client.durabullQueueSignals?.(
       meta ?? '',
-      prioritized ?? '',
       delayed ?? '',
       active ?? '',
       repeat ?? '',
@@ -192,8 +184,8 @@ export async function readQueueSignals(
       MAX_SCHEDULES_RETURNED
     )
     if (!reply) return null
-    const [at, paused, moreWaiting, working, added, checked, unclear, flat]: SignalsReply = reply
-    const waiting = paused === 1 ? 0 : waitingJobs + moreWaiting
+    const [at, paused, working, added, checked, unclear, flat]: SignalsReply = reply
+    const waiting = paused === 1 ? 0 : waitingJobs
     // The list is the largest reply by far, so it is left out while its content does not matter.
     const needsNames =
       wantsWorkers &&

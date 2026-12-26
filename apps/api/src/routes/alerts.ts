@@ -32,7 +32,7 @@ import {
   planHistory,
   type QueueSnapshot,
 } from '../lib/alert-evaluator'
-import { advanceHistory, restoreHistory } from '../lib/alert-history'
+import { advanceHistory, historySource, restoreHistory } from '../lib/alert-history'
 import { processAlertDeliveries } from '../lib/alert-notifier'
 import { confirmWithEvents, createScanBudget, readQueueSnapshot } from '../lib/alert-queue-sample'
 import { createWorkerNames, readQueueSignals } from '../lib/alert-signal-sample'
@@ -501,8 +501,31 @@ const app = new Hono()
           connectionPrefix,
           redisOptions
         )
+        const cursorRow = await alertCheckCursorRepository.findByConnectionQueue(
+          connectionId,
+          queueName
+        )
+        const stored = restoreHistory(
+          (cursorRow?.lastMetricsSnapshot as { history?: unknown } | null | undefined)?.history
+        )
+        const source = historySource({ url: connectionUrl, prefix: connectionPrefix })
+        // What was seen in another Redis says nothing about this one.
+        const sameRedis = !stored?.source || stored.source === source
+        const previous = sameRedis ? stored : null
+        const cursor: CursorState | null =
+          cursorRow && sameRedis
+            ? {
+                lastCheckedAt: cursorRow.lastCheckedAt,
+                lastFailedCount: cursorRow.lastFailedCount,
+                lastCompletedCount: cursorRow.lastCompletedCount,
+              }
+            : null
+
         const plan = planHistory([rule])
-        let sampled = await readQueueSnapshot(queue, queueName, connectionName)
+        let sampled = await readQueueSnapshot(queue, queueName, connectionName, {
+          plan,
+          newestFailure: previous?.newestFailure ?? null,
+        })
         if (plan.signals) {
           const { waiting } = sampled.jobCounts
           const names = createWorkerNames()
@@ -511,23 +534,8 @@ const app = new Hono()
         }
         const capturedAt = new Date()
         snapshot = sampled
-
-        const cursorRow = await alertCheckCursorRepository.findByConnectionQueue(
-          connectionId,
-          queueName
-        )
-        const cursor: CursorState | null = cursorRow
-          ? {
-              lastCheckedAt: cursorRow.lastCheckedAt,
-              lastFailedCount: cursorRow.lastFailedCount,
-              lastCompletedCount: cursorRow.lastCompletedCount,
-            }
-          : null
-
         const history = advanceHistory({
-          previous: restoreHistory(
-            (cursorRow?.lastMetricsSnapshot as { history?: unknown } | null | undefined)?.history
-          ),
+          previous,
           cursor,
           snapshot: sampled,
           capturedAt,

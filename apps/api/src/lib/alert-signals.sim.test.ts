@@ -13,6 +13,7 @@ import {
   mock,
   setDefaultTimeout,
   setSystemTime,
+  spyOn,
 } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -22,6 +23,7 @@ import {
   alertCheckCursorRepository,
   alertEventRepository,
   alertRuleRepository,
+  alertRuleTypes,
   closeDb,
   getDb,
   organization,
@@ -30,6 +32,7 @@ import {
 import { env } from '@durabull/env'
 import type { AlertEvaluation } from './alert-evaluator'
 import * as redisModule from './redis'
+import { RULE_TYPE_LABELS } from './slack/format'
 
 const realRedisModule = { ...redisModule }
 const ORG = 'alert-signals-org'
@@ -70,7 +73,7 @@ class SimulatedQueue {
   unclear = 0
   schedules: Array<{ id: string; dueAt: number; stopped?: boolean }> = []
   readonly opts = { prefix: 'bull' }
-  readonly keys = { '': 'p:', meta: 'm', events: 'e', limiter: 'l' }
+  readonly keys = { '': 'p:', meta: 'm', delayed: 'd', events: 'e', limiter: 'l' }
 
   constructor(
     readonly server: SimulatedServer,
@@ -82,6 +85,8 @@ class SimulatedQueue {
     completed: this.finished,
     active: this.working ? 1 : 0,
     waiting: this.paused ? 0 : this.waiting,
+    prioritized: this.prioritized,
+    delayed: this.dueDelayed,
   })
   getMetrics = async () => ({ meta: { count: 0, prevTS: 0, prevCount: 0 }, data: [], count: 0 })
 
@@ -89,16 +94,16 @@ class SimulatedQueue {
     defineCommand: () => {},
     info: () => this.server.info(),
     client: () => this.server.client(),
+    zcount: async () => this.dueDelayed,
     durabullQueueSignals: async (...args: Array<string | number>) => {
       this.server.commands.signals += 1
       if (this.unreadable) throw new Error('Connection is closed.')
-      const at = Math.min(Number(args[6]), Date.now() + this.server.redisAhead)
-      const grace = args[9] === '' ? null : Number(args[9])
+      const at = Math.min(Number(args[5]), Date.now() + this.server.redisAhead)
+      const grace = args[8] === '' ? null : Number(args[8])
       const overdue = this.schedules.filter((item) => grace !== null && at - item.dueAt >= grace)
       return [
         at,
         this.paused ? 1 : 0,
-        this.paused ? 0 : this.prioritized + this.dueDelayed,
         this.working ? 1 : 0,
         this.added,
         overdue.length,
@@ -666,6 +671,36 @@ describe('rules about work that does not get done', () => {
     expect(new Set(results.map((result) => result.event?.id)).size).toBe(1)
   })
 
+  it('writes nothing for incidents that stay open, on any number of queues', async () => {
+    const { addRule, run, log } = await setUp()
+    for (let index = 0; index < 12; index += 1) {
+      const name = `queue-${index}`
+      const each = new SimulatedQueue(server, name)
+      server.queues.set(name, each)
+      each.waiting = 5
+      each.schedules = [{ id: 'nightly', dueAt: START }]
+      await addRule(`workers ${name}`, 'workers_missing', { missingMinutes: 5 }, name)
+      await addRule(`backlog ${name}`, 'backlog', { minWaiting: 5, backlogMinutes: 5 }, name)
+      await addRule(`schedule ${name}`, 'schedule_missed', { graceMinutes: 5 }, name)
+    }
+    await run(1)
+    for (const each of server.queues.values()) each.added += 1
+    await run(9)
+    expect(log).toHaveLength(36)
+    const upsert = spyOn(alertCheckCursorRepository, 'upsert')
+    const recordQuiet = spyOn(alertCheckCursorRepository, 'recordQuiet')
+    try {
+      await run(10)
+      expect(upsert).not.toHaveBeenCalled()
+      // One statement for the whole connection.
+      expect(recordQuiet).toHaveBeenCalledTimes(10)
+    } finally {
+      upsert.mockRestore()
+      recordQuiet.mockRestore()
+    }
+    expect(log).toHaveLength(36)
+  })
+
   it('repeats an interrupted evaluation from the stored sample', async () => {
     const { addRule, run, poll, log, cursor, events } = await setUp()
     const rule = await addRule('backlog', 'backlog', { minWaiting: 10, backlogMinutes: 5 })
@@ -687,6 +722,10 @@ describe('rules about work that does not get done', () => {
     // The stored sample fired; the fresh one then resolved it.
     expect(await events(rule)).toMatchObject([{ status: 'resolved', context: { waiting: 10 } }])
     expect(log).toEqual([])
+  })
+
+  it('has a label for every rule type in messages', () => {
+    expect(Object.keys(RULE_TYPE_LABELS).sort()).toEqual([...alertRuleTypes].sort())
   })
 
   it('leaves incidents of rule types it does not know alone', async () => {

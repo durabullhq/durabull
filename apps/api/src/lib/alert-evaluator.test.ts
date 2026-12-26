@@ -48,9 +48,14 @@ function watched(since: number, now: number, scanned: number | null): QueueHisto
     failuresFrom: since,
     completionsFrom: null,
     buckets: [],
+    gap: null,
     metricCounts: { failed: 0, completed: 0 },
+    newestFailure: null,
     work: { since, known: true },
-    scan: scanned === null ? null : { from: now - scanned * MINUTE, to: now, trimmed: false },
+    scan:
+      scanned === null
+        ? null
+        : { from: now - scanned * MINUTE, to: now, until: now, trimmed: false, empty: false },
   }
 }
 
@@ -319,9 +324,9 @@ describe('alert evaluator', () => {
         })
       )
 
-    expect(rate(5)).toMatchObject({ triggered: true, context: { rate: 1, failedInWindow: 50 } })
+    expect(rate(5)).toMatchObject({ triggered: true, context: { rate: 1, failedInWindow: 40 } })
     expect(rate(59)).toMatchObject({ triggered: false, available: true })
-    expect(rate(59).context.rate).toBeCloseTo(50 / 590)
+    expect(rate(59).context.rate).toBeCloseTo(50 / 580)
   })
 
   it('does not take the lifetime counts of BullMQ for those of the window', () => {
@@ -338,8 +343,11 @@ describe('alert evaluator', () => {
 
   it('does not fire failure rate alerts when the rate equals the threshold exactly', () => {
     const evaluation = evaluateFailureRate(
-      { rate: 0.2, windowMinutes: 2, minSample: 20 },
-      createSnapshot({ failedMetrics: metrics([4, 6]), completedMetrics: metrics([10, 30]) })
+      { rate: 0.2, windowMinutes: 3, minSample: 20 },
+      createSnapshot({
+        failedMetrics: metrics([4, 6, 0, 0]),
+        completedMetrics: metrics([10, 30, 0, 0]),
+      })
     )
 
     expect(evaluation).toMatchObject({ triggered: false, available: true, context: { rate: 0.2 } })
@@ -347,7 +355,7 @@ describe('alert evaluator', () => {
 
   it('skips failure rate alerts below the minimum sample threshold', () => {
     const evaluation = evaluateFailureRate(
-      { rate: 0.05, windowMinutes: 2, minSample: 500 },
+      { rate: 0.05, windowMinutes: 3, minSample: 500 },
       createSnapshot({ failedMetrics: metrics([5, 5]), completedMetrics: metrics([10, 10]) })
     )
 
