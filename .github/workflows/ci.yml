@@ -91,6 +91,8 @@ jobs:
               (cd packages/dal && bun test --parallel --timeout 20000)
               bun run --cwd packages/billing test
               bun run --cwd packages/analytics test
+              bun run --cwd apps/desktop test
+              (cd apps/web && bun test ./scripts/docs-directory.test.ts)
     steps:
       - name: Checkout
         uses: actions/checkout@v4
