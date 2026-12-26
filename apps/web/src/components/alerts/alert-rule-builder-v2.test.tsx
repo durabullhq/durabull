@@ -114,6 +114,7 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByText('Your role can view this rule but not change it.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
     for (const input of screen.getAllByRole('textbox')) expect(input).toBeDisabled()
+    expect(screen.getByTestId('alert-rule-advanced-trigger')).toHaveAttribute('data-state', 'open')
   })
 
   it('preselects a template via the search param and skips the picker', () => {

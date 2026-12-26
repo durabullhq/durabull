@@ -451,6 +451,7 @@ export function ScheduledJobForm({
               <JsonEditor
                 value={jobData}
                 onChange={handleJsonChange}
+                readOnly={readOnly}
                 minHeight="160px"
                 className="[&_.cm-editor]:max-h-[320px] [&_.cm-scroller]:overflow-auto"
               />

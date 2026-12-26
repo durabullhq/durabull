@@ -1,6 +1,7 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Eye } from 'lucide-react'
-import { useConnection } from '@/components/connection-provider'
+import { AlertCircle, Eye } from 'lucide-react'
+import { connectionsQueryKey, useConnection } from '@/components/connection-provider'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -47,6 +48,33 @@ export function ViewOnlyPage({ title, backTo }: { title: string; backTo: string 
       actions={
         <Button asChild variant="outline" size="sm">
           <Link to={backTo}>Go back</Link>
+        </Button>
+      }
+    />
+  )
+}
+
+/**
+ * Replaces an editing page when the role could not be loaded: without it, the
+ * page might offer a form whose changes the server refuses.
+ */
+export function RoleLoadError({ message }: { message: string }) {
+  const queryClient = useQueryClient()
+  return (
+    <EmptyState
+      icon={AlertCircle}
+      tone="danger"
+      title="Your access could not be loaded"
+      description={message}
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() =>
+            void queryClient.resetQueries({ queryKey: connectionsQueryKey, exact: true })
+          }
+        >
+          Try again
         </Button>
       }
     />
