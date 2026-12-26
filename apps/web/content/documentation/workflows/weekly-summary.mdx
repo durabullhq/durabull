@@ -43,7 +43,8 @@ Mondays from 08:00 UTC, over the course of the day until 20:00 UTC. The week run
 Monday 00:00 UTC. Durabull stores no time zone, so the local time shifts by an hour with daylight saving.
 
 You get at most one email per organization and week. If the server or the email provider is not available,
-an email can be missing. It is not sent later or twice.
+an email can be missing. It is not sent later or twice. The same can happen when the server's
+[weekly limit](#limit-and-email-quota) is reached. Whoever missed out comes first the next week.
 
 ## How to read the numbers
 
@@ -53,6 +54,10 @@ All numbers come from queue history and stored incidents. Your Redis is not aske
 - **At least** means that some jobs could not be counted. The email says which part is missing. See
   [when completed jobs are not available](/documentation/workflows/queue-history#when-completed-jobs-are-not-available).
 - The failure rate leaves out queues whose finished jobs could not be counted.
+- The week before is only compared when all connections were recorded and all queues counted in both weeks.
+  Otherwise it is "not known", because the two rates would be about different queues.
+- Up to one hour a week without recording, for example during restarts, is not mentioned. On Free it is half an
+  hour of the day.
 - The longest wait is the highest value seen in the samples, which are five minutes apart.
 - On Free, queue history goes back 24 hours, so the job numbers cover the last 24 hours and there is no
   comparison. Incidents cover the whole week.
@@ -63,8 +68,19 @@ All numbers come from queue history and stored incidents. Your Redis is not aske
 
 The summary is off by default. To send it, set `DURABULL_WEEKLY_EMAIL_ENABLED=true` and configure
 [email](/documentation/getting-started/environment-variables#email-and-linear). It is not available in
-authless mode. Without an email provider nothing is sent, and the setting does not appear.
+authless mode. Without an email provider, or with `DURABULL_QUEUE_HISTORY_ENABLED=false`, nothing is sent and
+the setting does not appear.
 
-At most 20 emails a minute are sent, one per second, so there is room for alert emails. That is up to 14,400
-on a Monday. They count toward your Resend quota. When Resend says that the quota is used up, no more
-summaries are sent that week.
+### Limit and email quota
+
+Summaries use the same Resend quota as alerts and invitations. `DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK` limits how
+many are sent per week, over all organizations. The default is 50.
+
+All of them go out on one day, so set it well below the **daily** quota of your Resend plan, if it has one, and
+so that five Mondays fit into the **monthly** quota with room for everything else. Resend's free plan allows
+100 emails a day and 3,000 a month. If there are more recipients than the limit, those who waited longest for
+a summary come first.
+
+Durabull does not know how much of the quota other emails have used. When Resend says that it is used up,
+no more summaries are sent that week. At most 20 are sent a minute, one per second, so alerts are not slowed
+down.

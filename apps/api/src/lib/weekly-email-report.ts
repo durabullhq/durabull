@@ -18,8 +18,12 @@ const WEEK_MS = 7 * DAY_MS
 
 export const MAX_CONNECTIONS = 50
 const WORST_QUEUES = 3
-/** Below this share of the expected samples a period is called incomplete. */
-const FULL_COVERAGE = 0.95
+/**
+ * Time without counts that is not worth a remark: every restart of the server costs about five
+ * minutes. An hour of a week, half an hour of a day.
+ */
+const MAX_SILENT_GAP_MS = HOUR_MS
+const SILENT_GAP_SHARE = 1 / 48
 /**
  * The week before may lack its first hours, because Team keeps exactly 14 days and the email goes
  * out some hours into Monday. A failure rate survives that; much less would not be the same week.
@@ -97,17 +101,15 @@ export async function buildWeeklyReport(
   const active = finished > 0 || total(recorded, 'added') > 0
   if (!active && incidents.opened === 0 && incidents.resolved === 0) return null
 
-  const expectedSamples =
-    (range.to.getTime() - range.from.getTime()) / (QUEUE_HISTORY_SAMPLE_MINUTES * MINUTE_MS)
+  const rangeMs = range.to.getTime() - range.from.getTime()
+  const silentGapMs = Math.min(MAX_SILENT_GAP_MS, rangeMs * SILENT_GAP_SHARE)
   const incomplete = measured.filter(
-    ({ stats }) => (stats.current?.samples ?? 0) < expectedSamples * FULL_COVERAGE
+    ({ stats }) => rangeMs - (stats.current?.countedSeconds ?? 0) * 1_000 > silentGapMs
   ).length
   const uncounted = total(recorded, 'uncountedQueues')
   const unread = total(recorded, 'unreadQueues')
   const omittedConnections = (connections[0]?.total ?? 0) - connections.length
-  const allCounted =
-    uncounted + unread + incomplete + omittedConnections === 0 &&
-    recorded.every((period) => period.countedSeconds > 0)
+  const allCounted = uncounted + unread + incomplete + omittedConnections === 0
 
   const base = env.APP_BASE_URL.replace(/\/+$/, '')
   const organizationUrl = `${base}/${encodeURIComponent(organization.slug)}`
@@ -140,11 +142,17 @@ export async function buildWeeklyReport(
   const nothingWaited =
     recorded.length > 0 && recorded.every((period) => period.peakWaiting === 0) && unread === 0
 
-  const previous = measured.flatMap(({ stats }) => {
-    const enough = (WEEK_MS / (QUEUE_HISTORY_SAMPLE_MINUTES * MINUTE_MS)) * COMPARABLE_COVERAGE
-    return stats.previous && stats.previous.samples >= enough ? [stats.previous] : []
-  })
-  const comparable = previous.length > 0 && previous.length === recorded.length
+  // Both rates have to be about the same queues, or the difference would only be their mix.
+  const isComparable = (period: WeeklyConnectionPeriod | null) =>
+    period !== null &&
+    period.countedSeconds * 1_000 >= WEEK_MS * COMPARABLE_COVERAGE &&
+    period.uncountedQueues + period.unreadQueues === 0
+  const previous = measured.flatMap(({ stats }) => (stats.previous ? [stats.previous] : []))
+  const comparable = measured.every(
+    ({ stats }) =>
+      (!stats.current && !stats.previous) ||
+      (isComparable(stats.current) && isComparable(stats.previous))
+  )
   const failureRate = rateOf(recorded)
 
   const notes: string[] = []

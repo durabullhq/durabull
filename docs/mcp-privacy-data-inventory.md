@@ -69,7 +69,7 @@ configuration; batches are HMAC-signed only when `DURABULL_TELEMETRY_COLLECT_SEC
 | Non-firing alert events and deliveries | Eligible after 90 days from `firedAt`; pending Linear sync exceptions up to 365 days; open incidents retained; cleanup periodic | `apps/api/src/lib/alert-monitor.ts`; `packages/dal/src/repositories/alert-event.ts`; alert-delivery cascade schema |
 | Completed Linear resolution deduplication | Eligible after 365 days | Alert monitor and Linear issue resolution repository |
 | Weekly summary: opt-out (user ID, date) | Until the person turns the summary on again; deleted with the account | `packages/dal/src/db/schemas/weekly-email/schema.ts` |
-| Weekly summary: deliveries (organization ID, user ID, week, status; no address) | Deleted on the first Monday run after 60 days; deleted with the account or organization | `apps/api/src/lib/weekly-email.ts` |
+| Weekly summary: deliveries (organization ID, user ID, week, status; no address) | Deleted by the hourly cleanup 60 days after the start of the week, also while the summary is off; deleted with the account or organization | `apps/api/src/lib/weekly-email.ts`; `redis-health-cleanup.ts` |
 | MCP audit | No automatic expiry or account-deletion cascade | `packages/dal/src/db/schemas/mcp-policy/schema.ts`; MCP policy repository |
 | Analytics, hosting logs, support, backups | No maximum enforced by application; operator/provider-managed expiry or manual deletion | Provider settings and support process must be confirmed |
 | Client/provider copies | Controlled by receiving service; disconnect does not delete history | Recipient settings |

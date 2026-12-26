@@ -144,6 +144,7 @@ export type EmailOutcome =
   | 'failed'
 
 const SEND_TIMEOUT_MS = 15_000
+const RESEND_API_URL = 'https://api.resend.com'
 
 export async function renderWeeklySummaryEmail(props: WeeklySummaryEmailProps) {
   return {
@@ -152,17 +153,28 @@ export async function renderWeeklySummaryEmail(props: WeeklySummaryEmailProps) {
   }
 }
 
-/** Never throws, and logs neither the address nor the provider's text, which can contain it. */
+/**
+ * Never throws, and logs neither the address nor the provider's text, which can contain it.
+ *
+ * Without the SDK, because that hides the status of an answer that is not JSON, and a 429 from a
+ * proxy means "not sent, try later" while most other errors leave that open.
+ */
 export async function sendWeeklySummaryEmail({
   to,
   subject,
   ...props
 }: WeeklySummaryEmailProps & { to: string; subject: string }): Promise<EmailOutcome> {
-  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const { html, text } = await renderWeeklySummaryEmail(props)
-    const { error } = await Promise.race([
-      getResendClient().emails.send({
+    const response = await fetch(`${process.env.RESEND_BASE_URL || RESEND_API_URL}/emails`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'durabull',
+      },
+      body: JSON.stringify({
         from: env.EMAIL_FROM,
         to,
         subject,
@@ -174,23 +186,26 @@ export async function sendWeeklySummaryEmail({
           'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
         },
       }),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('timeout')), SEND_TIMEOUT_MS)
-      }),
-    ])
-    if (!error) return 'sent'
-    // The provider has more error names than its types.
-    const name: string = error.name
-    console.error(`[email] The provider refused a weekly summary: ${name}`)
-    if (name === 'rate_limit_exceeded') return 'rate_limited'
+    })
+    if (response.ok) return 'sent'
+    const name = await errorName(response)
+    console.error(`[email] The provider refused a weekly summary: ${response.status} ${name}`)
     if (/quota_exceeded$/.test(name)) return 'quota_exceeded'
-    return 'failed'
+    return response.status === 429 ? 'rate_limited' : 'failed'
   } catch (error) {
-    const reason = error instanceof Error && error.message === 'timeout' ? 'timeout' : 'error'
+    const reason = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'error'
     console.error(`[email] Sending a weekly summary failed: ${reason}`)
     return 'failed'
-  } finally {
-    clearTimeout(timer)
+  }
+}
+
+/** The provider's name for an error, or nothing when the answer has none. */
+async function errorName(response: Response): Promise<string> {
+  try {
+    const { name } = (await response.json()) as { name?: unknown }
+    return typeof name === 'string' && /^[a-z_]{1,60}$/.test(name) ? name : ''
+  } catch {
+    return ''
   }
 }
 

@@ -31,3 +31,5 @@ EXCEPTION
 END $$;
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "weekly_email_delivery_user_idx" ON "weekly_email_delivery" USING btree ("user_id");
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "weekly_email_delivery_week_start_idx" ON "weekly_email_delivery" USING btree ("week_start");

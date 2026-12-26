@@ -3,6 +3,7 @@ import { isEmailConfigured, sendWeeklySummaryEmail } from '@durabull/email'
 import { env } from '@durabull/env'
 import { isAuthlessMode } from './authless'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
+import { isQueueHistoryEnabled } from './queue-history-sampler'
 import { buildWeeklyReport } from './weekly-email-report'
 import { createUnsubscribeToken } from './weekly-email-token'
 
@@ -28,14 +29,21 @@ export const ORGANIZATIONS_PER_TICK = 20
 const PAUSE_BETWEEN_EMAILS_MS = 1_000
 /** After an unclear failure, so that an outage costs few people their email. */
 const PAUSE_AFTER_FAILURE_MS = 10 * MINUTE_MS
+/** Doubled every time the provider still says that it is too much. */
+const FIRST_RATE_LIMIT_PAUSE_MS = 2 * MINUTE_MS
+const LONGEST_RATE_LIMIT_PAUSE_MS = 30 * MINUTE_MS
+/** Half of what the smallest plan of the provider allows in a day. */
+const DEFAULT_MAX_PER_WEEK = 50
 const DELIVERY_RETENTION_MS = 60 * DAY_MS
 
 interface WeekProgress {
   weekStart: number
-  /** Organizations up to this id are done. A new process starts over; the claims are stored. */
-  afterId: string
+  /** Organizations up to here are done. A new process starts over; the claims are stored. */
+  afterTurn: string
   finished: boolean
   pausedUntil: number
+  /** Times in a row that the provider said it is too much. */
+  rateLimited: number
   /** The organization whose report could not be made last time. */
   failedId: string | null
 }
@@ -44,10 +52,17 @@ let progress: WeekProgress | null = null
 let timer: ReturnType<typeof setInterval> | null = null
 let inFlight = false
 
-/** Off unless switched on, and only where there are accounts and an email provider. */
+/** Emails per week, over all organizations. The rest of the provider's quota belongs to alerts. */
+function maxPerWeek(): number {
+  return env.DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK ?? DEFAULT_MAX_PER_WEEK
+}
+
+/** Off unless switched on, and only with accounts, an email provider and something to report. */
 export function isWeeklyEmailEnabled(): boolean {
   return (
     env.DURABULL_WEEKLY_EMAIL_ENABLED === true &&
+    maxPerWeek() > 0 &&
+    isQueueHistoryEnabled() &&
     isEmailConfigured() &&
     !isAuthlessMode() &&
     Boolean(env.BETTER_AUTH_SECRET)
@@ -72,6 +87,11 @@ export function startWeeklyEmail(): void {
 export function stopWeeklyEmail(): void {
   if (timer) clearInterval(timer)
   timer = null
+}
+
+/** Part of the hourly cleanup, so that records also expire where the summary was turned off. */
+export async function pruneWeeklyEmailDeliveries(now = Date.now()): Promise<void> {
+  await weeklyEmailRepository.deleteOlderThan(new Date(now - DELIVERY_RETENTION_MS))
 }
 
 async function runOnce(): Promise<void> {
@@ -101,12 +121,12 @@ export async function runWeeklyEmailTick(options: WeeklyEmailTickOptions = {}): 
   if (!weekStart || !isWeeklyEmailEnabled() || !mayContinueBackgroundWork()) return 0
 
   if (progress?.weekStart !== weekStart.getTime()) {
-    await weeklyEmailRepository.deleteOlderThan(new Date(now - DELIVERY_RETENTION_MS))
     progress = {
       weekStart: weekStart.getTime(),
-      afterId: '',
+      afterTurn: '',
       finished: false,
       pausedUntil: 0,
+      rateLimited: 0,
       failedId: null,
     }
   }
@@ -116,7 +136,7 @@ export async function runWeeklyEmailTick(options: WeeklyEmailTickOptions = {}): 
   const organizations = await weeklyEmailRepository.listOrganizations(
     weekStart,
     new Date(weekStart.getTime() + WEEK_MS),
-    week.afterId,
+    week.afterTurn,
     ORGANIZATIONS_PER_TICK
   )
   let attempts = 0
@@ -155,8 +175,16 @@ export async function runWeeklyEmailTick(options: WeeklyEmailTickOptions = {}): 
           organization.id,
           userId,
           weekStart,
+          maxPerWeek(),
           backgroundFence()
         )
+        if (recipient === 'limit_reached') {
+          week.finished = true
+          console.warn(
+            `[weekly-email] Reached the limit of ${maxPerWeek()} summaries a week; the others come first next week`
+          )
+          return sent
+        }
         if (!recipient) continue
         attempts += 1
         const outcome = await send({
@@ -171,6 +199,10 @@ export async function runWeeklyEmailTick(options: WeeklyEmailTickOptions = {}): 
           if (outcome === 'quota_exceeded') {
             week.finished = true
             console.error('[weekly-email] Email quota used up; no more summaries this week')
+          } else {
+            const pause = FIRST_RATE_LIMIT_PAUSE_MS * 2 ** week.rateLimited
+            week.pausedUntil = now + Math.min(pause, LONGEST_RATE_LIMIT_PAUSE_MS)
+            week.rateLimited += 1
           }
           return sent
         }
@@ -179,10 +211,11 @@ export async function runWeeklyEmailTick(options: WeeklyEmailTickOptions = {}): 
           week.pausedUntil = now + PAUSE_AFTER_FAILURE_MS
           return sent
         }
+        week.rateLimited = 0
         sent += 1
       }
     }
-    week.afterId = organization.id
+    week.afterTurn = organization.turn
   }
   if (organizations.length < ORGANIZATIONS_PER_TICK) week.finished = true
   return sent

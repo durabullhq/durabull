@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +19,7 @@ import {
   weeklyEmailRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { and, gte, inArray, lt } from 'drizzle-orm'
 import * as entitlements from '../billing/entitlements'
 
 let planDays: number | null = null
@@ -38,6 +39,7 @@ const {
 } = await import('./weekly-email')
 const { buildWeeklyReport, formatWeek } = await import('./weekly-email-report')
 const { createUnsubscribeToken, readUnsubscribeToken } = await import('./weekly-email-token')
+const { __redisHealthCleanupTestUtils } = await import('./redis-health-cleanup')
 const { createApiApp } = await import('../app')
 
 const mutableEnv = env as {
@@ -113,6 +115,39 @@ function row(connectionId: string, capturedAt: Date, value: string, resolutionMi
   }
 }
 
+/** A second connection of the organization, with these hours of the week and of the one before. */
+async function addConnection(
+  organizationId: string,
+  index: number,
+  weeks: { hourly?: string; before?: string }
+) {
+  const db = await getDb()
+  const connectionId = connectionOf(index)
+  await db
+    .insert(redisConnection)
+    .values({ id: connectionId, name: `Extra ${index}`, url: 'unused', organizationId })
+  for (const [start, value] of [
+    [WEEK.getTime(), weeks.hourly],
+    [WEEK.getTime() - 7 * DAY, weeks.before],
+  ] as const) {
+    if (value === undefined) continue
+    await db
+      .insert(queueHistory)
+      .values(
+        Array.from({ length: 168 }, (_, hour) =>
+          row(connectionId, new Date(start + hour * HOUR), value)
+        )
+      )
+  }
+}
+
+/** Got an email the week before, so this week the others come first. */
+async function servedBefore(organizationId: string, userId: string) {
+  const db = await getDb()
+  const weekStart = new Date(WEEK.getTime() - 7 * DAY)
+  await db.insert(weeklyEmailDelivery).values({ organizationId, userId, weekStart, status: 'sent' })
+}
+
 async function addIncident(organizationId: string, connectionId: string, firedAt = WEEK) {
   const db = await getDb()
   const [rule] = await db
@@ -156,6 +191,8 @@ beforeEach(async () => {
     RESEND_API_KEY: 'test',
     BETTER_AUTH_SECRET: 'secret-for-tests',
     DURABULL_AUTHLESS: undefined,
+    DURABULL_QUEUE_HISTORY_ENABLED: undefined,
+    DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK: undefined,
     APP_BASE_URL: 'https://app.example/',
   })
   planDays = null
@@ -204,6 +241,8 @@ describe('whether', () => {
       { RESEND_API_KEY: undefined },
       { BETTER_AUTH_SECRET: undefined },
       { DURABULL_AUTHLESS: true },
+      { DURABULL_QUEUE_HISTORY_ENABLED: false },
+      { DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK: 0 },
     ]) {
       const before = { ...env }
       Object.assign(mutableEnv, missing)
@@ -265,14 +304,16 @@ describe('sending', () => {
     for (let index = 1; index <= ORGANIZATIONS_PER_TICK; index += 1) {
       await addOrganization(index, { hourly: '' })
     }
-    await addOrganization(ORGANIZATIONS_PER_TICK + 1)
+    const last = await addOrganization(ORGANIZATIONS_PER_TICK + 1)
+    await servedBefore(last.id, `owner-${ORGANIZATIONS_PER_TICK + 1}`)
     expect(await tick()).toBe(0)
     expect(await tick()).toBe(1)
   }, 60_000)
 
   it('does not let one organization with unreadable history hold up the others', async () => {
     await addOrganization(1, { hourly: ',,,,broken,,' })
-    await addOrganization(2)
+    const second = await addOrganization(2)
+    await servedBefore(second.id, 'owner-2')
     await expect(tick()).rejects.toThrow()
     expect(await tick()).toBe(1)
     expect(outbox.map(({ to }) => to)).toEqual(['owner-2@example.com'])
@@ -281,7 +322,7 @@ describe('sending', () => {
   it('gives an email back that the provider did not take, and pauses', async () => {
     await addOrganization(1)
     expect(await tick({ send: async () => 'rate_limited' })).toBe(0)
-    expect(await tick()).toBe(1)
+    expect(await tick({ now: MONDAY + 2 * 60_000 })).toBe(1)
   })
 
   it('leaves the rest of a used-up quota to alerts', async () => {
@@ -296,11 +337,84 @@ describe('sending', () => {
     expect(await tick({ send: async () => 'failed' })).toBe(0)
     expect(await tick({ now: MONDAY + 60_000 })).toBe(0)
     expect(await tick({ now: MONDAY + 10 * 60_000 })).toBe(1)
-    expect(outbox.map(({ to }) => to)).toEqual(['sam@example.com'])
+    expect(outbox).toHaveLength(1)
     const db = await getDb()
     expect(
       (await db.select().from(weeklyEmailDelivery)).map(({ status }) => status).sort()
     ).toEqual(['failed', 'sent'])
+  })
+
+  it('never sends more than the weekly limit, whatever restarts, and says so once', async () => {
+    mutableEnv.DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK = 3
+    await addOrganization(1, { people: ['a', 'b'] })
+    await addOrganization(2, { people: ['c', 'd'] })
+    const log = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await tick()).toBe(3)
+      expect(await tick({ now: MONDAY + 60_000 })).toBe(0)
+      expect(await tick({ now: MONDAY + 120_000 })).toBe(0)
+      expect(log.mock.calls.filter(([text]) => String(text).includes('limit'))).toHaveLength(1)
+      __weeklyEmailTestUtils.reset()
+      expect(await tick({ now: MONDAY + HOUR })).toBe(0)
+    } finally {
+      log.mockRestore()
+    }
+    expect(outbox).toHaveLength(3)
+  })
+
+  it('has a limit that leaves room in the smallest quota when none is set', async () => {
+    for (const index of [1, 2, 3]) {
+      const people = Array.from({ length: 20 }, (_, person) => `p-${index}-${person}`)
+      await addOrganization(index, { people })
+    }
+    for (let minute = 0; minute < 6; minute += 1) await tick({ now: MONDAY + minute * 60_000 })
+    expect(outbox).toHaveLength(50)
+  })
+
+  it('gives the emails of the next weeks to those who missed out', async () => {
+    mutableEnv.DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK = 2
+    const db = await getDb()
+    for (const index of [1, 2, 3]) {
+      const { connectionId } = await addOrganization(index, {
+        people: [`x-${index}`, `y-${index}`],
+      })
+      for (const week of [1, 2]) {
+        const at = new Date(WEEK.getTime() + week * 7 * DAY)
+        await db.insert(queueHistory).values(row(connectionId, at, ',,,,10,9,1'))
+      }
+    }
+    for (const week of [0, 1, 2]) {
+      const now = MONDAY + week * 7 * DAY
+      await tick({ now })
+      await tick({ now: now + 60_000 })
+    }
+    expect(outbox).toHaveLength(6)
+    expect(new Set(outbox.map(({ to }) => to)).size).toBe(6)
+  })
+
+  it('also takes turns among the admins of one organization', async () => {
+    mutableEnv.DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK = 1
+    const { connectionId } = await addOrganization(1, { people: ['kim', 'sam'] })
+    const db = await getDb()
+    const next = new Date(WEEK.getTime() + 7 * DAY)
+    await db.insert(queueHistory).values(row(connectionId, next, ',,,,10,9,1'))
+    await tick()
+    await tick({ now: MONDAY + 7 * DAY })
+    expect(outbox.map(({ to }) => to).sort()).toEqual(['kim@example.com', 'sam@example.com'])
+  })
+
+  it('waits longer each time the provider says it is too much', async () => {
+    await addOrganization(1)
+    const summarize = spyOn(weeklyEmailRepository, 'summarizeConnection')
+    try {
+      for (let minute = 0; minute < 60; minute += 1) {
+        await tick({ now: MONDAY + minute * 60_000, send: async () => 'rate_limited' })
+      }
+      expect(summarize.mock.calls.length).toBeLessThanOrEqual(6)
+    } finally {
+      summarize.mockRestore()
+    }
+    expect(await tick({ now: MONDAY + 2 * HOUR })).toBe(1)
   })
 
   it('stops between two emails when the process shuts down', async () => {
@@ -313,6 +427,22 @@ describe('sending', () => {
     setBackgroundOwner(null)
     expect(await tick()).toBe(1)
     expect(outbox).toHaveLength(2)
+  })
+})
+
+describe('delivery records', () => {
+  it('are deleted by the normal cleanup, also while the summary is off', async () => {
+    mutableEnv.DURABULL_WEEKLY_EMAIL_ENABLED = undefined
+    const { id } = await addOrganization(1)
+    const db = await getDb()
+    const daysAgo = (days: number) => new Date(Math.floor(Date.now() / DAY - days) * DAY)
+    await db.insert(weeklyEmailDelivery).values([
+      { organizationId: id, userId: 'owner-1', weekStart: daysAgo(62), status: 'sent' },
+      { organizationId: id, userId: 'owner-1', weekStart: daysAgo(50), status: 'sent' },
+    ])
+    await __redisHealthCleanupTestUtils.runRedisHealthCleanup()
+    const left = await db.select().from(weeklyEmailDelivery)
+    expect(left.map(({ weekStart }) => weekStart)).toEqual([daysAgo(50)])
   })
 })
 
@@ -360,6 +490,75 @@ describe('the numbers', () => {
     expect(result?.processed).toEqual({ count: 10, atLeast: true })
     expect(result?.previousFailureRate).toBeNull()
     expect(result?.notes.join()).toContain('part of the time')
+  })
+
+  it('say "at least" when hours are missing, but not after ordinary restarts', async () => {
+    const seeded = await addOrganization(1, { hourly: ',,,,10,10' })
+    const db = await getDb()
+    const lose = (hours: number[], countedSeconds: number) =>
+      db
+        .update(queueHistory)
+        .set({ countedSeconds })
+        .where(
+          inArray(
+            queueHistory.capturedAt,
+            hours.map((hour) => new Date(WEEK.getTime() + hour * HOUR))
+          )
+        )
+    // Six deploys, each without counts for five minutes.
+    await lose([5, 30, 60, 90, 120, 150], 3_300)
+    expect(await report(seeded)).toMatchObject({ processed: { atLeast: false }, notes: [] })
+
+    await db
+      .delete(queueHistory)
+      .where(
+        and(
+          gte(queueHistory.capturedAt, new Date(WEEK.getTime() + 40 * HOUR)),
+          lt(queueHistory.capturedAt, new Date(WEEK.getTime() + 48 * HOUR))
+        )
+      )
+    const result = await report(seeded)
+    expect(result?.processed).toEqual({ count: 1_600, atLeast: true })
+    expect(result?.notes.join()).toContain('part of the time')
+  })
+
+  it('say "at least" when samples are there but the time between them was not counted', async () => {
+    const seeded = await addOrganization(1, { hourly: ',,,,10,10' })
+    const db = await getDb()
+    await db
+      .update(queueHistory)
+      .set({ countedSeconds: 0 })
+      .where(lt(queueHistory.capturedAt, new Date(WEEK.getTime() + 2 * HOUR)))
+    expect((await report(seeded))?.processed?.atLeast).toBe(true)
+  })
+
+  it('say "at least" when a queue could not be counted or read for a few hours', async () => {
+    const seeded = await addOrganization(1, { hourly: ',,,,10,10' })
+    const db = await getDb()
+    const firstHours = lt(queueHistory.capturedAt, new Date(WEEK.getTime() + 3 * HOUR))
+    const queues = { [queueHistoryKey('mail/a b')]: ',,,,10,,,,,3600,3600,d' }
+    await db.update(queueHistory).set({ queues }).where(firstHours)
+    expect((await report(seeded))?.processed).toEqual({ count: 1_650, atLeast: true })
+
+    await db.update(queueHistory).set({ queues: {}, sampledQueues: 0 }).where(firstHours)
+    expect((await report(seeded))?.processed).toEqual({ count: 1_650, atLeast: true })
+  })
+
+  it('are not compared when a queue could only be counted in one of the weeks', async () => {
+    const seeded = await addOrganization(1, {
+      hourly: ',,,,100,75,25',
+      before: ',,,,100,50,50,,,3600,3600,d',
+    })
+    await addConnection(seeded.id, 2, { hourly: ',,,,100,99,1', before: ',,,,100,99,1' })
+    const result = await report(seeded)
+    expect(result?.failureRate).toBeCloseTo(0.13)
+    expect(result?.previousFailureRate).toBeNull()
+  })
+
+  it('are not compared between a new connection and one that stopped', async () => {
+    const seeded = await addOrganization(1, { hourly: ',,,,100,75,25' })
+    await addConnection(seeded.id, 2, { before: ',,,,100,99,1' })
+    expect((await report(seeded))?.previousFailureRate).toBeNull()
   })
 
   it('cover a day where the plan keeps a day, without looking further back', async () => {

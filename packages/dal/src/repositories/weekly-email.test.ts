@@ -109,10 +109,10 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
     await repository.optOut('f-out')
     await repository.optOut('f-out')
     await repository.optOut('nobody')
-    expect(await recipients()).toEqual(['a-owner', 'b-admin'])
+    expect((await recipients()).sort()).toEqual(['a-owner', 'b-admin'])
     expect(await repository.isOptedOut('f-out')).toBe(true)
     await repository.optIn('f-out')
-    expect(await recipients()).toEqual(['a-owner', 'b-admin', 'f-out'])
+    expect((await recipients()).sort()).toEqual(['a-owner', 'b-admin', 'f-out'])
   })
 
   it('lists organizations with an active connection and history in the week', async () => {
@@ -123,7 +123,7 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
     expect(await organizations()).toEqual([])
     await addHour(WEEK, {})
     expect(await organizations()).toEqual([ORG])
-    expect(await repository.listOrganizations(WEEK, WEEK_END, ORG, 10)).toEqual([])
+    expect(await repository.listOrganizations(WEEK, WEEK_END, '99999999', 10)).toEqual([])
 
     await db.update(redisConnection).set({ enabled: false })
     expect(await organizations()).toEqual([])
@@ -138,7 +138,7 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
     expect(await repository.listConnections(ORG, 10)).toEqual([])
     await db.delete(billingResourceSuspension)
 
-    await repository.claim(ORG, 'a-owner', WEEK)
+    await repository.claim(ORG, 'a-owner', WEEK, 100)
     expect(await organizations()).toEqual([])
   })
 
@@ -146,19 +146,44 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
     await addPerson('a-owner')
     await addPerson('b-admin', 'admin')
     const claims = await Promise.all(
-      Array.from({ length: 5 }, () => repository.claim(ORG, 'a-owner', WEEK))
+      Array.from({ length: 5 }, () => repository.claim(ORG, 'a-owner', WEEK, 100))
     )
     expect(claims.filter(Boolean)).toEqual([{ userId: 'a-owner', email: 'a-owner@example.com' }])
     // Another week is another email.
-    expect(await repository.claim(ORG, 'a-owner', WEEK_BEFORE)).not.toBeNull()
+    expect(await repository.claim(ORG, 'a-owner', WEEK_BEFORE, 100)).not.toBeNull()
 
     // Said no, or left, after the list was made.
     await repository.optOut('b-admin')
-    expect(await repository.claim(ORG, 'b-admin', WEEK)).toBeNull()
+    expect(await repository.claim(ORG, 'b-admin', WEEK, 100)).toBeNull()
     await repository.optIn('b-admin')
     const db = await getDb()
     await db.delete(member).where(eq(member.userId, 'b-admin'))
-    expect(await repository.claim(ORG, 'b-admin', WEEK)).toBeNull()
+    expect(await repository.claim(ORG, 'b-admin', WEEK, 100)).toBeNull()
+  })
+
+  it('keeps to the weekly limit when several processes claim at once', async () => {
+    const people = Array.from({ length: 8 }, (_, index) => `p-${index}`)
+    for (const id of people) await addPerson(id)
+    // Another week does not count.
+    await repository.claim(ORG, 'p-0', WEEK_BEFORE, 3)
+    const claims = await Promise.all(people.map((id) => repository.claim(ORG, id, WEEK, 3)))
+    expect(claims.filter((claim) => claim === 'limit_reached')).toHaveLength(5)
+    const db = await getDb()
+    expect(
+      await db.select().from(weeklyEmailDelivery).where(eq(weeklyEmailDelivery.weekStart, WEEK))
+    ).toHaveLength(3)
+  })
+
+  it('puts whoever waited longest first, in an order that lasts the week', async () => {
+    const people = Array.from({ length: 6 }, (_, index) => `p-${index}`)
+    for (const id of people) await addPerson(id)
+    const first = await recipients()
+    expect([...first].sort()).toEqual(people)
+    for (const id of first.slice(0, 2)) await repository.claim(ORG, id, WEEK_BEFORE, 100)
+    const order = await recipients()
+    expect(order.slice(4).sort()).toEqual(first.slice(0, 2).sort())
+    await repository.claim(ORG, order[0] ?? '', WEEK, 100)
+    expect(await recipients()).toEqual(order.slice(1))
   })
 
   it('refuses a process that lost the background lease', async () => {
@@ -167,17 +192,17 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
     const db = await getDb()
     await db.update(backgroundLease).set({ expiresAt: sql`now() - interval '1 second'` })
     const next = (await backgroundLeaseRepository.acquire('new', 60_000)) ?? 0
-    expect(await repository.claim(ORG, 'a-owner', WEEK, { epoch })).toBeNull()
-    expect(await repository.claim(ORG, 'a-owner', WEEK, { epoch: next })).not.toBeNull()
+    expect(await repository.claim(ORG, 'a-owner', WEEK, 100, { epoch })).toBeNull()
+    expect(await repository.claim(ORG, 'a-owner', WEEK, 100, { epoch: next })).not.toBeNull()
   })
 
   it('releases, finishes and forgets deliveries', async () => {
     const db = await getDb()
     await addPerson('a-owner')
-    await repository.claim(ORG, 'a-owner', WEEK)
+    await repository.claim(ORG, 'a-owner', WEEK, 100)
     await repository.release(ORG, 'a-owner', WEEK)
     expect(await recipients()).toEqual(['a-owner'])
-    await repository.claim(ORG, 'a-owner', WEEK)
+    await repository.claim(ORG, 'a-owner', WEEK, 100)
     await repository.finish(ORG, 'a-owner', WEEK, 'sent')
     expect(await db.select().from(weeklyEmailDelivery)).toMatchObject([{ status: 'sent' }])
     await repository.deleteOlderThan(WEEK)
@@ -252,7 +277,6 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
       previousFrom: WEEK_BEFORE,
     })
     expect(stats.current).toEqual({
-      samples: 24,
       countedSeconds: 7_200,
       peakWaiting: 5,
       unreadQueues: 7,
@@ -263,7 +287,7 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
       countableCompleted: 0,
       countableFailures: 2,
     })
-    expect(stats.previous).toMatchObject({ samples: 12, completed: 9, failures: 1 })
+    expect(stats.previous).toMatchObject({ countedSeconds: 3_600, completed: 9, failures: 1 })
     expect(stats.worst).toEqual([
       { name: 'mail', completed: 90, failures: 10, countable: false },
       { name: 'ünï/cödé 🐂', completed: 1, failures: 6, countable: false },

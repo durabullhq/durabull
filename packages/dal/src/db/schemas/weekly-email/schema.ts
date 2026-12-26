@@ -35,5 +35,6 @@ export const weeklyEmailDelivery = pgTable(
       columns: [table.organizationId, table.userId, table.weekStart],
     }),
     index('weekly_email_delivery_user_idx').on(table.userId),
+    index('weekly_email_delivery_week_start_idx').on(table.weekStart),
   ]
 )

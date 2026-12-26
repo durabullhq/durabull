@@ -1,16 +1,14 @@
-import { afterEach, describe, expect, it, mock } from 'bun:test'
+import { afterAll, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { env } from '@durabull/env'
-
-const send = mock()
-mock.module('resend', () => ({
-  Resend: class {
-    emails = { send }
-  },
-}))
 
 const { renderWeeklySummaryEmail, sendWeeklySummaryEmail } = await import('./index')
 const { formatDuration, formatRate } = await import('./templates/weekly-summary')
 ;(env as { RESEND_API_KEY?: string }).RESEND_API_KEY = 'test'
+
+const originalFetch = globalThis.fetch
+const request = mock((_url: string, _init: RequestInit) => Promise.resolve(new Response('{}')))
+const answer = (status: number, body: string) =>
+  request.mockResolvedValueOnce(new Response(body, { status }))
 
 const props = {
   organizationName: '<script>alert(1)</script> & Co',
@@ -40,7 +38,13 @@ const props = {
 const message = { ...props, to: 'a@example.com', subject: 'Weekly' }
 
 describe('weekly summary email', () => {
-  afterEach(() => send.mockReset())
+  beforeEach(() => {
+    request.mockClear()
+    globalThis.fetch = request as unknown as typeof fetch
+  })
+  afterAll(() => {
+    globalThis.fetch = originalFetch
+  })
 
   it('escapes names and says what is not known', async () => {
     const { html, text } = await renderWeeklySummaryEmail(props)
@@ -68,10 +72,15 @@ describe('weekly summary email', () => {
   })
 
   it('carries the headers for one-click unsubscribing', async () => {
-    send.mockResolvedValueOnce({ data: { id: '1' }, error: null })
+    answer(200, '{"id":"1"}')
     expect(await sendWeeklySummaryEmail(message)).toBe('sent')
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
+    expect(request).toHaveBeenCalledTimes(1)
+    const [url, init] = request.mock.calls[0] ?? []
+    expect(url).toBe('https://api.resend.com/emails')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test')
+    expect(JSON.parse(String(init?.body))).toMatchObject({
       to: 'a@example.com',
+      subject: 'Weekly',
       headers: {
         'List-Unsubscribe': `<${props.unsubscribeUrl}>`,
         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
@@ -84,16 +93,23 @@ describe('weekly summary email', () => {
     const original = console.error
     console.error = log
     try {
-      for (const [name, outcome] of [
-        ['rate_limit_exceeded', 'rate_limited'],
-        ['daily_quota_exceeded', 'quota_exceeded'],
-        ['monthly_quota_exceeded', 'quota_exceeded'],
-        ['application_error', 'failed'],
+      const named = (name: string) => JSON.stringify({ name, message: 'a@example.com' })
+      for (const [status, body, outcome] of [
+        [429, named('rate_limit_exceeded'), 'rate_limited'],
+        [429, named('daily_quota_exceeded'), 'quota_exceeded'],
+        [429, named('monthly_quota_exceeded'), 'quota_exceeded'],
+        // From a proxy in front of the provider.
+        [429, '<html>Too many requests</html>', 'rate_limited'],
+        [429, '', 'rate_limited'],
+        [429, 'null', 'rate_limited'],
+        [500, named('application_error'), 'failed'],
+        [502, '<html>Bad gateway a@example.com</html>', 'failed'],
+        [422, named('a@example.com'), 'failed'],
       ] as const) {
-        send.mockResolvedValueOnce({ data: null, error: { name, message: 'a@example.com' } })
+        answer(status, body)
         expect(await sendWeeklySummaryEmail(message)).toBe(outcome)
       }
-      send.mockRejectedValueOnce(new Error('a@example.com'))
+      request.mockRejectedValueOnce(new Error('a@example.com'))
       expect(await sendWeeklySummaryEmail(message)).toBe('failed')
     } finally {
       console.error = original

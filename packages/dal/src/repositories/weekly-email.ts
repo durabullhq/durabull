@@ -16,13 +16,17 @@ export interface WeeklyEmailOrganization {
   slug: string
 }
 
+export interface WeeklyEmailTurn extends WeeklyEmailOrganization {
+  /** Where it stands in this week's order. */
+  turn: string
+}
+
 export interface WeeklyEmailRecipient {
   userId: string
   email: string
 }
 
 export interface WeeklyConnectionPeriod {
-  samples: number
   /** Time in which jobs could be counted at all. */
   countedSeconds: number
   peakWaiting: number
@@ -53,8 +57,8 @@ export interface WeeklyConnectionStats {
   longestWait: { name: string | null; seconds: number } | null
 }
 
-/** Below this share of the time, a queue without counts does not distort the numbers. */
-const UNCOUNTED_TOLERANCE = 0.02
+/** Uncounted seconds that are not worth a remark: an hour of a week, half an hour of a day. */
+const toleratedOf = (counted: SQL) => sql`least(3600, ${counted} / 48.0)`
 
 const time = (date: Date) => sql`${date.toISOString()}::timestamptz`
 
@@ -79,6 +83,19 @@ const isMonitored = sql`c.enabled AND NOT EXISTS (
   SELECT 1 FROM ${billingResourceSuspension} s
   WHERE s.resource_kind = 'connection' AND s.resource_id = c.id::text
 )`
+
+/**
+ * Sorts whoever waited longest for an email first, so that a weekly limit does not always leave
+ * out the same ones. Those who waited equally long are in a different order every week. Only looks
+ * at earlier weeks, so the order stays the same while this week's emails go out.
+ */
+function turnOf(weekStart: Date, id: SQL, deliveries: SQL): SQL {
+  return sql`(
+    SELECT coalesce(to_char(max(d.week_start) AT TIME ZONE 'UTC', 'YYYYMMDD'), '00000000')
+    FROM ${weeklyEmailDelivery} d
+    WHERE ${deliveries} AND d.week_start < ${time(weekStart)}
+  ) || md5(${id} || ${weekStart.toISOString()}::text)`
+}
 
 export const weeklyEmailRepository = {
   async isOptedOut(userId: string): Promise<boolean> {
@@ -107,20 +124,23 @@ export const weeklyEmailRepository = {
   },
 
   /**
-   * The next organizations, by id, with recorded history in the week and somebody who has not got
-   * their email yet.
+   * The next organizations in this week's order, with recorded history in the week and somebody
+   * who has not got their email yet.
    */
   async listOrganizations(
     weekStart: Date,
     weekEnd: Date,
-    afterId: string,
+    afterTurn: string,
     limit: number
-  ): Promise<WeeklyEmailOrganization[]> {
+  ): Promise<WeeklyEmailTurn[]> {
     const db = await getDb()
-    const result = await db.execute<{ id: string; name: string; slug: string }>(sql`
-      SELECT org.id, org.name, org.slug
+    const result = await db.execute<{ id: string; name: string; slug: string; turn: string }>(sql`
+      SELECT org.id, org.name, org.slug, turn
       FROM ${organization} org
-      WHERE org.id > ${afterId}
+      CROSS JOIN LATERAL (
+        SELECT ${turnOf(weekStart, sql`org.id`, sql`d.organization_id = org.id`)} COLLATE "C" AS turn
+      ) turns
+      WHERE turn > ${afterTurn}
         AND EXISTS (
           SELECT 1 FROM ${redisConnection} c
           WHERE c.organization_id = org.id AND ${isMonitored}
@@ -134,7 +154,7 @@ export const weeklyEmailRepository = {
           SELECT 1 FROM ${member} m JOIN ${user} u ON u.id = m.user_id
           WHERE m.organization_id = org.id AND ${mayReceive(weekStart)}
         )
-      ORDER BY org.id
+      ORDER BY turn
       LIMIT ${limit}
     `)
     return result.rows
@@ -143,10 +163,17 @@ export const weeklyEmailRepository = {
   async listRecipientIds(organizationId: string, weekStart: Date, limit: number) {
     const db = await getDb()
     const result = await db.execute<{ user_id: string }>(sql`
-      SELECT DISTINCT u.id AS user_id
-      FROM ${member} m JOIN ${user} u ON u.id = m.user_id
-      WHERE m.organization_id = ${organizationId} AND ${mayReceive(weekStart)}
-      ORDER BY u.id
+      SELECT u.id AS user_id
+      FROM ${user} u
+      WHERE EXISTS (
+        SELECT 1 FROM ${member} m
+        WHERE m.organization_id = ${organizationId} AND m.user_id = u.id AND ${mayReceive(weekStart)}
+      )
+      ORDER BY ${turnOf(
+        weekStart,
+        sql`u.id`,
+        sql`d.organization_id = ${organizationId} AND d.user_id = u.id`
+      )} COLLATE "C"
       LIMIT ${limit}
     `)
     return result.rows.map((row) => row.user_id)
@@ -154,32 +181,43 @@ export const weeklyEmailRepository = {
 
   /**
    * Reserves one email. Null when somebody else has it, the person may no longer get it, or this
-   * process does not own the background jobs anymore.
+   * process does not own the background jobs anymore. The limit counts every reserved email of the
+   * week, whoever reserved it, because each may have cost a part of the provider's quota.
    */
   async claim(
     organizationId: string,
     userId: string,
     weekStart: Date,
+    weeklyLimit: number,
     fence?: BackgroundFence | null
-  ): Promise<WeeklyEmailRecipient | null> {
+  ): Promise<WeeklyEmailRecipient | 'limit_reached' | null> {
     const db = await getDb()
-    const result = await db.execute<{ user_id: string; email: string }>(sql`
-      WITH eligible AS (
-        SELECT DISTINCT u.id, u.email
-        FROM ${member} m JOIN ${user} u ON u.id = m.user_id
-        WHERE m.organization_id = ${organizationId} AND u.id = ${userId}
-          AND ${mayReceive(weekStart)} AND ${ownsBackgroundWorkSql(fence)}
-      ), claimed AS (
-        INSERT INTO ${weeklyEmailDelivery} (organization_id, user_id, week_start)
-        SELECT ${organizationId}::text, eligible.id, ${time(weekStart)} FROM eligible
-        ON CONFLICT DO NOTHING
-        RETURNING user_id
-      )
-      SELECT claimed.user_id, eligible.email
-      FROM claimed JOIN eligible ON eligible.id = claimed.user_id
-    `)
-    const row = result.rows[0]
-    return row ? { userId: row.user_id, email: row.email } : null
+    return db.transaction(async (tx) => {
+      // One at a time, or two processes could both take the last one.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('weekly_email_delivery'))`)
+      const counted = await tx.execute<{ taken: number }>(sql`
+        SELECT count(*)::int AS taken FROM ${weeklyEmailDelivery}
+        WHERE week_start = ${time(weekStart)}
+      `)
+      if ((counted.rows[0]?.taken ?? 0) >= weeklyLimit) return 'limit_reached'
+      const result = await tx.execute<{ user_id: string; email: string }>(sql`
+        WITH eligible AS (
+          SELECT DISTINCT u.id, u.email
+          FROM ${member} m JOIN ${user} u ON u.id = m.user_id
+          WHERE m.organization_id = ${organizationId} AND u.id = ${userId}
+            AND ${mayReceive(weekStart)} AND ${ownsBackgroundWorkSql(fence)}
+        ), claimed AS (
+          INSERT INTO ${weeklyEmailDelivery} (organization_id, user_id, week_start)
+          SELECT ${organizationId}::text, eligible.id, ${time(weekStart)} FROM eligible
+          ON CONFLICT DO NOTHING
+          RETURNING user_id
+        )
+        SELECT claimed.user_id, eligible.email
+        FROM claimed JOIN eligible ON eligible.id = claimed.user_id
+      `)
+      const row = result.rows[0]
+      return row ? { userId: row.user_id, email: row.email } : null
+    })
   },
 
   async finish(
@@ -270,9 +308,9 @@ export const weeklyEmailRepository = {
           AND captured_at >= ${time(range.previousFrom ?? range.from)}
           AND captured_at < ${time(range.to)}
       ), period AS (
-        SELECT current, sum(sample_count)::float8 AS samples,
-          sum(counted_seconds)::float8 AS counted, max(waiting)::float8 AS waiting,
-          CASE WHEN avg((queue_count > sampled_queues)::int) > ${UNCOUNTED_TOLERANCE}::float8
+        SELECT current, sum(counted_seconds)::float8 AS counted, max(waiting)::float8 AS waiting,
+          CASE WHEN sum(counted_seconds) FILTER (WHERE queue_count > sampled_queues)
+              > ${toleratedOf(sql`sum(counted_seconds)`)}
             THEN max(greatest(queue_count - sampled_queues, 0)) ELSE 0 END AS unread
         FROM history WHERE source = last_source GROUP BY current
       ), entry AS (
@@ -287,11 +325,11 @@ export const weeklyEmailRepository = {
         ) parts
         GROUP BY current, key
       ), queue AS (
-        SELECT entry.*, uncounted <= period.counted * ${UNCOUNTED_TOLERANCE}::float8 AS countable
+        SELECT entry.*, uncounted <= ${toleratedOf(sql`period.counted`)} AS countable
         FROM entry JOIN period USING (current)
       )
       SELECT period.current, jsonb_build_object(
-          'samples', period.samples, 'countedSeconds', period.counted,
+          'countedSeconds', period.counted,
           'peakWaiting', period.waiting, 'unreadQueues', period.unread,
           'uncountedQueues', count(queue.key) FILTER (WHERE NOT countable),
           'added', coalesce(sum(added), 0), 'completed', coalesce(sum(completed), 0),
@@ -315,7 +353,7 @@ export const weeklyEmailRepository = {
           ) slowest
         ) END AS longest_wait
       FROM period LEFT JOIN queue ON queue.current = period.current
-      GROUP BY period.current, period.samples, period.counted, period.waiting, period.unread
+      GROUP BY period.current, period.counted, period.waiting, period.unread
     `)
     const current = result.rows.find((row) => row.current)
     return {

@@ -8,6 +8,7 @@ import { getEntitlement, getStorageRetentionDays } from '../billing/entitlements
 import { mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { maintainQueueHistory, QUEUE_HISTORY_DELETE_BATCH } from './queue-history'
 import { getRedisHealthRetentionDays, pruneRedisHealthHistory } from './redis-health-history'
+import { pruneWeeklyEmailDeliveries } from './weekly-email'
 
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 const CLEANUP_CATCHUP_DELAY_MS = 5_000
@@ -49,6 +50,12 @@ async function runRedisHealthCleanup(): Promise<void> {
     await maintainQueueHistory(getRedisHealthRetentionDays())
   } catch (error) {
     console.error('[queue-history] Maintenance failed:', error)
+  }
+
+  try {
+    await pruneWeeklyEmailDeliveries()
+  } catch (error) {
+    console.error('[weekly-email] Removing old records failed:', error)
   }
 
   try {
