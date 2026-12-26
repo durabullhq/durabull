@@ -46,6 +46,17 @@ const optionalBoolean = z.preprocess((value) => {
   return value
 }, z.boolean().optional())
 
+/** A boolean, or a comma-separated list of the organizations a feature is on for. */
+const optionalSwitch = z.preprocess((value) => {
+  if (typeof value !== 'string') return value
+  const flag = optionalBoolean.safeParse(value)
+  if (flag.success) return flag.data
+  return value
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+}, z.union([z.boolean(), z.array(z.string().regex(/^[\w-]{1,64}$/)).min(1)]).optional())
+
 const nodeEnvSchema = z.preprocess(
   emptyToUndefined,
   z.enum(['development', 'test', 'production']).optional()
@@ -109,9 +120,10 @@ const envSchema = z.object({
   /**
    * Let teams connect a Redis in a private network through the outbound-only connector
    * (docs/adr/0003). Off by default: no route, socket or UI exists without it.
+   * `true`, or the ids of the only organizations that may use it, separated by commas.
    * Not released yet, see docs/launch/private-redis-connector.
    */
-  DURABULL_CONNECTOR_ENABLED: optionalBoolean,
+  DURABULL_CONNECTOR_ENABLED: optionalSwitch,
   /** Disable background jobs for isolated tests or standby deployments. */
   DURABULL_BACKGROUND_ENABLED: optionalBoolean,
   /**

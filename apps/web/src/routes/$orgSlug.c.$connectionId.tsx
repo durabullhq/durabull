@@ -18,6 +18,11 @@ function isAlertRulesPath(pathname: string): boolean {
   return /\/alerts\/rules\/?$/.test(pathname)
 }
 
+/** Not a queue that is called "alerts". */
+function isAlertsPath(pathname: string): boolean {
+  return /^\/[^/]+\/c\/[^/]+\/alerts(\/|$)/.test(pathname)
+}
+
 function ConnectionLayout() {
   const { orgSlug, connectionId } = Route.useParams()
   const { connections } = useConnection()
@@ -35,7 +40,7 @@ function ConnectionLayout() {
   // Explain that once here rather than letting each page fail separately.
   if (connection && (!usable || isAway)) {
     // Incidents and rules are stored by Durabull. They stay readable without Redis.
-    const onRules = isAway ? /\/alerts(\/|$)/.test(pathname) : isAlertRulesPath(pathname)
+    const onRules = isAway ? isAlertsPath(pathname) : isAlertRulesPath(pathname)
     return (
       <div className="space-y-4">
         <ConnectionUnavailable

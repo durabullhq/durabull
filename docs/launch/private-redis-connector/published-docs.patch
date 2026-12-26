@@ -80,7 +80,7 @@ index adc4f69..51f9839 100644
  | `VITE_PUBLIC_APP_URL` | Unset | Browser app URL fallback; normally match `APP_BASE_URL`. Vite embeds client environment values at build time. |
  | `DURABULL_AUTHLESS` | `false` | Bypass login and grant owner access. Use only in trusted local/private environments. |
  | `DURABULL_ENV_CONNECTIONS` | `false` | Manage Redis connections through environment variables instead of UI/API create/edit/delete. |
-+| `DURABULL_CONNECTOR_ENABLED` | `false` | Offer the [Private Redis Connector](/documentation/getting-started/private-redis-connector) for Redis servers this server cannot reach. |
++| `DURABULL_CONNECTOR_ENABLED` | `false` | Offer the [Private Redis Connector](/documentation/getting-started/private-redis-connector) for Redis servers this server cannot reach: `true`, or organization ids separated by commas. |
  | `TRUST_PROXY` | `false` | Honor forwarding headers for rate-limit keys; enable only behind a proxy that controls those headers. Cloud enables this behavior automatically. |
  | `DISABLE_RATE_LIMIT` | `false` | Disable all in-memory API and MCP rate limits. Keep unset in production. |
  
@@ -118,7 +118,7 @@ index 302fca4..e5edaf1 100644
 +Creating, replacing and revoking need the owner or admin role. The connector itself uses the WebSocket
 +at `/api/connector/v1/connect`. Requests for a connection whose connector is away return `503` with the
 +code `connector_offline`; `connector_redis_unreachable` and `connector_redis_auth` mean that the
-+connector is there, but Redis is not usable.
++connector is there, but Redis is not usable. `connector_limit` means that a reply was too large.
 +
  ### Organization resources
  

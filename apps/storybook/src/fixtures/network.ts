@@ -439,12 +439,15 @@ export const worker = setupWorker(
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
-    if (request.method !== 'GET' && path.startsWith('/connectors'))
+    if (request.method !== 'GET' && path.startsWith('/connectors')) {
+      if (path.endsWith('/rotate')) setConnectorFixture('waiting')
+      if (path.endsWith('/revoke')) setConnectorFixture('revoked')
       return HttpResponse.json(
         path.endsWith('/check')
           ? { ok: true, latencyMs: 14 }
           : { success: true, connection: connections[1], token: connectorTokenFixture }
       )
+    }
     if (request.method !== 'GET')
       return HttpResponse.json({
         success: true,

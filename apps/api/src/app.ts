@@ -9,7 +9,8 @@ import { secureHeaders } from 'hono/secure-headers'
 
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
 import { toBillingHttpError } from './billing/errors'
-import { isConnectorEnabled } from './connector'
+import { isConnectorEnabled, isConnectorEnabledFor } from './connector'
+import { StreamAbortError } from './connector/resp-scanner'
 import { getAuth } from './lib/auth'
 import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
@@ -121,6 +122,8 @@ function isRedisConnectionError(error: unknown): boolean {
     return true
   }
 
+  if (error instanceof StreamAbortError) return true
+
   const message = normalizeErrorMessage(error).toLowerCase()
   if (message.includes('failed to decrypt redis connection url')) {
     return false
@@ -160,7 +163,7 @@ export interface CreateApiAppOptions {
   enforceBillingDeploymentSafety?: boolean
 }
 
-function getAppConfig() {
+function getAppConfig(organizationId?: string | null) {
   const persistence = getDatabaseMode()
   const posthogKey = env.POSTHOG_KEY ?? null
 
@@ -177,7 +180,7 @@ function getAppConfig() {
       uiHost: DEFAULT_POSTHOG_UI_HOST,
     },
     telemetry: getTelemetryStatus(),
-    connectors: isConnectorEnabled(),
+    connectors: isConnectorEnabledFor(organizationId),
     version: getAppVersionPayload(),
     billing: {
       enabled: getBillingConfig().enabled,
@@ -311,7 +314,12 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
                 code: error.problem,
                 message: error.publicMessage ?? REDIS_CONNECTION_ERROR_MESSAGE,
               }
-            : { message: REDIS_CONNECTION_ERROR_MESSAGE }),
+            : error instanceof StreamAbortError
+              ? {
+                  ...(error.overLimit ? { code: 'connector_limit' } : {}),
+                  message: error.message,
+                }
+              : { message: REDIS_CONNECTION_ERROR_MESSAGE }),
           detail: env.NODE_ENV === 'production' ? undefined : detail,
         },
         503
@@ -467,7 +475,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   api
     .get('/app/config', async (c) => {
       await touchUserLastSignIn(c.get('user')?.id)
-      return c.json(getAppConfig())
+      return c.json(getAppConfig(c.get('organizationId')))
     })
     .get('/session', (c) => {
       const user = c.get('user')

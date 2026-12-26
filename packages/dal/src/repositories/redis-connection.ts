@@ -39,13 +39,14 @@ function withDecryptedUrl(connection: RedisConnection): RedisConnection {
 export const redisConnectionRepository = {
   /**
    * Create a new Redis connection for an organization.
-   * Requires organizationId.
+   * Requires organizationId. `transaction` is for a caller that writes more than this row.
    */
   async create(
-    data: Omit<NewRedisConnection, 'id' | 'createdAt' | 'updatedAt'>
+    data: Omit<NewRedisConnection, 'id' | 'createdAt' | 'updatedAt'>,
+    transaction?: Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>
   ): Promise<RedisConnection> {
     assertConnectionWritesEnabled()
-    const db = await getDbForOrganization(data.organizationId)
+    const db = transaction ?? (await getDbForOrganization(data.organizationId))
     const id = uuidv7()
     const now = new Date()
 

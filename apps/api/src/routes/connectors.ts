@@ -17,7 +17,7 @@ import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { z } from 'zod'
 import { assertCapacity, isResourceSuspended } from '../billing/entitlements'
-import { isConnectorEnabled } from '../connector'
+import { isConnectorEnabled, isConnectorEnabledFor } from '../connector'
 import { connectorHub } from '../connector/hub'
 import { createConnectorSecret } from '../connector/token'
 import { getRedis, RedisUnavailableError } from '../lib/redis'
@@ -94,6 +94,9 @@ const app = new Hono()
     return next()
   })
   .use('*', requireOrganization)
+  .use('*', async (c, next) =>
+    isConnectorEnabledFor(c.get('organizationId')) ? next() : c.notFound()
+  )
 
   // Create a connection that is reached through the connector. The token is only shown here.
   .post(

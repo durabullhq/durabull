@@ -107,8 +107,9 @@ What a lease cannot do:
 
 ## Private Redis connectors
 
-Off unless `DURABULL_CONNECTOR_ENABLED=true` is set in the dashboard. Do not set it before every step of
-`docs/launch/private-redis-connector/README.md` is done: the app shows a command that downloads the
+Off unless `DURABULL_CONNECTOR_ENABLED` is set in the dashboard: to a list of organization ids separated
+by commas, or to `true` for everybody. Start with a list. Do not set it before the earlier steps of
+`docs/launch/private-redis-connector/README.md` are done: the app shows a command that downloads the
 connector, which is not published yet.
 
 - Connectors hold a WebSocket to `app.durabull.io`. Cloudflare and Render pass it without a setting.
@@ -116,7 +117,9 @@ connector, which is not published yet.
 - During a deploy a connector connects to both releases, so the jobs of the old one keep their
   tunnel. The old release tells connectors to leave when it gets `SIGTERM`.
 - An idle connector costs about 10 KB of memory. At most 1,000 are accepted, and all data in transit
-  is limited to 32 MB of commands and 64 MB of replies, which take up to three times as much memory.
+  is limited to 32 MB of commands and 32 MB of replies, which take up to three times as much memory.
+  Replies are read at 32 MB per second for all connectors together. The measured peaks under attack are
+  in `docs/adr/0003-private-redis-connector.md`.
 - Setting the variable to `false` ends all sockets at the next start. Connections, tokens and alert
   rules stay, and those connections are shown as unreachable.
 

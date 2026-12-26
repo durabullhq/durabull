@@ -9,7 +9,15 @@ export { ConnectorGateway } from './gateway'
 
 /** Without the switch there is no route, no socket, no timer and no UI. */
 export function isConnectorEnabled(): boolean {
-  return env.DURABULL_CONNECTOR_ENABLED === true
+  return Boolean(env.DURABULL_CONNECTOR_ENABLED)
+}
+
+/** The switch can name the only organizations that may use it. */
+export function isConnectorEnabledFor(organizationId: string | null | undefined): boolean {
+  const enabled = env.DURABULL_CONNECTOR_ENABLED
+  if (Array.isArray(enabled))
+    return Boolean(organizationId) && enabled.includes(organizationId ?? '')
+  return enabled === true
 }
 
 export async function startConnectorGateway(): Promise<ConnectorGateway | null> {
@@ -19,6 +27,7 @@ export async function startConnectorGateway(): Promise<ConnectorGateway | null> 
     repository: redisConnectorRepository,
     shared: Boolean(env.DATABASE_URL),
     clientAddress: (request) => trustedClientIp((name) => request.headers.get(name)),
+    isAllowed: isConnectorEnabledFor,
     isSuspended: (connectionId) => isResourceSuspended('connection', connectionId),
   })
   await gateway.start()

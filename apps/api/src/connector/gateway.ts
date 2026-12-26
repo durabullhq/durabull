@@ -38,6 +38,8 @@ export interface ConnectorGatewayOptions {
   shared: boolean
   /** The client's address, from headers only when a proxy is trusted to set them. */
   clientAddress: (request: Request) => string | null
+  /** Whether the organization may use connectors at all. */
+  isAllowed: (organizationId: string) => boolean
   isSuspended: (connectionId: string) => Promise<boolean>
   tickMs?: number
 }
@@ -149,6 +151,13 @@ export class ConnectorGateway {
       const [access] = await repository.findAccess([token.connectionId])
       const hash = hashConnectorSecret(token.secret)
       if (!matchesConnectorHash(hash, access?.tokenHash) || !access) return invalidToken()
+      if (!this.options.isAllowed(access.organizationId)) {
+        return refuse(
+          403,
+          'not_available',
+          'Private connections are not available for this organization.'
+        )
+      }
       if (!access.enabled) {
         return refuse(403, 'connection_disabled', 'This connection is disabled in Durabull.')
       }
@@ -222,6 +231,8 @@ export class ConnectorGateway {
     socket.data.session = session
     session.welcome(this.instanceId)
     if (this.peers.length > 0) session.announcePeers(this.peers)
+    // The first frames may already have been too many for the socket.
+    if (!session.isOpen) return
     hub.add(session)
     this.markSeen([connectionId], version)
   }
@@ -250,7 +261,8 @@ export class ConnectorGateway {
     this.ticks += 1
     try {
       if (this.ticks % HEARTBEAT_TICKS === 0) await this.heartbeat()
-      if (hub.size === 0) return
+      // A login that waits has to hear of changes too.
+      if (hub.size === 0 && this.logins === 0) return
       const revision = await this.lookForInstances()
       if (this.stopped) return
       // A login in progress may have read the database before that change.
@@ -276,7 +288,7 @@ export class ConnectorGateway {
    */
   private async lookForInstances(): Promise<number> {
     if (!this.options.shared) return this.revision
-    const instances = await this.options.repository.listInstances()
+    const instances = await this.options.repository.listInstances(this.instanceId)
     const revision = instances.find(({ id }) => id === this.instanceId)?.revision ?? 0
     const peers = instances
       .map(({ id }) => id)
@@ -292,12 +304,14 @@ export class ConnectorGateway {
   /** Ends sockets whose token or connection is no longer good, however that came about. */
   private async reconcile(connectionIds: string[]): Promise<boolean> {
     const { hub, repository } = this.options
+    // One that logs in from here on was judged by newer rows than these.
+    const sessions = hub.all()
     try {
       const rows = await repository.findAccess(connectionIds)
       const allowed = new Map(rows.map((row) => [row.connectionId, row]))
       const checked = new Set(connectionIds)
-      for (const session of hub.all()) {
-        if (!checked.has(session.connectionId)) continue
+      for (const session of sessions) {
+        if (!session.isOpen || !checked.has(session.connectionId)) continue
         const access = allowed.get(session.connectionId)
         const revoked = !access || access.tokenHash !== session.tokenHash
         const paused =

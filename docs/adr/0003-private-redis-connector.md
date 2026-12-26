@@ -1,6 +1,7 @@
 # ADR-0003: Private Redis connector
 
-Status: Accepted · 2026-12-26 · Off by default (`DURABULL_CONNECTOR_ENABLED`)
+Status: Accepted · 2026-12-26 · Off by default. `DURABULL_CONNECTOR_ENABLED` is `true`, `false` or a list of
+organization ids, for which the server alone decides
 
 ## Context
 
@@ -96,11 +97,14 @@ sockets against the database, which also covers paths without a hook, such as de
 | Streams per socket | 8. The connector allows 16 Redis connections, including ones being opened or closed |
 | Frame | 32 KiB payload |
 | Unsent data | 8 MiB per stream, 8 MiB per socket, 32 MiB per process for both together. A write counts at least 512 bytes |
-| One Redis reply | 32 MiB, counting 128 bytes of overhead per element, 1 KiB per error, at least 512 bytes per frame, and an unfinished line again with every frame that continues it |
-| Replies in progress or unread | 48 MiB per stream, 64 MiB per process |
-| Over a limit per process | the organization that uses the most loses its largest stream or socket |
-| Time for all replies to commands sent together | 5 minutes: 32 MiB need 0.9 Mbit/s, 5 MiB 140 kbit/s, 1 MiB 28 kbit/s |
-| Frames, pings and pongs | 5,000 per second, burst 50,000 |
+| One Redis reply | 16 MiB, counting 128 bytes of overhead per element, 1 KiB per error and at least 512 bytes per frame |
+| Replies in progress or unread | 24 MiB per stream, 32 MiB per process |
+| Replies passed on to ioredis | 32 MiB of cost per second for the process, burst 16 MiB. An organization gets 256 KiB per second, burst 1 MiB, in any case. The rest waits in its window, which counts as held |
+| Over a limit per process | first the reply that has been arriving for longest, if for more than 30 s; then the organization that uses the most loses its largest stream or socket |
+| After a stream ended for a limit | its organization gets no new stream for 5 s |
+| Time for all replies to commands sent together | 5 minutes: 16 MiB need 0.45 Mbit/s, 1 MiB 28 kbit/s |
+| Frames, pings and pongs | 1,000 per second, burst 5,000, for all sockets of an organization. A frame of 1 KiB or more, or one that completes an answer, counts an eighth |
+| Connector: answers to pings | none while its socket is congested; closed above 4 MiB of unsent data |
 | Connect attempts | burst 30 then one every 2 s per address; burst 10 then one every 5 s per token |
 | Silent socket | closed after 60 s; Bun pings shortly before |
 | Command without any reply data | stream closed after 60 s |
@@ -123,8 +127,10 @@ availability of the shared container.
 | Malicious Redis: huge or endless replies, tiny-element arrays, unsolicited replies | The reply guard counts bytes and elements before ioredis buffers them. It ends that stream and its commands, which are not sent again |
 | Rights grow by accident | The connector refuses a `REDIS_URL` with a user name but no password, which would log in as `default`, and one with options it does not read |
 | Compromised Durabull floods the customer's Redis with connections | 16 per socket, counted until each is really closed |
-| Replies cut into tiny frames | Every frame has a minimum charge, because the parser keeps each as a buffer of its own (about 200 bytes) and searches an unfinished line again every time |
-| One organization fills the shared limits, for example with replies that never end | It is the one that loses a stream, not another organization; a reply also has a time limit |
+| Replies cut into tiny frames | Every frame has a minimum charge and counts towards a limit per organization. The parser only sees whole lines and strings, see below |
+| One organization fills the shared limits, for example with replies that never end | It is the one that loses a stream, not another organization, and it waits before the next. A reply also has a time limit |
+| Many organizations each hold a small part of the shared limit | Replies older than 30 s go first, so an honest large reply is not the one that pays |
+| Compromised Durabull floods the connector with pings | It answers none while congested and closes a socket that does not take its data |
 | Slow Redis or connector | Credit per stream, bounded queues, stall timeout |
 | Half-open sockets | 60 s idle timeout on the server, 90 s on the connector |
 | Man in the middle | `wss://` with certificate checks; plain `ws://` only to loopback unless allowed explicitly |
@@ -152,11 +158,46 @@ the peak for empty and short strings, integers, nulls and nested arrays, and abo
 strings take two to three times their bytes, because the raw and the decoded form exist together. RESP3
 types are refused by their first byte.
 
-A reply of 30 MB sent one byte per frame, by 10 and by 20 connectors at once: the charge stays at 64 MiB and
-the process grew by 87 to 182 MB at the peak, which includes buffers of ended streams that were not collected
-yet (at most 54 MB after a collection). Without the minimum charge it grew by 227 MB in 16 seconds with 10
-connectors, charged as 1 MiB, so nothing limited it. The same with a status line blocked the event loop for 6.9 s, now 11 ms.
-Fragments of an unfinished WebSocket message are joined by Bun and limited to one frame.
+### Why ioredis never sees half a string
+
+redis-parser joins a string that arrives in pieces in one pool for the whole process, three times the size
+of the string, and every piece cut from that pool keeps all of it in memory. Tiny strings that were cut in
+two pinned hundreds of megabytes this way and killed the server. The tunnel therefore joins split strings
+and lines itself, in a buffer of exactly their size, and hands on only whole ones, so the pool is never used
+for a connector. This needs no patch of a dependency. Direct connections still go through the parser as
+before, with that weakness: there it takes a hostile Redis that a customer connected by address.
+
+### Why replies are paced
+
+A finished reply is garbage and no longer counts as held, but its memory is only free after a collection,
+and half a CPU does not collect as fast as a fast connector sends. Without a rate, connectors that completed
+one 16 MB reply after another killed the server although every limit held. The rate counts cost, not bytes on
+the wire: 256 KiB of window can carry 60 MiB worth of tiny errors.
+
+The price: one 15 MB value takes about 0.45 s instead of 0.09 s when many follow each other. Values of 1 MB
+and pages of 2 MB run at 32 MB per second after the first 16 MB. Small replies are as fast as before.
+
+### Measured under attack
+
+The gateway ran in a container with 0.5 CPU and 512 MB that already used 300 MB, 31 patterns, five runs of
+20 seconds each. None of the 155 runs was killed. The highest total in them was 460 MB. A single run just
+before them reached 476 MB with the same code.
+
+| Pattern | Memory above the 300 MB, lowest and highest run |
+| --- | --- |
+| Values of 1 to 16 MB, one after another, 1 to 40 connectors with up to 8 streams | 125 to 160 MB, once 176 MB |
+| Replies that never end: strings, integers, errors, nested and empty arrays | 54 to 149 MB |
+| Tiny errors and integers in replies that end | 85 to 138 MB |
+| Tiny strings cut in two (killed the server before) | 126 to 135 MB |
+| One byte per frame, 40 connectors | 17 to 95 MB |
+| Frames of 1 KiB, 20 connectors; 40 connectors that reconnect all the time | 117 to 141 MB |
+| Replies over 16 MiB, refused by their header | 17 to 18 MB |
+
+The event loop was late by more than 100 ms in 6 of the runs, by 209 ms at most. The 300 MB were filled
+artificially, so this does not show what the whole application adds while it serves pages. Each run is short;
+a leak over days would not show.
+
+Flooding a connector with pings (5 GB in 15 s) left it at 69 MB. Before, it grew to 1.9 GB in 6 s.
 
 ## Consequences
 

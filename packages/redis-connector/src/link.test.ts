@@ -93,8 +93,49 @@ test('losing Durabull also ends connections that are being opened', async () => 
   await Bun.sleep(50)
   expect(sockets.size).toBe(5)
   link.close()
-  await Bun.sleep(50)
-  for (const socket of sockets) socket.end()
-  await Bun.sleep(50)
+  const deadline = Date.now() + 2_000
+  while (sockets.size > 0 && Date.now() < deadline) await Bun.sleep(20)
   expect(sockets.size).toBe(0)
+})
+
+test('many small pieces for a slow Redis arrive whole and in order', async () => {
+  const { sockets, sent, receive } = await setup(true)
+  receive(encodeFrame(FrameType.Open, 1))
+  await Bun.sleep(50)
+  const [redis] = sockets
+  if (!redis) throw new Error('not connected')
+  redis.removeAllListeners('data')
+  redis.pause()
+  let expected = ''
+  // More than the system takes, given out again only as far as Redis took it.
+  let credit = 262_144
+  let at = 0
+  const send = () => {
+    for (const { type, payload } of sent.splice(0)) {
+      if (type === FrameType.Window) credit += payload.readUInt32BE(0)
+    }
+    for (; credit >= 100 && at < 40_000; at += 1) {
+      const piece = String(at).padEnd(100, '.')
+      expected += piece
+      credit -= 100
+      receive(encodeFrame(FrameType.Data, 1, Buffer.from(piece)))
+    }
+  }
+  for (let i = 0; i < 20; i += 1) {
+    send()
+    await Bun.sleep(5)
+  }
+  expect(at).toBeLessThan(40_000)
+  let received = ''
+  redis.on('data', (chunk) => {
+    received += chunk.toString('latin1')
+  })
+  redis.resume()
+  const deadline = Date.now() + 5_000
+  while (received.length < 4_000_000 && Date.now() < deadline) {
+    send()
+    await Bun.sleep(2)
+  }
+  expect(received.length).toBe(4_000_000)
+  expect(received === expected).toBe(true)
 })

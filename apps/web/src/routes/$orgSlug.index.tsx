@@ -8,6 +8,7 @@ import { NoConnectionConfigured } from '@/components/no-connection-configured'
 import { OrganizationOnboarding } from '@/components/organization-onboarding'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
+import { useRefreshConnections } from '@/hooks/use-connector'
 import { useOrganizations } from '@/hooks/use-organization'
 
 const onboardingSearchSchema = z.object({
@@ -55,6 +56,7 @@ function OrgIndexRoute() {
   const [onboardingCompleted, setOnboardingCompleted] = useState(() => readOnboardingState(orgSlug))
 
   const [settingUpConnector, setSettingUpConnector] = useState(false)
+  const refreshConnections = useRefreshConnections()
 
   useEffect(() => {
     setOnboardingCompleted(readOnboardingState(orgSlug))
@@ -63,13 +65,18 @@ function OrgIndexRoute() {
   const completeOnboarding = useCallback(() => {
     writeOnboardingState(orgSlug)
     setOnboardingCompleted(true)
+    // Skipping also ends the setup of a connector that was already created.
+    if (settingUpConnector) {
+      setSettingUpConnector(false)
+      void refreshConnections()
+    }
     void navigate({
       to: '/$orgSlug',
       params: { orgSlug },
       search: {},
       replace: true,
     })
-  }, [navigate, orgSlug])
+  }, [navigate, orgSlug, refreshConnections, settingUpConnector])
 
   if (isLoading) {
     return (

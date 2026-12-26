@@ -1,5 +1,5 @@
 import { CONNECTOR_REDIS_URL, isConnectorRedisUrl } from '@durabull/utils/connector-url'
-import { and, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { shouldUseEnvConnections } from '../db/env-redis-connections'
 import { decryptRedisUrl } from '../db/redis-url-encryption'
@@ -43,22 +43,19 @@ export const redisConnectorRepository = {
     data: Pick<RedisConnection, 'name' | 'environment' | 'prefix' | 'isDefault' | 'organizationId'>,
     buildTokenHash: (connectionId: string) => string
   ): Promise<RedisConnection> {
-    const connection = await redisConnectionRepository.create({ ...data, url: CONNECTOR_REDIS_URL })
-    try {
-      const db = await getDb()
-      await db.insert(redisConnector).values({
+    const db = await getDb()
+    return db.transaction(async (tx) => {
+      const connection = await redisConnectionRepository.create(
+        { ...data, url: CONNECTOR_REDIS_URL },
+        tx
+      )
+      await tx.insert(redisConnector).values({
         connectionId: connection.id,
         tokenHash: buildTokenHash(connection.id),
         tokenCreatedAt: sql`now()`,
       })
       return connection
-    } catch (error) {
-      // Nobody has seen this connection yet; without a token row it could never come online.
-      await redisConnectionRepository
-        .deleteIfNoAlertRules(connection.id, data.organizationId)
-        .catch(() => {})
-      throw error
-    }
+    })
   },
 
   /** State of one connector, scoped to its organization. */
@@ -135,13 +132,14 @@ export const redisConnectorRepository = {
       .where(sql`${connectorInstance.seenAt} < now() - ${INSTANCE_TTL}`)
   },
 
-  /** Every live instance, this one included. Bounded: a table of running processes. */
-  async listInstances(): Promise<Array<{ id: string; revision: number }>> {
+  /** Live instances. Bounded, and the asking one comes first, so its revision is never left out. */
+  async listInstances(instanceId: string): Promise<Array<{ id: string; revision: number }>> {
     const db = await getDb()
     return db
       .select({ id: connectorInstance.id, revision: connectorInstance.revision })
       .from(connectorInstance)
       .where(sql`${connectorInstance.seenAt} >= now() - ${INSTANCE_TTL}`)
+      .orderBy(sql`${connectorInstance.id} = ${instanceId} DESC`, desc(connectorInstance.seenAt))
       .limit(16)
   },
 

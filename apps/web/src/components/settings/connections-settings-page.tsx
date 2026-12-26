@@ -562,7 +562,8 @@ function ConnectionFormDialog({
 
   const isPrivate =
     mode === 'edit' ? existingConnection?.kind === 'connector' : connectors && network === 'private'
-  const saveError = createMutation.error ?? createPrivateMutation.error ?? updateMutation.error
+  const creation = isPrivate ? createPrivateMutation : createMutation
+  const saveError = mode === 'edit' ? updateMutation.error : creation.error
   const isLoading =
     createMutation.isPending || createPrivateMutation.isPending || updateMutation.isPending
   const isTesting = testMutation.isPending
@@ -596,6 +597,8 @@ function ConnectionFormDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    // A create link closes the form at the plan's limit, which this connection may reach.
+    if (mode === 'create') onOpenChange(true)
 
     try {
       if (mode === 'create' && isPrivate) {

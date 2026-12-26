@@ -164,7 +164,10 @@ export interface RunningGateway {
 export async function runGateway(
   repository: MemoryRepository | typeof redisConnectorRepository,
   options: { limits?: Partial<ConnectorLimits>; port?: number; hub?: ConnectorHub } & Partial<
-    Pick<ConnectorGatewayOptions, 'shared' | 'tickMs' | 'clientAddress' | 'isSuspended'>
+    Pick<
+      ConnectorGatewayOptions,
+      'isAllowed' | 'shared' | 'tickMs' | 'clientAddress' | 'isSuspended'
+    >
   > = {}
 ): Promise<RunningGateway> {
   const hub = options.hub ?? new ConnectorHub({ ...CONNECTOR_LIMITS, ...options.limits })
@@ -172,6 +175,7 @@ export async function runGateway(
     hub,
     repository: repository as unknown as ConnectorGatewayOptions['repository'],
     shared: options.shared ?? true,
+    isAllowed: options.isAllowed ?? (() => true),
     clientAddress: options.clientAddress ?? (() => null),
     isSuspended:
       options.isSuspended ??

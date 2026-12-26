@@ -7,6 +7,8 @@ const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const HANDSHAKE_TIMEOUT_MS = 15_000
 const MAX_HANDSHAKE_BYTES = 16 * 1024
 const MAX_ERROR_BODY_BYTES = 2 * 1024
+/** Far above what waiting for `drain` lets through, so only a hostile server gets here. */
+const MAX_UNSENT_BYTES = 4 * 1024 * 1024
 
 export interface ConnectOptions {
   url: URL
@@ -137,7 +139,9 @@ export class WebSocketConnection {
     for (let i = 0; i < payload.length; i += 1) {
       frame[header + i] = (payload[i] as number) ^ (mask[i & 3] as number)
     }
-    return this.socket.write(frame)
+    const accepted = this.socket.write(frame)
+    if (this.socket.writableLength > MAX_UNSENT_BYTES) this.terminate()
+    return accepted
   }
 
   private parse(): void {
@@ -173,8 +177,10 @@ export class WebSocketConnection {
 
       if (opcode >= 0x8) {
         if (!final || length > 125) throw violation()
-        if (opcode === 0x9) this.writeFrame(0xa, payload)
-        else if (opcode === 0x8) {
+        // While data is waiting the server sees that the connection is alive without an answer.
+        if (opcode === 0x9) {
+          if (!this.congested) this.writeFrame(0xa, payload)
+        } else if (opcode === 0x8) {
           this.closeCode = length >= 2 ? payload.readUInt16BE(0) : 1005
           this.sendClose(length >= 2 ? this.closeCode : 1000)
           this.finish()

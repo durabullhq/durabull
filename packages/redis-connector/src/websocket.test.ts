@@ -175,3 +175,49 @@ describe('WebSocket client', () => {
     expect(asked).not.toContain('secret')
   })
 })
+
+describe('a server that sends but does not read', () => {
+  async function deafServer(flood: Buffer) {
+    const server = net.createServer((socket) => {
+      socket.on('error', () => {})
+      cleanup.push(() => socket.destroy())
+      socket.once('data', (request) => {
+        const key = /Sec-WebSocket-Key: (\S+)/.exec(request.toString())?.[1]
+        const hash = createHash('sha1')
+          .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+          .digest('base64')
+        socket.pause()
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${hash}\r\n\r\n`
+        )
+        socket.write(flood)
+      })
+    })
+    cleanup.push(() => server.close())
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    return new URL(`http://127.0.0.1:${(server.address() as net.AddressInfo).port}/x`)
+  }
+  const unsent = (socket: WebSocketConnection) =>
+    (socket as unknown as { socket: net.Socket }).socket.writableLength
+
+  test('gets no answer to pings that it does not take', async () => {
+    const ping = Buffer.concat([Buffer.from([0x89, 125]), Buffer.alloc(125)])
+    const url = await deafServer(Buffer.concat(Array(200_000).fill(ping)))
+    const socket = await connectWebSocket({ url, headers: {} })
+    cleanup.push(() => socket.terminate())
+    collect(socket)
+    let most = 0
+    for (let i = 0; i < 50; i += 1) {
+      await Bun.sleep(10)
+      most = Math.max(most, unsent(socket))
+    }
+    expect(most).toBeLessThan(200_000)
+  })
+
+  test('loses the connection when too much is waiting for it', async () => {
+    const socket = await connectWebSocket({ url: await deafServer(Buffer.alloc(0)), headers: {} })
+    const { closed } = collect(socket)
+    for (let i = 0; i < 2_000; i += 1) socket.send(Buffer.alloc(8 * 1024))
+    expect(await closed).toBe(1006)
+  })
+})

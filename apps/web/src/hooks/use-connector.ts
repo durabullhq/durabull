@@ -1,6 +1,7 @@
 import { trackEvent } from '@durabull/analytics/browser'
 import { AnalyticsEvents } from '@durabull/analytics/events'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback } from 'react'
 import { connectionsQueryKey } from '@/components/connection-provider'
 import { api, handleRes, type InferResponseType } from '@/lib/api'
 import { PLAN_USAGE_META } from '@/lib/plan-usage'
@@ -57,7 +58,10 @@ export function useCreatePrivateConnection() {
 
 export function useRefreshConnections() {
   const queryClient = useQueryClient()
-  return () => queryClient.invalidateQueries({ queryKey: connectionsQueryKey })
+  return useCallback(
+    () => queryClient.invalidateQueries({ queryKey: connectionsQueryKey }),
+    [queryClient]
+  )
 }
 
 /** Asks Redis for a sign of life through the connector. */

@@ -160,7 +160,7 @@ describe('a hostile or broken Redis', () => {
     stream.write(PING.repeat(10))
     for (let i = 0; i < 6; i += 1) data(stream, `$10000\r\n${'x'.repeat(10_000)}\r\n`)
     await tick()
-    expect(errors[0]?.message).toContain('Too much reply data')
+    expect(errors[0]?.message).toContain('too much data at once')
     expect(budget.held).toBe(0)
   })
 
@@ -193,16 +193,23 @@ describe('a hostile or broken Redis', () => {
   })
 
   test.each([
-    [true, 'Redis closed the connection'],
-    [false, undefined],
-  ])('a normal end with a command waiting: %p', async (waiting, message) => {
-    const { session, open } = setup()
+    ['a command', 'Redis closed the connection'],
+    ['nothing', undefined],
+    ['only the greeting of ioredis', undefined],
+  ])('a normal end with %s waiting', async (waiting, message) => {
+    const { session, open, data } = setup()
     const { stream, errors } = open()
-    if (waiting) stream.write(PING)
+    stream.resume()
+    if (waiting !== 'nothing') stream.write(PING)
+    if (waiting === 'a command') {
+      data(stream, '+PONG\r\n')
+      stream.write(PING)
+    }
     session.receive(encodeClose(stream.id, CloseReason.Normal))
     await tick()
     expect(stream.destroyed).toBe(true)
     expect(errors[0]?.message).toBe(message as string)
+    expect(stream.refusal?.message).toBe(message as string)
   })
 
   test('over the shared limit the largest stream goes', () => {
@@ -245,8 +252,8 @@ describe('a hostile or broken Redis', () => {
   test('finished replies in tiny frames count in full until they are read', async () => {
     const { open, data, budget } = setup()
     const { stream } = open()
-    stream.write(PING)
-    for (const byte of `$1000\r\n${'x'.repeat(1_000)}\r\n`) data(stream, byte)
+    stream.write(PING.repeat(1_000))
+    for (let i = 0; i < 1_000; i += 1) data(stream, ':1\r\n')
     expect(budget.held).toBeGreaterThan(1_000 * 220)
     stream.read(10)
     expect(budget.held).toBeGreaterThan(1_000 * 220)
@@ -322,6 +329,188 @@ describe('a hostile or broken Redis', () => {
     expect(budget.held).toBeLessThanOrEqual(64_000)
   })
 
+  test('over the shared limit a reply that has been arriving for long goes first', () => {
+    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, heldTotal: 64_000 })
+    const clock = Date.now
+    const start = clock()
+    const reply = (organization: string, bytes: number) => {
+      const { open, data } = setup({}, budget, organization)
+      const { stream } = open()
+      stream.resume()
+      stream.write(PING)
+      data(stream, `$30000\r\n${'x'.repeat(bytes)}`)
+      return stream
+    }
+    try {
+      const hoard = Array.from({ length: 20 }, (_, index) => {
+        Date.now = () => start + index
+        return reply(`hoarder ${index}`, 3_000)
+      })
+      Date.now = () => start + 31_000
+      const honest = reply('honest', 12_000)
+      expect(honest.destroyed).toBe(false)
+      // The oldest ones, and no more than needed.
+      expect(hoard.map(({ destroyed }) => destroyed).lastIndexOf(true)).toBe(2)
+    } finally {
+      Date.now = clock
+    }
+  })
+
+  test('an organization that went over a limit waits before its next stream', async () => {
+    const { open, data, budget } = setup({ replyCost: 1_000, pauseMs: 50 })
+    const { stream, errors } = open()
+    stream.write(PING)
+    data(stream, '$5000\r\n')
+    await tick()
+    expect(errors[0]?.message).toContain('too large')
+    expect(budget.isPaused('organization')).toBe(true)
+    expect(budget.isPaused('other')).toBe(false)
+    await Bun.sleep(60)
+    expect(budget.isPaused('organization')).toBe(false)
+  })
+
+  test('frames are counted for all sockets of an organization', () => {
+    const frames = { capacity: 100, refillPerSecond: 1 }
+    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, frames })
+    const reply = (organization: string) => {
+      const { open, data, closes } = setup({}, budget, organization)
+      const { stream } = open()
+      stream.resume()
+      stream.write(PING)
+      data(stream, '$900\r\n')
+      return { closes, one: () => data(stream, 'x') }
+    }
+    const sockets = Array.from({ length: 4 }, () => reply('flooding'))
+    const other = reply('other')
+    for (let i = 0; i < 40; i += 1) for (const { one } of sockets) one()
+    expect(sockets.map(({ closes }) => closes)).toEqual(Array(4).fill([SocketClose.ProtocolError]))
+    other.one()
+    expect(other.closes).toEqual([])
+  })
+
+  test('large frames and answers to commands hardly count', () => {
+    const { open, data, closes } = setup({ frames: { capacity: 100, refillPerSecond: 0.001 } })
+    const { stream } = open()
+    stream.resume()
+    stream.write(PING)
+    data(stream, `$${500 * 1_448}\r\n`)
+    for (let i = 0; i < 500; i += 1) data(stream, 'x'.repeat(1_448))
+    data(stream, '\r\n')
+    for (let i = 0; i < 200; i += 1) {
+      stream.write(PING)
+      data(stream, '+PONG\r\n')
+    }
+    expect(closes).toEqual([])
+  })
+
+  test('finished replies are passed on no faster than agreed, and all arrive', async () => {
+    const { session, open, data, budget } = setup({
+      replyRate: { capacity: 1_000_000, refillPerSecond: 20_000_000 },
+      replyShare: { capacity: 1, refillPerSecond: 1 },
+    })
+    const { stream, errors } = open()
+    let received = 0
+    stream.on('data', (chunk: Buffer) => {
+      received += chunk.length
+    })
+    // Each of these four bytes costs 1 KiB, so all together 8 MiB, but only 32 KiB of credit.
+    stream.write(PING.repeat(8_192))
+    data(stream, '-E\r\n'.repeat(8_192))
+    session.receive(encodeClose(stream.id, CloseReason.Normal))
+    expect(received).toBeLessThan(10_000)
+    expect(budget.held).toBeGreaterThanOrEqual(32_768 - received)
+    expect(stream.destroyed).toBe(false)
+    const started = Date.now()
+    while (!stream.destroyed && Date.now() - started < 3_000) await tick()
+    expect(received).toBe(32_768)
+    expect(Date.now() - started).toBeGreaterThan(150)
+    expect(errors).toEqual([])
+    expect(budget.held).toBe(0)
+  })
+
+  test('small replies of one organization do not wait behind large ones of another', async () => {
+    const budget = new TunnelBudget({
+      ...CONNECTOR_LIMITS,
+      replyRate: { capacity: 1_000_000, refillPerSecond: 1_000 },
+    })
+    const [greedy, modest] = [setup({}, budget, 'greedy'), setup({}, budget, 'modest')]
+    const [a, b] = [greedy.open().stream, modest.open().stream]
+    let answered = 0
+    a.resume()
+    b.on('data', () => {
+      answered += 1
+    })
+    await tick()
+    a.write(PING.repeat(8_192))
+    greedy.data(a, '-E\r\n'.repeat(8_192))
+    expect(a.heldCost).toBeGreaterThan(0)
+    for (let i = 0; i < 100; i += 1) {
+      b.write(PING)
+      modest.data(b, '+PONG\r\n')
+    }
+    expect(answered).toBe(100)
+    for (const stream of [a, b]) stream.destroy()
+  })
+
+  test('ioredis never gets a string in pieces, whatever the pieces are', () => {
+    const Parser = require(
+      require.resolve('redis-parser', { paths: [require.resolve('ioredis')] })
+    ) as new (
+      options: Record<string, unknown>
+    ) => { bufferCache: Buffer[]; execute(data: Buffer): void }
+    const parser = (replies: unknown[]) => {
+      const add = (reply: unknown) => replies.push(reply)
+      return new Parser({
+        returnBuffers: true,
+        returnReply: add,
+        returnError: add,
+        returnFatalError: add,
+      })
+    }
+    let seed = 5
+    const next = (below: number) => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff
+      return (seed >>> 12) % below
+    }
+    const value = (depth: number): string => {
+      const kind = next(depth > 3 ? 5 : 7)
+      if (kind === 0) return `+${'O'.repeat(next(300))}\r\n`
+      if (kind === 1) return `:${next(1_000)}\r\n`
+      if (kind === 2) return '$-1\r\n'
+      if (kind === 3) return `-ERR ${next(9)}\r\n`
+      if (kind === 4) {
+        const text = '\r\n*$x'.repeat(next(60))
+        return `$${text.length}\r\n${text}\r\n`
+      }
+      const count = next(6)
+      return `*${count}\r\n${Array.from({ length: count }, () => value(depth + 1)).join('')}`
+    }
+    for (let round = 0; round < 400; round += 1) {
+      const count = 1 + next(4)
+      const bytes = Buffer.from(Array.from({ length: count }, () => value(0)).join(''))
+      const { open, data, budget } = setup()
+      const { stream } = open()
+      stream.write(PING.repeat(count))
+      const received: unknown[] = []
+      const reader = parser(received)
+      const largest = 1 + next(80)
+      for (let at = 0; at < bytes.length; ) {
+        const size = 1 + next(largest)
+        data(stream, bytes.subarray(at, at + size))
+        at += size
+        for (let chunk = stream.read(); chunk !== null; chunk = stream.read()) {
+          reader.execute(chunk as Buffer)
+        }
+        expect(reader.bufferCache.length).toBe(0)
+      }
+      const expected: unknown[] = []
+      parser(expected).execute(bytes)
+      expect(received.map(String)).toEqual(expected.map(String))
+      expect(JSON.stringify(received)).toBe(JSON.stringify(expected))
+      expect(budget.held).toBe(0)
+    }
+  })
+
   test('silence after a command ends the stream, silence without one does not', async () => {
     const { open } = setup()
     const waiting = open()
@@ -375,7 +564,7 @@ describe('flow control', () => {
     for (let i = 0; i < 15; i += 1) data(stream, chunk)
     await tick()
     expect(windows()).toBe(0)
-    expect(stream.readableLength).toBeGreaterThan(15 * 16 * 1024)
+    expect(stream.heldCost).toBeGreaterThan(15 * 16 * 1024)
 
     stream.resume()
     await tick()

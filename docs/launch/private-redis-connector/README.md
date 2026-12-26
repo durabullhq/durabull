@@ -26,5 +26,13 @@ Do these in order. Each step depends on the one before.
       The patch adds the page to `meta.json` and the links and settings to six other pages and
       `.env.example`. In the same pull request, remove `DURABULL_PUBLIC_CATALOG` from
       `apps/storybook`, and this folder. The app links to the page, so it has to be live before the next step.
-- [ ] `DURABULL_CONNECTOR_ENABLED=true` is set in the Render dashboard (`tooling/unified-app/RENDER.md`).
-- [ ] One real connector stays connected through Cloudflare and Render for a day and through one deploy.
+- [ ] The owner names the first organizations. `DURABULL_CONNECTOR_ENABLED=<organization id>,<organization id>`
+      is set in the Render dashboard (`tooling/unified-app/RENDER.md`). Only they see the connector and only
+      their connectors are let in; the server checks both. The ids are in the `organization` table.
+- [ ] One real connector of theirs stays connected through Cloudflare and Render for a week and through at
+      least one deploy. Memory of the container stays below 400 MB, and the log has no unexplained line
+      `[connector] <connection id> closed: …`.
+- [ ] Only then `DURABULL_CONNECTOR_ENABLED=true`, for everybody.
+
+To stop at any time, take an organization off the list, or set `false`. Its connections, tokens and rules
+stay, and the connections are shown as unreachable.

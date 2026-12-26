@@ -166,7 +166,7 @@ describe.each(TEST_DATABASES)('private connections on $database', ({ url }) => {
     await redisConnectorRepository.heartbeat(next)
     await redisConnectorRepository.announceChange(old)
     const byId = new Map(
-      (await redisConnectorRepository.listInstances()).map((row) => [row.id, row.revision])
+      (await redisConnectorRepository.listInstances(next)).map((row) => [row.id, row.revision])
     )
     expect(byId.size).toBe(2)
     expect(byId.get(next)).not.toBe(byId.get(old))
@@ -176,10 +176,21 @@ describe.each(TEST_DATABASES)('private connections on $database', ({ url }) => {
       .update(connectorInstance)
       .set({ seenAt: sql`now() - interval '2 minutes'` })
       .where(eq(connectorInstance.id, old))
-    expect((await redisConnectorRepository.listInstances()).map(({ id }) => id)).toEqual([next])
+    expect((await redisConnectorRepository.listInstances(next)).map(({ id }) => id)).toEqual([next])
     await redisConnectorRepository.heartbeat(next)
     expect((await db.select().from(connectorInstance)).length).toBe(1)
     await redisConnectorRepository.removeInstance(next)
-    expect(await redisConnectorRepository.listInstances()).toEqual([])
+    expect(await redisConnectorRepository.listInstances(next)).toEqual([])
+  })
+
+  it('always tells an instance its own revision, however many there are', async () => {
+    const ids = Array.from({ length: 20 }, () => crypto.randomUUID())
+    for (const id of ids) await redisConnectorRepository.heartbeat(id)
+    for (const id of ids) {
+      const instances = await redisConnectorRepository.listInstances(id)
+      expect(instances[0]?.id).toBe(id)
+      expect(instances.length).toBe(16)
+    }
+    for (const id of ids) await redisConnectorRepository.removeInstance(id)
   })
 })

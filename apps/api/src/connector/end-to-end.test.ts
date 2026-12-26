@@ -243,11 +243,14 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
   })
 
   it('works again after the connector was restarted', async () => {
+    const path = `/c/${id}/queues/${QUEUE}/jobs?status=completed`
+    const before = await call('GET', path)
+    expect(before.jobs.length).toBeGreaterThan(0)
     running.connector.stop()
     await until(() => !connectorHub.isOnline(id), 'connector gone')
     running = runConnector(gateway.url, token, connectorRedisUrl())
     // No waiting for the connector here: the request does that.
-    const { jobs } = await call('GET', `/c/${id}/queues/${QUEUE}/jobs?status=completed`)
-    expect(jobs.length).toBe(2)
+    const { jobs } = await call('GET', path)
+    expect(jobs.length).toBe(before.jobs.length)
   })
 })

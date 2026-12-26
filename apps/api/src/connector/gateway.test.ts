@@ -104,6 +104,15 @@ describe('login', () => {
     expect((await handshake(url, authorized)).code).toBe('connection_suspended')
   })
 
+  test('refuses organizations the switch does not name', async () => {
+    const repository = new MemoryRepository()
+    const { url, hub } = await start(repository, { isAllowed: (id) => id === CONNECTION_B })
+    const denied = { Authorization: `Bearer ${repository.allow(CONNECTION_A)}` }
+    expect(await handshake(url, denied)).toEqual({ status: 403, code: 'not_available' })
+    connect(url, repository.allow(CONNECTION_B, 'b'.repeat(43)), 'redis://127.0.0.1:1')
+    await until(() => hub.isOnline(CONNECTION_B), 'named organization')
+  })
+
   test('limits attempts per address before asking the database', async () => {
     const repository = new MemoryRepository()
     const { url } = await start(repository, {
@@ -195,14 +204,45 @@ describe('login', () => {
 })
 
 describe('two instances', () => {
-  test('a token revoked on one does not survive a login that waits on the other', async () => {
+  test('a check that began before a token was replaced leaves the new connector alone', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub, gateway } = await start(repository)
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    let release = () => {}
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { lookups } = repository
+    repository.beforeAccess = () =>
+      repository.lookups === lookups + 1 ? delayed : Promise.resolve()
+    repository.instances.set(gateway.instanceId, 7)
+    const check = gateway.tick()
+    await until(() => repository.lookups > lookups, 'check in progress')
+    const token = repository.allow(CONNECTION_A, 'n'.repeat(43))
+    hub.revoke(CONNECTION_A, SocketClose.TokenRevoked)
+    connect(url, token, redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'new connector')
+    const [session] = hub.all()
+    release()
+    await check
+    expect(hub.all()).toEqual([session as never])
+    expect(session?.isOpen).toBe(true)
+  })
+
+  test.each([
+    'somebody else online',
+    'nobody online',
+  ])('a token revoked on one does not survive a login that waits on the other, with %s', async (others) => {
     const repository = new MemoryRepository()
     const redis = await redisServer()
     const a = await start(repository)
     const b = await start(repository)
-    // B has somebody else online, so it looks at the counter with every tick.
-    connect(b.url, repository.allow(CONNECTION_B, 'b'.repeat(43)), redis.url)
-    await until(() => b.hub.isOnline(CONNECTION_B), 'other connector')
+    if (others === 'somebody else online') {
+      connect(b.url, repository.allow(CONNECTION_B, 'b'.repeat(43)), redis.url)
+      await until(() => b.hub.isOnline(CONNECTION_B), 'other connector')
+    }
 
     let release = () => {}
     const delayed = new Promise<void>((resolve) => {
@@ -226,7 +266,7 @@ describe('two instances', () => {
     await Bun.sleep(200)
     expect(online).toEqual([])
     expect(b.hub.isOnline(CONNECTION_A)).toBe(false)
-    expect(b.hub.isOnline(CONNECTION_B)).toBe(true)
+    expect(b.hub.isOnline(CONNECTION_B)).toBe(others === 'somebody else online')
   })
 })
 
@@ -276,7 +316,7 @@ describe('Redis through the tunnel', () => {
 
   test('a slow reader holds Redis back instead of filling memory', async () => {
     const repository = new MemoryRepository()
-    const size = 20 * 1024 * 1024
+    const size = 15 * 1024 * 1024
     const redis = await redisServer((args) =>
       args[0] === 'big' ? bulk(Buffer.alloc(size, 120)) : undefined
     )
@@ -317,6 +357,24 @@ describe('Redis through the tunnel', () => {
     expect(errors[0]).toMatchObject({ problem: 'connector_redis_auth' })
     expect(log.join('\n')).toContain('refused the user name or password')
     expect(log.join('\n')).not.toContain('pw')
+  })
+
+  test('a reply over the limit fails its command with the reason, then the organization waits', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer((args) =>
+      args[0] === 'get' ? bulk('x'.repeat(200_000)) : undefined
+    )
+    const { url, hub } = await start(repository, { limits: { replyCost: 100_000, pauseMs: 400 } })
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    await expect(client(hub).get('x')).rejects.toThrow('too large for the private Redis connector')
+    const errors: Error[] = []
+    const next = client(hub)
+    next.on('error', (error) => errors.push(error))
+    await expect(next.connect()).rejects.toThrow()
+    expect(errors[0]).toMatchObject({ problem: 'connector_limit' })
+    await Bun.sleep(400)
+    expect(await client(hub).ping()).toBe('PONG')
   })
 
   test('says that all connections are busy, not that the connector is offline', async () => {
@@ -375,6 +433,46 @@ describe('Redis through the tunnel', () => {
     for (const socket of redis.sockets) socket.end()
     await until(() => derived.status !== 'ready', 'closed')
     expect(await derived.ping()).toBe('PONG')
+  })
+
+  test('a connection that ended during the greeting of ioredis is opened again', async () => {
+    const repository = new MemoryRepository()
+    let greetings = 0
+    const redis = await redisServer((args, socket) => {
+      if (args[0] !== 'client') return undefined
+      greetings += 1
+      if (greetings > 1) return undefined
+      socket.end()
+      return null
+    })
+    const { url, hub } = await start(repository)
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    const derived = client(hub).duplicate({ retryStrategy: () => 50 })
+    derived.on('error', () => {})
+    cleanup.push(() => derived.disconnect())
+    expect(await derived.ping()).toBe('PONG')
+    expect(greetings).toBeGreaterThan(1)
+  })
+
+  test('a derived client does not repeat a command after an answer nobody asked for', async () => {
+    const repository = new MemoryRepository()
+    let adds = 0
+    const redis = await redisServer((args) => {
+      if (args[0] !== 'incr') return undefined
+      adds += 1
+      return ':1\r\n+extra\r\n'
+    })
+    const { url, hub } = await start(repository)
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    const derived = client(hub).duplicate({ retryStrategy: () => 50 })
+    derived.on('error', () => {})
+    cleanup.push(() => derived.disconnect())
+    await derived.ping()
+    await expect(derived.incr('x')).rejects.toThrow('nobody asked for')
+    await Bun.sleep(150)
+    expect(adds).toBe(1)
   })
 
   test('a malicious Redis loses its stream, not the connector', async () => {

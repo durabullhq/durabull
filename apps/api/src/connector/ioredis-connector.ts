@@ -1,8 +1,7 @@
 import { PassThrough } from 'node:stream'
 import type { RedisOptions } from 'ioredis'
 import { connectorHub } from './hub'
-import { StreamAbortError } from './resp-scanner'
-import { busyError, offlineError, type TunnelStream } from './tunnel-stream'
+import type { TunnelStream } from './tunnel-stream'
 
 /**
  * The `Connector` option for ioredis. Being an option, it survives `duplicate()`, so clients that
@@ -24,14 +23,13 @@ export function createIoRedisConnector(
 
     async connect(): Promise<unknown> {
       // ioredis would now send commands without a reply again, and Redis may have run them already. A
-      // rejection makes it give up and fail them. Here, so that it holds for `duplicate()` too.
-      if (this.stream?.lostCommands) {
-        throw new StreamAbortError('The connection ended before Redis replied')
-      }
+      // rejection makes it give up and fail them with this error. Here, so that it holds for
+      // `duplicate()` too.
+      if (this.stream?.refusal) throw this.stream.refusal
       this.connecting = true
       this.stream = hub.openStream(connectionId)
       if (this.stream) return this.stream
-      this.firstError = hub.isOnline(connectionId) ? busyError() : offlineError()
+      this.firstError = hub.refusal(connectionId)
       // Not a rejection: ioredis retries after a closed stream, but gives up after a rejection.
       const closed = new PassThrough().destroy()
       return Object.assign(closed, { connecting: false, setNoDelay() {}, setKeepAlive() {} })

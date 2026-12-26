@@ -1,7 +1,14 @@
 import { SocketClose } from '@durabull/redis-connector/protocol'
 import { CONNECTOR_LIMITS, type ConnectorLimits } from './limits'
 import type { ConnectorSession } from './session'
-import { offlineError, TunnelBudget, type TunnelStream } from './tunnel-stream'
+import {
+  busyError,
+  type ConnectorError,
+  offlineError,
+  pausedError,
+  TunnelBudget,
+  type TunnelStream,
+} from './tunnel-stream'
 
 /**
  * The connectors that have a socket to this process, by connection id. Knows nothing of HTTP or the
@@ -91,8 +98,16 @@ export class ConnectorHub {
 
   /** A new Redis connection over the newest socket with room, or null. */
   openStream(connectionId: string): TunnelStream | null {
-    const withRoom = this.sessions.get(connectionId)?.filter((session) => session.hasRoom)
-    return withRoom?.at(-1)?.openStream() ?? null
+    const withRoom = this.sessions.get(connectionId)?.filter(({ hasRoom }) => hasRoom)
+    const session = withRoom?.at(-1)
+    return session && !this.budget.isPaused(session.owner) ? session.openStream() : null
+  }
+
+  /** Why there is no stream. */
+  refusal(connectionId: string): ConnectorError {
+    const session = this.sessions.get(connectionId)?.[0]
+    if (!session) return offlineError()
+    return this.budget.isPaused(session.owner) ? pausedError() : busyError()
   }
 
   /** Resolves once the connector is here. Waits only when there is reason to expect it. */
@@ -153,6 +168,7 @@ export class ConnectorHub {
     for (const stream of [...this.budget.streams]) stream.checkStalled(now)
     for (const session of this.all()) session.trackQueued()
     this.budget.enforceUnsent()
+    this.budget.sweep(now)
     for (const [connectionId, at] of this.lostAt) {
       if (now - at >= this.limits.graceMs) this.lostAt.delete(connectionId)
     }

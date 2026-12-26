@@ -6,8 +6,10 @@ import {
   ProtocolError,
   SocketClose,
 } from '@durabull/redis-connector/protocol'
-import { TokenBucketStore } from '../middleware/token-bucket'
 import { type TunnelBudget, TunnelStream, type TunnelTransport } from './tunnel-stream'
+
+/** Less than one TCP segment, so that a long reply over any network consists of such frames. */
+const USEFUL_BYTES = 1024
 
 /** The part of Bun's ServerWebSocket a session uses. */
 export interface ConnectorSocket {
@@ -22,7 +24,6 @@ export interface ConnectorSocket {
 export class ConnectorSession implements TunnelTransport {
   readonly connectedAt = Date.now()
   private readonly streams = new Map<number, TunnelStream>()
-  private readonly frames = new TokenBucketStore(1)
   private lastStream = 0
   private ended = false
   /** Bytes the WebSocket holds because the connector does not take them. */
@@ -78,7 +79,7 @@ export class ConnectorSession implements TunnelTransport {
   private guard(handle: () => void): void {
     if (this.ended) return
     try {
-      if (!this.frames.take('', this.budget.limits.frames).allowed) {
+      if (!this.budget.spendFrame(this.owner)) {
         throw new ProtocolError('Too many frames')
       }
       handle()
@@ -99,12 +100,17 @@ export class ConnectorSession implements TunnelTransport {
     ) {
       throw new ProtocolError('Frame in the wrong direction')
     }
+    if (frame.type === FrameType.Data && frame.payload.length >= USEFUL_BYTES) {
+      this.budget.refundFrame(this.owner)
+    }
     if (frame.stream > this.lastStream) throw new ProtocolError('Unknown stream')
     const stream = this.streams.get(frame.stream)
     // Sent before the connector heard that this side closed the stream.
     if (!stream) return
-    if (frame.type === FrameType.Data) stream.receive(frame.payload)
-    else if (frame.type === FrameType.Window) stream.grant(frame.payload.readUInt32BE(0))
+    if (frame.type === FrameType.Data) {
+      const answered = stream.receive(frame.payload)
+      if (answered && frame.payload.length < USEFUL_BYTES) this.budget.refundFrame(this.owner)
+    } else if (frame.type === FrameType.Window) stream.grant(frame.payload.readUInt32BE(0))
     else if (frame.type === FrameType.Opened) stream.opened()
     else stream.closedByConnector(frame.payload[0] as number)
   }

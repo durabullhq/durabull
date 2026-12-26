@@ -8,17 +8,31 @@ export const ELEMENT_COST = 128
 /** An error reply of four bytes becomes an Error object with a stack trace, about 600 bytes. */
 export const ERROR_COST = 1024
 /**
- * The least any piece of data costs. Each stays a buffer of its own until its reply is complete, about
- * 200 bytes for a single one. Pieces of a normal size are charged by their bytes alone.
+ * The least any piece of data costs, because each may become a buffer of its own, about 200 bytes for a
+ * single one. Pieces of a normal size are charged by their bytes alone.
  */
 export const MIN_CHUNK_COST = 512
 
-/** Durabull gave up on a stream. Sending its commands again would only end the same way. */
+/**
+ * Durabull gave up on a stream. Sending its commands again would only end the same way. The texts are
+ * ours, so they are safe to log and to show.
+ */
 export class StreamAbortError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** It used too much of something shared, so its organization has to wait before the next one. */
+    readonly overLimit = false
+  ) {
     super(message)
     this.name = 'StreamAbortError'
   }
+}
+
+function tooLarge(): StreamAbortError {
+  return new StreamAbortError(
+    'Redis sent a reply that is too large for the private Redis connector. One reply can be up to 16 MB.',
+    true
+  )
 }
 
 /**
@@ -34,6 +48,15 @@ export class RespScanner {
   /** Cost of everything so far. */
   totalCost = 0
 
+  /** Bytes seen so far. */
+  position = 0
+  /** Where the first line or string ended that ended in the last piece, or -1. */
+  firstEnd = -1
+  /** Where the line or string begins that has not ended yet. */
+  elementStart = 0
+  /** Its size, once its first line says so. */
+  elementSize = 0
+
   private readonly open: number[] = []
   private skip = 0
   private header = ''
@@ -47,9 +70,10 @@ export class RespScanner {
   ) {}
 
   push(chunk: Buffer): void {
+    const start = this.position
+    this.position += chunk.length
+    this.firstEnd = -1
     this.add(Math.max(0, MIN_CHUNK_COST - chunk.length))
-    // The parser copies the unfinished line together with every new piece and searches it again.
-    this.add(this.lineBytes)
     let i = 0
     while (i < chunk.length) {
       if (this.skip > 0) {
@@ -57,7 +81,10 @@ export class RespScanner {
         this.skip -= taken
         i += taken
         this.add(taken)
-        if (this.skip === 0) this.finishValue()
+        if (this.skip === 0) {
+          this.endElement(start + i)
+          this.finishValue()
+        }
         continue
       }
       if (this.expectLf) {
@@ -66,6 +93,8 @@ export class RespScanner {
         this.expectLf = false
         this.add(1)
         this.finishLine()
+        if (this.skip === 0) this.endElement(start + i)
+        else this.elementSize = start + i - this.elementStart + this.skip
         continue
       }
       if (this.lineBytes === 0 && this.open.length === 0) {
@@ -93,10 +122,16 @@ export class RespScanner {
     }
   }
 
+  private endElement(at: number): void {
+    if (this.firstEnd < 0) this.firstEnd = at
+    this.elementStart = at
+    this.elementSize = 0
+  }
+
   private add(cost: number): void {
     this.cost += cost
     this.totalCost += cost
-    if (this.cost > this.maxCost) throw new StreamAbortError('Reply too large')
+    if (this.cost > this.maxCost) throw tooLarge()
   }
 
   private finishLine(): void {
@@ -118,7 +153,7 @@ export class RespScanner {
           this.finishValue()
           return
         }
-        if (this.cost + length > this.maxCost) throw new StreamAbortError('Reply too large')
+        if (this.cost + length > this.maxCost) throw tooLarge()
         this.skip = length + 2
         return
       }

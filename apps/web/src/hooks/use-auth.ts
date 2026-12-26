@@ -100,10 +100,10 @@ export function hasAuthError(result: AuthResponse): boolean {
 }
 
 /**
- * The user whose sign-in each query client last refetched the app config for. Many components
+ * The user and organization each query client last refetched the app config for. Many components
  * call useAuth at once, so a per-component ref would refetch once for each of them.
  */
-const appConfigSyncedUserIds = new WeakMap<QueryClient, string>()
+const appConfigSyncedFor = new WeakMap<QueryClient, string>()
 
 /**
  * Convenience hook that provides the session with loading state
@@ -117,6 +117,8 @@ export function useAuth() {
 
   const user = session.data?.user ?? null
   const sessionData = session.data?.session ?? null
+  const activeOrganizationId =
+    (sessionData as { activeOrganizationId?: string | null } | null)?.activeOrganizationId ?? null
 
   // Identify user in PostHog when they sign in
   useEffect(() => {
@@ -137,21 +139,22 @@ export function useAuth() {
     }
   }, [user])
 
-  // Ensure /api/app/config refetches once per signed-in user.
+  // Ensure /api/app/config refetches once per signed-in user and organization, on which it depends.
   // The server updates user.lastSignInAt during this request.
   useEffect(() => {
     if (!user) {
-      appConfigSyncedUserIds.delete(queryClient)
+      appConfigSyncedFor.delete(queryClient)
       return
     }
 
-    if (appConfigSyncedUserIds.get(queryClient) === user.id) {
+    const syncedFor = JSON.stringify([user.id, activeOrganizationId])
+    if (appConfigSyncedFor.get(queryClient) === syncedFor) {
       return
     }
 
-    appConfigSyncedUserIds.set(queryClient, user.id)
+    appConfigSyncedFor.set(queryClient, syncedFor)
     void queryClient.invalidateQueries({ queryKey: appConfigQueryKey })
-  }, [queryClient, user])
+  }, [queryClient, user, activeOrganizationId])
 
   return {
     // Session data

@@ -88,9 +88,9 @@ describe('RESP scanner', () => {
   })
 
   test('charges for the size of the pieces, but not for pieces of a normal size', () => {
-    const size = 20 * 1024 * 1024
+    const size = 15 * 1024 * 1024
     const pieces = (piece: number) => {
-      const scanner = new RespScanner(32 * 1024 * 1024)
+      const scanner = new RespScanner(16 * 1024 * 1024)
       const head = Buffer.from(`$${size}\r\n`)
       scanner.push(head)
       const body = Buffer.alloc(piece, 'x')
@@ -103,22 +103,6 @@ describe('RESP scanner', () => {
       expect(pieces(piece).totalCost).toBeLessThan(size + 2_000)
     }
     expect(() => pieces(64)).toThrow('too large')
-  })
-
-  test('charges a line for being copied and searched again with every piece', () => {
-    const scanner = new RespScanner(32 * 1024 * 1024)
-    let sent = 0
-    expect(() => {
-      scanner.push(Buffer.from('+'))
-      for (; sent < 60_000; sent += 1) scanner.push(Buffer.from('x'))
-    }).toThrow('too large')
-    // The parser went over the sum of 1 to n bytes.
-    expect((sent * sent) / 2).toBeLessThan(32 * 1024 * 1024)
-    // The longest line in ordinary segments is fine.
-    const line = Buffer.from(`+${'x'.repeat(65_000)}\r\n`)
-    const ordinary = new RespScanner(32 * 1024 * 1024)
-    for (let at = 0; at < line.length; at += 1_448) ordinary.push(line.subarray(at, at + 1_448))
-    expect(ordinary.completed).toBe(1)
   })
 
   test('starts every reply from zero', () => {

@@ -32,13 +32,14 @@ import { closeRedisConnection, getQueue, getRedis, RedisUnavailableError } from 
 const mutableEnv = env as {
   DATABASE_URL?: string
   DURABULL_AUTHLESS?: boolean
-  DURABULL_CONNECTOR_ENABLED?: boolean
+  DURABULL_CONNECTOR_ENABLED?: boolean | string[]
   DURABULL_ENV_CONNECTIONS?: boolean
   DURABULL_REDIS_URL_ENCRYPTION_KEY?: string
 }
 const originalEnv = { ...mutableEnv }
 const originalPgliteDir = process.env.DURABULL_PGLITE_DIR
 const originalStartupGrace = connectorHub.limits.startupGraceMs
+const originalPause = connectorHub.limits.pauseMs
 let directory = ''
 
 const cleanup: Array<() => unknown> = []
@@ -112,6 +113,7 @@ beforeEach(async () => {
     DURABULL_REDIS_URL_ENCRYPTION_KEY: '0123456789abcdef'.repeat(4),
   })
   connectorHub.limits.startupGraceMs = 0
+  connectorHub.limits.pauseMs = 100
   const db = await getDb()
   await db.execute(sql`DELETE FROM organization`)
   resetAuthlessStateForTests()
@@ -125,6 +127,7 @@ afterEach(async () => {
   }
   Object.assign(mutableEnv, originalEnv)
   connectorHub.limits.startupGraceMs = originalStartupGrace
+  connectorHub.limits.pauseMs = originalPause
 })
 
 afterAll(async () => {
@@ -251,6 +254,18 @@ describe('private connections API', () => {
     expect((await call('POST', '/connectors', { name: 'Private' })).status).toBe(403)
   })
 
+  it('exists only for the organizations the switch names', async () => {
+    mutableEnv.DURABULL_CONNECTOR_ENABLED = ['another', AUTHLESS_ORG_ID]
+    expect((await call('GET', '/app/config')).json.connectors).toBe(true)
+    const { id } = await create()
+    expect((await call('GET', `/connectors/${id}`)).status).toBe(200)
+
+    mutableEnv.DURABULL_CONNECTOR_ENABLED = ['another']
+    expect((await call('GET', '/app/config')).json.connectors).toBe(false)
+    expect((await call('GET', `/connectors/${id}`)).status).toBe(404)
+    expect((await call('POST', '/connectors', { name: 'Second' })).status).toBe(404)
+  })
+
   it('does not exist while the switch is off', async () => {
     const { id } = await create()
     mutableEnv.DURABULL_CONNECTOR_ENABLED = false
@@ -359,11 +374,23 @@ describe('private connections with a connector', () => {
       return '$999999999\r\n'
     })
     const redis = await getRedis(id, CONNECTOR_REDIS_URL)
-    await expect(redis.get('huge')).rejects.toThrow()
+    await expect(redis.get('huge')).rejects.toThrow('One reply can be up to 16 MB')
     await Bun.sleep(300)
     expect(asked).toBe(1)
-    // The next request is not held responsible.
+    // The next request is not held responsible, after a short pause.
     expect(await (await getRedis(id, CONNECTOR_REDIS_URL)).ping()).toBe('PONG')
+  })
+
+  it('tells people why a page with too much data does not load', async () => {
+    const { url } = await gateway()
+    const { id, token } = await create()
+    await online(url, id, token, (args) =>
+      args[0]?.toLowerCase() === 'hgetall' ? '$999999999\r\n' : undefined
+    )
+    const page = await call('GET', `/c/${id}/queues/emails/jobs/1`)
+    expect(page.status).toBe(503)
+    expect(page.json).toMatchObject({ code: 'connector_limit' })
+    expect(page.json.message).toContain('too large for the private Redis connector')
   })
 
   it.each([

@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { ConnectionsSettingsPage } from '@/components/settings/connections-settings-page'
 
+const plan = vi.hoisted(() => ({ atLimit: false }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/x">{children}</a>,
   useNavigate: () => vi.fn(),
@@ -26,7 +28,7 @@ vi.mock('@/hooks/use-app-mode', () => ({
 vi.mock('@/hooks/use-auth', () => ({ useAuth: () => ({ user: null }) }))
 vi.mock('@/hooks/use-organization', () => ({ useOrganizationMembers: () => ({ data: [] }) }))
 vi.mock('@/hooks/use-entitlement', () => ({
-  useEntitlement: () => ({ isLoading: false, capacity: () => ({ atLimit: false }) }),
+  useEntitlement: () => ({ isLoading: false, capacity: () => ({ atLimit: plan.atLimit }) }),
 }))
 vi.mock('@/hooks/use-connections', () => {
   const mutation = () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, error: null })
@@ -71,4 +73,16 @@ it('does not show the token of the last connection when the form opens again', a
   expect(screen.queryByTestId('connector-command')).not.toBeInTheDocument()
   expect(screen.getByRole('radio', { name: /can reach it/ })).toBeChecked()
   expect(screen.getByLabelText('Name')).toHaveValue('')
+})
+
+it('keeps showing the token when the new connection used the last slot', async () => {
+  const { rerender } = render(<ConnectionsSettingsPage createFromSearch />)
+  fireEvent.click(screen.getByRole('radio', { name: /private network/ }))
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Private' } })
+  fireEvent.submit(screen.getByLabelText('Name').closest('form')!)
+  expect(await screen.findByTestId('connector-command')).toBeInTheDocument()
+  plan.atLimit = true
+  rerender(<ConnectionsSettingsPage createFromSearch />)
+  expect(screen.getByTestId('connector-command')).toHaveTextContent('dbrc_secret')
+  plan.atLimit = false
 })

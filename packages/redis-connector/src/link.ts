@@ -35,6 +35,9 @@ interface Stream {
   outstanding: number
   /** Of those, bytes Redis has taken. */
   consumed: number
+  /** Bytes for Redis while it is slow, joined so that many small pieces do not cost a buffer each. */
+  waiting: Buffer | null
+  waitingBytes: number
   /** Read from Redis, waiting for credit. At most one read. */
   backlog: Buffer | null
   ended: boolean
@@ -120,7 +123,7 @@ export class Link {
         const bytes = frame.payload.length
         stream.outstanding += bytes
         if (stream.outstanding > STREAM_WINDOW_BYTES) throw new ProtocolError('Credit exceeded')
-        stream.socket.write(frame.payload, () => this.credit(stream, bytes))
+        this.toRedis(stream, stream.socket, frame.payload)
         return
       }
       case FrameType.Window: {
@@ -138,6 +141,8 @@ export class Link {
         const { opening, socket } = stream
         opening.abort()
         if (!socket) return
+        if (stream.waiting) socket.write(stream.waiting.subarray(0, stream.waitingBytes))
+        stream.waiting = null
         socket.end()
         const timer = setTimeout(() => socket.destroy(), LINGER_MS)
         timer.unref?.()
@@ -171,6 +176,8 @@ export class Link {
       credit: STREAM_WINDOW_BYTES,
       outstanding: 0,
       consumed: 0,
+      waiting: null,
+      waitingBytes: 0,
       backlog: null,
       ended: false,
     }
@@ -235,6 +242,25 @@ export class Link {
     if (stream.backlog) stream.socket.pause()
     else if (stream.ended) this.end(stream, CloseReason.Normal)
     else stream.socket.resume()
+  }
+
+  private toRedis(stream: Stream, socket: net.Socket, bytes: Buffer): void {
+    if (!socket.writableNeedDrain) {
+      socket.write(bytes, () => this.credit(stream, bytes.length))
+      return
+    }
+    // The window is the most there can be.
+    if (!stream.waiting) {
+      stream.waiting = Buffer.allocUnsafeSlow(STREAM_WINDOW_BYTES)
+      socket.once('drain', () => {
+        const { waiting, waitingBytes } = stream
+        stream.waiting = null
+        stream.waitingBytes = 0
+        if (waiting) this.toRedis(stream, socket, waiting.subarray(0, waitingBytes))
+      })
+    }
+    bytes.copy(stream.waiting, stream.waitingBytes)
+    stream.waitingBytes += bytes.length
   }
 
   private credit(stream: Stream, bytes: number): void {

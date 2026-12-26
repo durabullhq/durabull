@@ -4,7 +4,10 @@ import { useSyncExternalStore } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 interface SessionState {
-  data: { user: { id: string; email: string; name: string }; session: { id: string } } | null
+  data: {
+    user: { id: string; email: string; name: string }
+    session: { id: string; activeOrganizationId?: string }
+  } | null
   isPending: boolean
 }
 
@@ -50,9 +53,12 @@ import { useAuth } from '@/hooks/use-auth'
 
 const CONSUMER_COUNT = 12
 
-function signedIn(id: string): SessionState {
+function signedIn(id: string, activeOrganizationId?: string): SessionState {
   return {
-    data: { user: { id, email: `${id}@example.com`, name: id }, session: { id: `session-${id}` } },
+    data: {
+      user: { id, email: `${id}@example.com`, name: id },
+      session: { id: `session-${id}`, activeOrganizationId },
+    },
     isPending: false,
   }
 }
@@ -153,6 +159,19 @@ describe('useAuth app config sync', () => {
     configGetMock.mockClear()
 
     await setSession(signedIn('user-2'))
+    await settle(queryClient)
+
+    expect(configGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches when the active organization changes, on which the config depends', async () => {
+    const queryClient = createQueryClient()
+    render(<App queryClient={queryClient} consumers={CONSUMER_COUNT} />)
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    configGetMock.mockClear()
+
+    await setSession(signedIn('user-1', 'org-2'))
     await settle(queryClient)
 
     expect(configGetMock).toHaveBeenCalledTimes(1)
