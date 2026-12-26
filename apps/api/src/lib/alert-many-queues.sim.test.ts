@@ -1,5 +1,15 @@
 /** One rule for hundreds of queues: messages, the limit on reading events, and database work. */
-import { afterAll, afterEach, beforeAll, describe, expect, it, mock, setSystemTime } from 'bun:test'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  setSystemTime,
+} from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -14,6 +24,7 @@ import {
   alertRuleRepository,
   closeDb,
   getDb,
+  linearIntegrationRepository,
   organization,
   redisConnectionRepository,
   redisDiscoveredQueue,
@@ -22,13 +33,20 @@ import * as emailModule from '@durabull/email'
 import { env } from '@durabull/env'
 import * as entitlementsModule from '../billing/entitlements'
 import * as webhookModule from './alert-webhook-client'
+import * as linearModule from './linear-client'
+import * as linearOauthModule from './linear-oauth'
 import * as redisModule from './redis'
 import { SimulatedQueue } from './simulated-queue'
+import * as slackModule from './slack/alerts'
+import { SlackApiError } from './slack/client'
 
 const realRedis = { ...redisModule }
 const realEmail = { ...emailModule }
 const realEntitlements = { ...entitlementsModule }
 const realWebhooks = { ...webhookModule }
+const realSlack = { ...slackModule }
+const realLinear = { ...linearModule }
+const realLinearOauth = { ...linearOauthModule }
 const ORG = 'alert-many-queues-org'
 const MINUTE = 60_000
 const START = Date.parse('2026-03-02T08:00:20.000Z')
@@ -99,6 +117,16 @@ async function setUp(
 
 const open = (events: AlertEvent[]) => events.filter((event) => event.status === 'firing')
 
+const mockEmail = () =>
+  mock.module('@durabull/email', () => ({
+    ...realEmail,
+    isEmailConfigured: () => mailConfigured,
+    sendAlertNotificationEmail: async (mail: (typeof sent)[number]) => {
+      if (!mailWorks || dead.has(mail.to)) throw new Error('Mail provider is unavailable')
+      sent.push(mail)
+    },
+  }))
+
 describe('one rule for many queues', () => {
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), 'durabull-alert-many-queues-'))
@@ -111,14 +139,7 @@ describe('one rule for many queues', () => {
     await db
       .insert(organization)
       .values({ id: ORG, name: ORG, slug: ORG, createdAt: now, updatedAt: now })
-    mock.module('@durabull/email', () => ({
-      ...realEmail,
-      isEmailConfigured: () => mailConfigured,
-      sendAlertNotificationEmail: async (mail: (typeof sent)[number]) => {
-        if (!mailWorks || dead.has(mail.to)) throw new Error('Mail provider is unavailable')
-        sent.push(mail)
-      },
-    }))
+    mockEmail()
   })
   afterEach(() => {
     setSystemTime()
@@ -202,6 +223,27 @@ describe('one rule for many queues', () => {
     const messages = await poll()
     expect(messages).toHaveLength(4)
     expect(messages[3]?.summary).toContain('also fired for 2 other queues')
+  }, 60_000)
+
+  it('leaves incidents alone whose rule type only a newer release knows', async () => {
+    const { rule, poll, events } = await setUp(1)
+    const [queue] = queues.values()
+    if (!queue) throw new Error('No queue')
+    queue.waiting = 1
+    queue.emit('waiting', START - 60 * MINUTE)
+    for (let index = 0; index < 6; index += 1) await poll()
+    expect(open(await events())).toHaveLength(1)
+    const { rule: newer } = await alertRuleRepository.updateIfCurrent(
+      rule.id,
+      ORG,
+      { type: 'from_a_newer_release' as AlertRule['type'] },
+      rule,
+      { resolveActive: false }
+    )
+    if (!newer) throw new Error('The rule was not updated')
+    queue.waiting = 0
+    for (let index = 0; index < 2; index += 1) expect(await poll([newer])).toEqual([])
+    expect(open(await events())).toHaveLength(1)
   }, 60_000)
 
   it('gets to every stalled queue although one poll may not read all their events', async () => {
@@ -552,14 +594,205 @@ describe('one rule for many queues', () => {
       }
     }, 60_000)
 
-    it('but not while one channel has delivered it', async () => {
-      const { sweep, covered, resolve } = await summary([...mail, { type: 'email', target: DEAD }])
+    it('but not if every channel has delivered it', async () => {
+      const { poll, sweep, covered, resolve } = await summary(mail)
       mailWorks = true
       await sweepLater(sweep)
       await resolve()
       await sweepLater(sweep, 120)
       expect(await covered()).toBe(6)
+      for (let index = 0; index < 3; index += 1) {
+        expect((await poll()).filter(({ summary }) => summary.includes('also fired'))).toEqual([])
+      }
     }, 60_000)
+  })
+
+  describe('a channel that was down hears of every open incident', () => {
+    type Kind = 'email' | 'webhook' | 'slack' | 'linear'
+    let down: Kind | null = null
+    let told: Array<{ kind: Kind; queueName: string; summary: string }> = []
+    let issues = 0
+    const secret = 'whsec_0123456789'
+    const say = (kind: Kind, queueName: string, summary: string) => {
+      if (down === kind) return false
+      told.push({ kind, queueName, summary })
+      return true
+    }
+    const channel = async (kind: Kind) => {
+      if (kind === 'email') return { type: 'email', target: 'a@example.test' }
+      if (kind === 'webhook')
+        return { type: 'webhook', url: 'https://hooks.example.test/a', secret }
+      if (kind === 'linear') return { type: 'linear', target: 'org-default', teamId: randomUUID() }
+      const { id } = await alertDestinationRepository.create({
+        organizationId: ORG,
+        name: `slack ${randomUUID()}`,
+        type: 'slack',
+        config: { channelId: 'C1', channelName: 'alerts' },
+      })
+      return { type: 'destination', destinationId: id }
+    }
+    const { findByOrganization } = linearIntegrationRepository
+
+    beforeEach(() => {
+      down = null
+      told = []
+      issues = 0
+      mock.module('@durabull/email', () => ({
+        ...realEmail,
+        isEmailConfigured: () => true,
+        sendAlertNotificationEmail: async (mail: (typeof sent)[number]) => {
+          if (!say('email', mail.queueName, mail.summary)) throw new Error('Unavailable')
+        },
+      }))
+      mock.module('./alert-webhook-client', () => ({
+        ...realWebhooks,
+        deliverWebhookOrThrow: async ({ body }: { body: string }) => {
+          const { event, queue } = JSON.parse(body)
+          if (!say('webhook', queue?.name ?? event.queueName, body)) {
+            throw new realWebhooks.WebhookDeliveryError('Unavailable', { retryable: true })
+          }
+          return { httpStatus: 200, durationMs: 5 }
+        },
+      }))
+      // Both keep what identifies their message on the delivery, as the real ones do.
+      mock.module('./slack/alerts', () => ({
+        ...realSlack,
+        sendSlackDestinationAlert: async ({
+          delivery,
+          event,
+          requireClaimedAt,
+        }: Parameters<typeof slackModule.sendSlackDestinationAlert>[0]) => {
+          if (!say('slack', event.queueName, event.summary)) {
+            throw new SlackApiError('ratelimited', { retryable: true })
+          }
+          const messageTs = `ts-${event.queueName}`
+          await alertDeliveryRepository.markDelivered(
+            delivery.id,
+            {
+              externalId: messageTs,
+              externalUrl: 'https://slack.example.test/message',
+              providerMetadata: {
+                ...delivery.providerMetadata,
+                resolvedType: 'slack',
+                messageTs,
+              },
+            },
+            requireClaimedAt(delivery)
+          )
+        },
+      }))
+      mock.module('./linear-client', () => ({
+        ...realLinear,
+        createLinearIssue: async (
+          _token: string,
+          input: { title: string; description: string }
+        ) => {
+          const queueName = names().find((name) => input.title.includes(name)) ?? input.title
+          if (!say('linear', queueName, input.description)) {
+            throw new realLinear.LinearApiError('Slow down', { status: 429, retryable: true })
+          }
+          issues += 1
+          return {
+            id: `issue-${issues}`,
+            identifier: `OPS-${issues}`,
+            url: 'https://linear.example.test',
+          }
+        },
+      }))
+      mock.module('./linear-oauth', () => ({
+        ...realLinearOauth,
+        getValidLinearAccessToken: async () => 'token',
+      }))
+      linearIntegrationRepository.findByOrganization = async () =>
+        ({ organizationId: ORG }) as Awaited<ReturnType<typeof findByOrganization>>
+    })
+    afterEach(() => {
+      linearIntegrationRepository.findByOrganization = findByOrganization
+      mock.module('./alert-webhook-client', () => realWebhooks)
+      mock.module('./slack/alerts', () => realSlack)
+      mock.module('./linear-client', () => realLinear)
+      mock.module('./linear-oauth', () => realLinearOauth)
+      mockEmail()
+    })
+    const names = () => [...queues.keys()]
+
+    it.each([
+      ['email', 'webhook'],
+      ['email', 'slack'],
+      ['email', 'linear'],
+      ['webhook', 'email'],
+      ['slack', 'email'],
+      ['linear', 'email'],
+      ['slack', 'linear'],
+      ['linear', 'slack'],
+    ] as Array<[Kind, Kind]>)(
+      '%s works, %s comes back later',
+      async (works, late) => {
+        const { poll, sweep, events } = await setUp(6, {
+          notificationChannels: [await channel(works), await channel(late)],
+        })
+        for (const queue of queues.values()) queue.waiting = 1
+        for (const queue of queues.values()) queue.emit('waiting', START - 60 * MINUTE)
+        for (let index = 0; index < 5; index += 1) await poll()
+        down = late
+        await poll()
+        expect(told.map(({ kind }) => kind)).toEqual([works, works, works, works])
+        const carrier = (await events()).find((event) =>
+          Boolean((event.context as { alsoFiredFor?: number }).alsoFiredFor)
+        )
+        if (!carrier) throw new Error('No incident carries the message')
+        const covered = (await events()).filter(
+          (event) => (event.context as { announcedWith?: string }).announcedWith === carrier.id
+        )
+        expect(covered).toHaveLength(2)
+
+        const recovered = queues.get(carrier.queueName)
+        if (recovered) recovered.waiting = 0
+        await poll()
+        down = null
+        for (let index = 0; index < 5; index += 1) {
+          await poll()
+          await sweep()
+        }
+
+        // Nothing twice where it worked, and every incident that is still open where it did not.
+        expect(told.filter(({ kind }) => kind === works)).toHaveLength(4)
+        expect(
+          told
+            .filter(({ kind }) => kind === late)
+            .map(({ queueName }) => queueName)
+            .sort()
+        ).toEqual(names().filter((name) => name !== carrier.queueName))
+
+        const { __alertResolutionTestUtils } = await import('./alert-resolution')
+        const own = new Set<string>()
+        for (const { id } of covered) {
+          const stored = JSON.stringify(
+            (await alertDeliveryRepository.listByEvent(id)).filter(
+              ({ providerMetadata }) => providerMetadata?.announcedWith === carrier.id
+            )
+          )
+          expect(JSON.parse(stored)).toMatchObject([
+            { status: 'delivered', externalId: null, externalUrl: null },
+          ])
+          // Nothing that belongs to the message of the other incident, and no secret.
+          expect(stored).not.toMatch(/issue-|OPS-|ts-queue|messageTs|whsec|Secret/)
+          const event = await alertEventRepository.resolve(id, ORG)
+          if (!event) throw new Error('Not resolved')
+          for (const { issueId } of await __alertResolutionTestUtils.collectLinearIssueRefs(
+            event
+          )) {
+            own.add(issueId)
+          }
+        }
+        expect(own.size).toBe(late === 'linear' ? 2 : 0)
+        const carried = (await alertDeliveryRepository.listByEvent(carrier.id)).map(
+          ({ externalId }) => externalId
+        )
+        for (const issueId of own) expect(carried).not.toContain(issueId)
+      },
+      60_000
+    )
   })
 })
 

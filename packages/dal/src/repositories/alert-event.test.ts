@@ -116,6 +116,117 @@ describe('alertEventRepository', () => {
     expect(await alertDeliveryRepository.listByEvent(carrier.id)).toHaveLength(1)
   })
 
+  describe('a shared message that reached only some channels', () => {
+    async function announce() {
+      const { connectionId, rule } = await seedBase()
+      const [carrier, other] = await Promise.all(
+        ['a', 'b'].map((queueName) => createFiringEvent(rule, connectionId, queueName))
+      )
+      if (!carrier || !other) throw new Error('No events')
+      const delivery = (target: string) => ({
+        alertEventId: carrier.id,
+        organizationId: TEST_ORG_ID,
+        channelType: 'webhook' as const,
+        target,
+        providerMetadata: { type: 'webhook', url: `https://${target}`, secret: 'whsec' },
+      })
+      await alertEventRepository.announceTogether(
+        carrier,
+        [other.id],
+        { summary: 'Two queues', context: { alsoFiredFor: 1 } },
+        [delivery('works'), delivery('down')]
+      )
+      const claims = await alertDeliveryRepository.claimDueForEvent(carrier.id)
+      const claim = (target: string) => {
+        const found = claims.find((item) => item.target === target)
+        if (!found?.claimedAt) throw new Error('Not claimed')
+        return { id: found.id, claimedAt: found.claimedAt }
+      }
+      const deliver = (target: string) => {
+        const { id, claimedAt } = claim(target)
+        return alertDeliveryRepository.markDelivered(
+          id,
+          {
+            externalId: 'issue-1',
+            providerMetadata: { secret: 'whsec', issue: { id: 'issue-1' }, destinationName: 'Ops' },
+          },
+          claimedAt
+        )
+      }
+      const fail = (target: string, retryable: boolean) => {
+        const { id, claimedAt } = claim(target)
+        return alertDeliveryRepository.markFailed(id, {
+          error: 'x',
+          retryable,
+          expectedClaimedAt: claimedAt,
+        })
+      }
+      const resolve = () => alertEventRepository.resolve(carrier.id, TEST_ORG_ID)
+      const state = async () => {
+        const event = await alertEventRepository.findById(other.id, TEST_ORG_ID)
+        return {
+          announced: event?.notificationSentAt !== null,
+          context: event?.context,
+          deliveries: (await alertDeliveryRepository.listByEvent(other.id)).map(
+            ({ target, status, externalId, providerMetadata }) => ({
+              target,
+              status,
+              externalId,
+              providerMetadata,
+            })
+          ),
+        }
+      }
+      const waits = { announced: true, context: { announcedWith: carrier.id }, deliveries: [] }
+      const released = {
+        announced: false,
+        context: {},
+        deliveries: [
+          {
+            target: 'works',
+            status: 'delivered' as const,
+            externalId: null,
+            // Neither the other incident's issue nor a secret.
+            providerMetadata: { destinationName: 'Ops', announcedWith: carrier.id },
+          },
+        ],
+      }
+      return { deliver, fail, resolve, state, waits, released }
+    }
+
+    it('waits for a delivery that is on its way when the incident is resolved', async () => {
+      const { deliver, fail, resolve, state, waits, released } = await announce()
+      await fail('down', true)
+      await resolve()
+      expect(await state()).toEqual(waits)
+      await deliver('works')
+      expect(await state()).toEqual(released)
+    })
+
+    it('releases the others while the incident is open if a channel failed for good', async () => {
+      const { deliver, fail, state, waits, released } = await announce()
+      await deliver('works')
+      expect(await state()).toEqual(waits)
+      await fail('down', false)
+      expect(await state()).toEqual(released)
+    })
+
+    it('keeps them while a channel is tried again', async () => {
+      const { deliver, fail, state, waits } = await announce()
+      await deliver('works')
+      await fail('down', true)
+      expect(await state()).toEqual(waits)
+    })
+
+    it('keeps them if every channel got it', async () => {
+      const { deliver, resolve, state, waits } = await announce()
+      await deliver('works')
+      await resolve()
+      await deliver('down')
+      expect(await state()).toEqual(waits)
+    })
+  })
+
   it('announces incidents together, but only open ones of the same organization', async () => {
     const { connectionId, rule } = await seedBase()
     const [carrier, open, announced] = await Promise.all(
