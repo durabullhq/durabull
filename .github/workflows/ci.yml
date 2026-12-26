@@ -80,14 +80,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # --parallel gives each test file a process state of its own, so module mocks cannot leak.
         include:
           - suite: API
-            run: bun run --cwd apps/api test --timeout 20000
+            run: bun run --cwd apps/api test --parallel --timeout 20000
           - suite: Web
             run: bun run --cwd apps/web test:unit --testTimeout 20000
           - suite: Packages
             run: |
-              (cd packages/dal && bun test --timeout 20000)
+              (cd packages/dal && bun test --parallel --timeout 20000)
               bun run --cwd packages/billing test
               bun run --cwd packages/analytics test
     steps:
