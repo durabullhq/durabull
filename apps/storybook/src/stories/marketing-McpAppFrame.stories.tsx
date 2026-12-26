@@ -1,5 +1,5 @@
-import { McpAppFrame } from '@/marketing/components/mcp/mcp-app-frame'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { McpAppFrame } from '@/marketing/components/mcp/mcp-app-frame'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Apps/McpAppFrame',

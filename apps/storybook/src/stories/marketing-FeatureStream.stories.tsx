@@ -1,5 +1,5 @@
-import { FeatureStream } from '@/marketing/components/v2/feature-stream'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { FeatureStream } from '@/marketing/components/v2/feature-stream'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/V2 / Feature Stream/FeatureStream',

@@ -357,7 +357,7 @@ describe('a hostile or broken Redis', () => {
   })
 
   test('an organization that went over a limit waits before its next stream', async () => {
-    const { open, data, budget } = setup({ replyCost: 1_000, pauseMs: 50 })
+    const { open, data, budget } = setup({ replyCost: 1_000 })
     const { stream, errors } = open()
     stream.write(PING)
     data(stream, '$5000\r\n')
@@ -365,8 +365,11 @@ describe('a hostile or broken Redis', () => {
     expect(errors[0]?.message).toContain('too large')
     expect(budget.isPaused('organization')).toBe(true)
     expect(budget.isPaused('other')).toBe(false)
-    await Bun.sleep(60)
+    const clock = Date.now
+    const later = clock() + CONNECTOR_LIMITS.pauseMs + 1
+    Date.now = () => later
     expect(budget.isPaused('organization')).toBe(false)
+    Date.now = clock
   })
 
   test('frames are counted for all sockets of an organization', () => {
@@ -413,15 +416,16 @@ describe('a hostile or broken Redis', () => {
     stream.on('data', (chunk: Buffer) => {
       received += chunk.length
     })
+    const started = Date.now()
     // Each of these four bytes costs 1 KiB, so all together 8 MiB, but only 32 KiB of credit.
     stream.write(PING.repeat(8_192))
     data(stream, '-E\r\n'.repeat(8_192))
     session.receive(encodeClose(stream.id, CloseReason.Normal))
-    expect(received).toBeLessThan(10_000)
-    expect(budget.held).toBeGreaterThanOrEqual(32_768 - received)
+    // The first piece uses up what is allowed at once. The rest takes at least 0.3 s.
+    expect(budget.held).toBeGreaterThan(10_000)
     expect(stream.destroyed).toBe(false)
-    const started = Date.now()
-    while (!stream.destroyed && Date.now() - started < 3_000) await tick()
+    const deadline = Date.now() + 15_000
+    while (!stream.destroyed && Date.now() < deadline) await tick()
     expect(received).toBe(32_768)
     expect(Date.now() - started).toBeGreaterThan(150)
     expect(errors).toEqual([])

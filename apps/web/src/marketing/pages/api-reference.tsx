@@ -1,6 +1,6 @@
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { ContentPage } from '@/marketing/components/v2/content-page'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { createAbsoluteMetadata } from '@/marketing/lib/seo'
 
 export const metadata: Metadata = createAbsoluteMetadata(

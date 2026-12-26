@@ -1,5 +1,5 @@
-import { HostRow, TrademarkNote } from '@/marketing/components/mcp/hosts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { HostRow, TrademarkNote } from '@/marketing/components/mcp/hosts'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Hosts/HostRow',

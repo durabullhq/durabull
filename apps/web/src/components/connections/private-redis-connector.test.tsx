@@ -1,15 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  ConnectorDialog,
-  ConnectorSetup,
-  connectorCommand,
-  RedisNetworkChoice,
-} from './private-redis-connector'
+import { ConnectorDialog } from '@/components/connections/connector-dialog'
+import { ConnectorSetup } from '@/components/connections/connector-setup'
+import { RedisNetworkChoice } from '@/components/connections/redis-network-choice'
+import { connectorCommand } from '@/lib/connector-command'
 
 const { status, check, rotate, revoke } = vi.hoisted(() => ({
   status: { value: undefined as Record<string, unknown> | undefined },
-  check: { result: { ok: true, latencyMs: 12 } as Record<string, unknown>, calls: 0 },
+  check: {
+    result: { ok: true, latencyMs: 12 } as Record<string, unknown>,
+    calls: 0,
+    hold: false,
+    answer: () => {},
+  },
   rotate: vi.fn(),
   revoke: vi.fn(),
 }))
@@ -24,8 +27,11 @@ vi.mock('@/hooks/use-connector', async () => {
       const mutate = useCallback(
         (_: unknown, options?: { onSuccess?: (result: unknown) => void }) => {
           check.calls += 1
-          setData(check.result)
-          options?.onSuccess?.(check.result)
+          check.answer = () => {
+            setData(check.result)
+            options?.onSuccess?.(check.result)
+          }
+          if (!check.hold) check.answer()
         },
         []
       )
@@ -71,6 +77,7 @@ beforeEach(() => {
   status.value = connector('waiting')
   check.result = { ok: true, latencyMs: 12 }
   check.calls = 0
+  check.hold = false
   rotate.mockClear()
   revoke.mockClear()
 })
@@ -108,6 +115,18 @@ describe('ConnectorSetup', () => {
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1))
     expect(screen.getByText('Redis answered in 12 ms.')).toBeInTheDocument()
     view.rerender(<ConnectorSetup connectionId="c1" token="dbrc_x" onReady={() => onReady()} />)
+    expect(check.calls).toBe(1)
+  })
+
+  it('reports back to the newest callback when it changed while Redis was asked', async () => {
+    status.value = connector('online', new Date().toISOString())
+    check.hold = true
+    const [first, second] = [vi.fn(), vi.fn()]
+    const view = render(<ConnectorSetup connectionId="c1" token="dbrc_x" onReady={first} />)
+    view.rerender(<ConnectorSetup connectionId="c1" token="dbrc_x" onReady={second} />)
+    act(() => check.answer())
+    expect(first).not.toHaveBeenCalled()
+    expect(second).toHaveBeenCalledTimes(1)
     expect(check.calls).toBe(1)
   })
 

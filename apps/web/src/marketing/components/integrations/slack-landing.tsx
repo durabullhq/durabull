@@ -2,9 +2,9 @@
 
 import { motion } from 'framer-motion'
 import { ArrowRight, BookOpen, Check, KeyRound, LifeBuoy, ShieldCheck, Users } from 'lucide-react'
-import { MarketingLink as Link } from '@/marketing/components/link'
 import { usePostHog } from 'posthog-js/react'
 import { useState } from 'react'
+import { MarketingLink as Link } from '@/marketing/components/link'
 import { CONTACT_EMAIL, WEB_APP_URL } from '@/marketing/lib/config'
 import { posthogReady } from '@/marketing/lib/site-analytics'
 import { slackFaqs } from '@/marketing/lib/slack-faqs'

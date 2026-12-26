@@ -7,11 +7,11 @@ import { ArrowUpRight, Check, CircleAlert, Eye, EyeOff, Github, Loader2 } from '
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { GoogleIcon } from '@/components/auth-layout'
+import { ConnectorSetup } from '@/components/connections/connector-setup'
 import {
-  ConnectorSetup,
   type RedisNetwork,
   RedisNetworkChoice,
-} from '@/components/connections/private-redis-connector'
+} from '@/components/connections/redis-network-choice'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'

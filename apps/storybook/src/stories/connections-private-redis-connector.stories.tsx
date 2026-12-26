@@ -2,12 +2,15 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import { fn } from 'storybook/test'
 import { ConnectionUnavailable } from '@/components/connection-unavailable'
+import { ConnectorDialog } from '@/components/connections/connector-dialog'
+import { ConnectorDocsLink } from '@/components/connections/connector-docs-link'
+import { ConnectorProgress } from '@/components/connections/connector-progress'
+import { ConnectorSetup } from '@/components/connections/connector-setup'
+import { ConnectorState } from '@/components/connections/connector-state'
 import {
-  ConnectorDialog,
-  ConnectorSetup,
   type RedisNetwork,
   RedisNetworkChoice,
-} from '@/components/connections/private-redis-connector'
+} from '@/components/connections/redis-network-choice'
 import { ConnectionsSettingsPage } from '@/components/settings/connections-settings-page'
 import { connectorTokenFixture } from '../fixtures/network'
 
@@ -39,6 +42,21 @@ const dialog: Story['render'] = () => (
 )
 export const Offline: Story = { parameters: { connectorFixture: 'offline' }, render: dialog }
 export const Revoked: Story = { parameters: { connectorFixture: 'revoked' }, render: dialog }
+
+export const Progress: Story = {
+  parameters: { connectorFixture: 'online' },
+  render: () => <ConnectorProgress connectionId="demo-staging" />,
+}
+export const States: Story = {
+  render: () => (
+    <div className="space-y-3">
+      {(['waiting', 'online', 'reconnecting', 'offline', 'revoked'] as const).map((state) => (
+        <ConnectorState key={state} status={{ state, lastSeenAt: null, version: null }} />
+      ))}
+      <ConnectorDocsLink />
+    </div>
+  ),
+}
 
 export const NetworkChoice: Story = {
   render: () => {

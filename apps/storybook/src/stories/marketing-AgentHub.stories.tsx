@@ -1,5 +1,5 @@
-import { AgentHub, HostGrid } from '@/marketing/components/mcp/agent-hub'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { AgentHub, HostGrid } from '@/marketing/components/mcp/agent-hub'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Agent Hub/AgentHub',

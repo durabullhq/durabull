@@ -10,8 +10,8 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react'
-import { MarketingLink as Link } from '@/marketing/components/link'
 import { Fragment, type ReactNode } from 'react'
+import { MarketingLink as Link } from '@/marketing/components/link'
 import { REVIEWED_LABEL } from '@/marketing/lib/compare/editorial'
 import type { CompetitorCategory } from '@/marketing/lib/compare/types'
 import '@/marketing/styles/editorial.css'

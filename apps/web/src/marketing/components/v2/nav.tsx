@@ -1,9 +1,9 @@
 'use client'
 
 import { ArrowUpRight, Github } from 'lucide-react'
-import { MarketingLink as Link } from '@/marketing/components/link'
 import { useEffect, useState } from 'react'
 import { DurabullLogo, DurabullWordmark } from '@/marketing/components/durabull-logo'
+import { MarketingLink as Link } from '@/marketing/components/link'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 
 const links = [

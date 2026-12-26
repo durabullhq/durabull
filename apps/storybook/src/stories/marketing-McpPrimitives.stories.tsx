@@ -1,3 +1,4 @@
+import type { Meta, StoryObj } from '@storybook/react-vite'
 import {
   AgentFrame,
   AgentMsg,
@@ -7,7 +8,6 @@ import {
   UsedDurabull,
   UserMsg,
 } from '@/marketing/components/mcp/primitives'
-import type { Meta, StoryObj } from '@storybook/react-vite'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Primitives/McpUrl',

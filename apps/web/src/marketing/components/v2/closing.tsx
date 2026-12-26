@@ -1,8 +1,8 @@
 'use client'
 
 import { ArrowRight, Github } from 'lucide-react'
-import { MarketingLink as Link } from '@/marketing/components/link'
 import { DurabullLogo, DurabullWordmark } from '@/marketing/components/durabull-logo'
+import { MarketingLink as Link } from '@/marketing/components/link'
 import { GITHUB_RELEASE_URL, WEB_APP_URL } from '@/marketing/lib/config'
 import { EmberField } from './ember-field'
 import { Reveal } from './reveal'

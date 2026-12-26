@@ -12,7 +12,7 @@ Do these in order. Each step depends on the one before.
 - [ ] The findings of the security review are closed.
 - [ ] The npm scope `@durabull` and the GitHub organization `durabullhq` belong to us. If either name
       changes, change `connectorCommand` in
-      `apps/web/src/components/connections/private-redis-connector.tsx` as well.
+      `apps/web/src/lib/connector-command.ts` as well.
 - [ ] Image and package are published and public (`packages/redis-connector/README.md`). Run both of the
       commands from the app once against a test connection.
 - [ ] The documentation is published, in a pull request of its own:

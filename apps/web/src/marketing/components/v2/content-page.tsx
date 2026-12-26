@@ -1,6 +1,6 @@
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
-import { MarketingLink as Link } from '@/marketing/components/link'
 import type { ReactNode } from 'react'
+import { MarketingLink as Link } from '@/marketing/components/link'
 import { PageHeading } from './page-heading'
 
 export interface ContentSection {

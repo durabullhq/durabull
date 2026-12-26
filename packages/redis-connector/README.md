@@ -45,7 +45,7 @@ both before setting `DURABULL_CONNECTOR_ENABLED=true` anywhere:
 
 1. Set the version in `package.json`. The major version is the tag that the app shows (`:1`, `@1`), so
    raise it only together with `connectorCommand` in
-   `apps/web/src/components/connections/private-redis-connector.tsx`.
+   `apps/web/src/lib/connector-command.ts`.
 2. Image, for both architectures, after `docker login ghcr.io`:
 
    ```bash

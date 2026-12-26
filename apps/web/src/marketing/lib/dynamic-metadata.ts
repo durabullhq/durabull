@@ -1,5 +1,5 @@
-import type { Article, Competitor } from '@/marketing/lib/compare/types'
 import { editorialImagePath } from '@/marketing/lib/compare/editorial'
+import type { Article, Competitor } from '@/marketing/lib/compare/types'
 import type { MarketingMetadata } from '@/marketing/lib/metadata'
 import { createAbsoluteMetadata } from '@/marketing/lib/seo'
 

@@ -1,5 +1,5 @@
-import { DrawnCheck, TiltCard } from '@/marketing/components/v2/tilt-card'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { DrawnCheck, TiltCard } from '@/marketing/components/v2/tilt-card'
 import '@/marketing/styles/v2.css'
 
 const meta = {

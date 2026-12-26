@@ -1,10 +1,10 @@
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { V2FinalCta } from '@/marketing/components/v2/closing'
 import { ContentGrid, type ContentSection } from '@/marketing/components/v2/content-page'
 import { V2Problem } from '@/marketing/components/v2/features'
 import { PageHeading } from '@/marketing/components/v2/page-heading'
 import { V2Showcase } from '@/marketing/components/v2/showcase'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { createAbsoluteMetadata, createBreadcrumbSchema } from '@/marketing/lib/seo'
 
 export const metadata: Metadata = createAbsoluteMetadata(

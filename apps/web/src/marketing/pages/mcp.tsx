@@ -1,4 +1,3 @@
-import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { McpApps } from '@/marketing/components/mcp/mcp-apps'
 import { McpCapabilities } from '@/marketing/components/mcp/mcp-capabilities'
 import { McpFaq, McpFinalCta, McpWorksWith } from '@/marketing/components/mcp/mcp-closing'
@@ -8,6 +7,7 @@ import { McpSafety } from '@/marketing/components/mcp/mcp-safety'
 import { SiteLayout } from '@/marketing/components/v2/site-layout'
 import { SITE_URL } from '@/marketing/lib/config'
 import { mcpFaqs } from '@/marketing/lib/mcp-faqs'
+import type { MarketingMetadata as Metadata } from '@/marketing/lib/metadata'
 import { createBreadcrumbSchema, createFAQSchema, createMetadata } from '@/marketing/lib/seo'
 
 const baseMetadata = createMetadata(

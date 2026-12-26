@@ -1,6 +1,6 @@
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
-import { MarketingLink as Link } from '@/marketing/components/link'
 import type { ReactNode } from 'react'
+import { MarketingLink as Link } from '@/marketing/components/link'
 import type { Competitor, SourceLink } from '@/marketing/lib/compare/types'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 import { MCP_FACTS } from '@/marketing/lib/mcp-facts'

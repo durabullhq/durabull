@@ -1,5 +1,5 @@
-import { V2Showcase } from '@/marketing/components/v2/showcase'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { V2Showcase } from '@/marketing/components/v2/showcase'
 import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/V2 / Showcase/V2Showcase',

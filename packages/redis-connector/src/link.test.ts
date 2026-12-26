@@ -2,9 +2,18 @@ import { afterEach, expect, test } from 'bun:test'
 import net from 'node:net'
 import { parseRedisUrl } from './config'
 import { Link } from './link'
-import { CloseReason, decodeFrame, encodeClose, encodeFrame, FrameType } from './protocol'
+import {
+  CloseReason,
+  decodeFrame,
+  encodeClose,
+  encodeFrame,
+  FrameType,
+  STREAM_WINDOW_BYTES,
+} from './protocol'
+import { holdWrites, until } from './testing'
 import type { WebSocketConnection, WebSocketHandlers } from './websocket'
 
+const tick = () => new Promise((resolve) => setImmediate(resolve))
 const cleanup: Array<() => void> = []
 afterEach(() => {
   for (const run of cleanup.splice(0)) run()
@@ -59,14 +68,13 @@ test.each([
   ['before Redis answered', false],
   ['after Redis answered', true],
 ])('streams opened and closed quickly, %s, stay within the limit', async (_name, answers) => {
-  const { sockets, sent, most, receive } = await setup(answers)
+  const { link, sockets, sent, most, receive } = await setup(answers)
   for (let round = 0; round < 30; round += 1) {
     const ids = Array.from({ length: 50 }, (_, index) => round * 50 + index + 1)
     for (const stream of ids) receive(encodeFrame(FrameType.Open, stream))
     if (answers) await Bun.sleep(5)
     for (const stream of ids) receive(encodeClose(stream, CloseReason.Normal))
   }
-  await Bun.sleep(50)
   // Connections that are half closed on one side are still seen by Redis for a moment.
   expect(most()).toBeLessThanOrEqual(32)
   expect(
@@ -76,66 +84,65 @@ test.each([
   ).toBe(true)
 
   // The room comes back.
-  const deadline = Date.now() + 3_000
-  while (sockets.size > 0 && Date.now() < deadline) await Bun.sleep(20)
-  expect(sockets.size).toBe(0)
-  await Bun.sleep(20)
+  const counted = link as unknown as { redisSockets: number }
+  await until(() => sockets.size === 0 && counted.redisSockets === 0, 'all closed')
   if (!answers) return
   sent.length = 0
   receive(encodeFrame(FrameType.Open, 9_999))
-  await Bun.sleep(50)
+  await until(() => sent.length > 0, 'answer to the next one')
   expect(sent.map(({ type }) => type)).toEqual([FrameType.Opened])
 })
 
 test('losing Durabull also ends connections that are being opened', async () => {
   const { link, sockets, receive } = await setup(false)
   for (let id = 1; id <= 5; id += 1) receive(encodeFrame(FrameType.Open, id))
-  await Bun.sleep(50)
-  expect(sockets.size).toBe(5)
+  await until(() => sockets.size === 5, 'five connections')
+  const started = Date.now()
   link.close()
-  const deadline = Date.now() + 2_000
-  while (sockets.size > 0 && Date.now() < deadline) await Bun.sleep(20)
-  expect(sockets.size).toBe(0)
+  await until(() => sockets.size === 0, 'all closed')
+  // Not by the timeout for Redis servers that do not answer.
+  expect(Date.now() - started).toBeLessThan(7_000)
 })
 
-test('many small pieces for a slow Redis arrive whole and in order', async () => {
-  const { sockets, sent, receive } = await setup(true)
+test('many small pieces for a slow Redis are held back, joined, whole and in order', async () => {
+  const { link, sent, receive } = await setup(true)
   receive(encodeFrame(FrameType.Open, 1))
-  await Bun.sleep(50)
-  const [redis] = sockets
-  if (!redis) throw new Error('not connected')
-  redis.removeAllListeners('data')
-  redis.pause()
+  await until(() => sent.some(({ type }) => type === FrameType.Opened), 'opened')
+  const { streams } = link as unknown as { streams: Map<number, { socket: net.Socket }> }
+  const socket = streams.get(1)?.socket
+  if (!socket) throw new Error('not connected')
+  const redis = holdWrites(socket)
+  const pieces = 40_000
   let expected = ''
-  // More than the system takes, given out again only as far as Redis took it.
-  let credit = 262_144
+  let credit = STREAM_WINDOW_BYTES
   let at = 0
+  /** Like Durabull, never more than was credited. */
   const send = () => {
     for (const { type, payload } of sent.splice(0)) {
       if (type === FrameType.Window) credit += payload.readUInt32BE(0)
     }
-    for (; credit >= 100 && at < 40_000; at += 1) {
+    for (; credit >= 100 && at < pieces; at += 1) {
       const piece = String(at).padEnd(100, '.')
       expected += piece
       credit -= 100
       receive(encodeFrame(FrameType.Data, 1, Buffer.from(piece)))
     }
   }
+
+  // Redis takes nothing, so one window is all there will ever be.
   for (let i = 0; i < 20; i += 1) {
     send()
-    await Bun.sleep(5)
+    await tick()
   }
-  expect(at).toBeLessThan(40_000)
-  let received = ''
-  redis.on('data', (chunk) => {
-    received += chunk.toString('latin1')
-  })
-  redis.resume()
-  const deadline = Date.now() + 5_000
-  while (received.length < 4_000_000 && Date.now() < deadline) {
+  expect(at).toBe(Math.floor(STREAM_WINDOW_BYTES / 100))
+  expect(sent).toEqual([])
+
+  while (redis.take() || at < pieces) {
+    await tick()
     send()
-    await Bun.sleep(2)
   }
-  expect(received.length).toBe(4_000_000)
+  const received = Buffer.concat(redis.taken).toString('latin1')
+  expect(received.length).toBe(pieces * 100)
   expect(received === expected).toBe(true)
+  expect(redis.taken.length).toBeLessThan(pieces / 4)
 })

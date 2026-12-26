@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import net from 'node:net'
 import { MAX_FRAME_BYTES } from './protocol'
+import { holdWrites, until } from './testing'
 import { connectWebSocket, UpgradeRejectedError, type WebSocketConnection } from './websocket'
 
 const cleanup: Array<() => void> = []
@@ -197,27 +198,28 @@ describe('a server that sends but does not read', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     return new URL(`http://127.0.0.1:${(server.address() as net.AddressInfo).port}/x`)
   }
-  const unsent = (socket: WebSocketConnection) =>
-    (socket as unknown as { socket: net.Socket }).socket.writableLength
+  const plain = (socket: WebSocketConnection) =>
+    (socket as unknown as { socket: net.Socket }).socket
 
   test('gets no answer to pings that it does not take', async () => {
     const ping = Buffer.concat([Buffer.from([0x89, 125]), Buffer.alloc(125)])
-    const url = await deafServer(Buffer.concat(Array(200_000).fill(ping)))
+    const last = Buffer.from([0x82, 1, 7])
+    const url = await deafServer(Buffer.concat([...Array(20_000).fill(ping), last]))
     const socket = await connectWebSocket({ url, headers: {} })
     cleanup.push(() => socket.terminate())
-    collect(socket)
-    let most = 0
-    for (let i = 0; i < 50; i += 1) {
-      await Bun.sleep(10)
-      most = Math.max(most, unsent(socket))
-    }
-    expect(most).toBeLessThan(200_000)
+    holdWrites(plain(socket))
+    const { messages } = collect(socket)
+    await until(() => messages.length === 1, 'every ping was read')
+    // All answers would be 2.6 MB.
+    expect(plain(socket).writableLength).toBeGreaterThan(0)
+    expect(plain(socket).writableLength).toBeLessThan(200_000)
   })
 
   test('loses the connection when too much is waiting for it', async () => {
     const socket = await connectWebSocket({ url: await deafServer(Buffer.alloc(0)), headers: {} })
+    holdWrites(plain(socket))
     const { closed } = collect(socket)
-    for (let i = 0; i < 2_000; i += 1) socket.send(Buffer.alloc(8 * 1024))
+    for (let i = 0; i < 600; i += 1) socket.send(Buffer.alloc(8 * 1024))
     expect(await closed).toBe(1006)
   })
 })

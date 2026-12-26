@@ -21,12 +21,12 @@ import {
   PausedBadge,
 } from '@/components/billing/plan-access'
 import { useConnection } from '@/components/connection-provider'
+import { ConnectorDialog } from '@/components/connections/connector-dialog'
+import { ConnectorSetup } from '@/components/connections/connector-setup'
 import {
-  ConnectorDialog,
-  ConnectorSetup,
   type RedisNetwork,
   RedisNetworkChoice,
-} from '@/components/connections/private-redis-connector'
+} from '@/components/connections/redis-network-choice'
 import { CopyButton, SettingsPage, useSettingsTopBar } from '@/components/settings/settings-layout'
 import { StatusIndicator } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'

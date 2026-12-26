@@ -364,7 +364,9 @@ describe('Redis through the tunnel', () => {
     const redis = await redisServer((args) =>
       args[0] === 'get' ? bulk('x'.repeat(200_000)) : undefined
     )
-    const { url, hub } = await start(repository, { limits: { replyCost: 100_000, pauseMs: 400 } })
+    const { url, hub } = await start(repository, {
+      limits: { replyCost: 100_000, pauseMs: 60_000 },
+    })
     connect(url, repository.allow(CONNECTION_A), redis.url)
     await until(() => hub.isOnline(CONNECTION_A), 'online')
     await expect(client(hub).get('x')).rejects.toThrow('too large for the private Redis connector')
@@ -373,7 +375,9 @@ describe('Redis through the tunnel', () => {
     next.on('error', (error) => errors.push(error))
     await expect(next.connect()).rejects.toThrow()
     expect(errors[0]).toMatchObject({ problem: 'connector_limit' })
-    await Bun.sleep(400)
+    // As if the time had passed.
+    hub.limits.pauseMs = 0
+    hub.budget.pause(CONNECTION_A)
     expect(await client(hub).ping()).toBe('PONG')
   })
 
