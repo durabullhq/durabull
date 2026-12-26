@@ -19,5 +19,6 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const Default: Story = {}
+export const Viewer: Story = { parameters: { viewer: true } }
 export const Empty: Story = { args: { queues: [] } }
 export const Loading: Story = { args: { isPlaceholderData: true } }

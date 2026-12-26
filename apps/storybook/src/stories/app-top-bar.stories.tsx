@@ -12,6 +12,7 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const Default: Story = {}
+export const Viewer: Story = { parameters: { viewer: true } }
 
 function TopBarExample(args: React.ComponentProps<typeof AppTopBar>) {
   useAppTopBar({

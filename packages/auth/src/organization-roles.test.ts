@@ -188,7 +188,7 @@ describe('organization role changes through Better Auth', () => {
       expect(accept.status).toBe(400)
       expect(((await accept.json()) as { code: string }).code).toBe('invalid_invitation_role')
       expect((await row(id)).status).toBe('pending')
-      expect(await db.select().from(member)).toHaveLength(3)
+      expect(await db.select().from(member)).toHaveLength(4)
 
       // The way out that the message names.
       const cancel = await request('/organization/cancel-invitation', { invitationId: id }, 'admin')
@@ -253,25 +253,26 @@ describe('organization role changes through Better Auth', () => {
         expect(await storedRole('member')).toBe(role)
       }
     }
-    const invite = await request(
-      '/organization/invite-member',
-      { email: 'outsider@example.com', role: 'viewer', organizationId },
-      'admin'
-    )
+    await signUp('guest')
+    const send = (role: string, resend?: boolean) =>
+      request(
+        '/organization/invite-member',
+        { email: 'guest@example.com', role, organizationId, resend },
+        'admin'
+      )
+    const invite = await send('viewer')
     expect(invite.status).toBe(200)
+    // Resending keeps the stored role, so it cannot turn a viewer invitation into another one.
+    expect((await send('admin', true)).status).toBe(200)
     const { id } = (await invite.json()) as { id: string }
-    const accepted = await request(
-      '/organization/accept-invitation',
-      { invitationId: id },
-      'outsider'
-    )
+    const accepted = await request('/organization/accept-invitation', { invitationId: id }, 'guest')
     expect(accepted.status).toBe(200)
     const db = await getDb()
     const [joined] = await db
       .select({ role: member.role })
       .from(member)
       .innerJoin(user, eq(user.id, member.userId))
-      .where(eq(user.email, 'outsider@example.com'))
+      .where(eq(user.email, 'guest@example.com'))
     expect(joined.role).toBe('viewer')
   })
 

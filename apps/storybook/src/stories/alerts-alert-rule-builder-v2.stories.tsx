@@ -22,4 +22,11 @@ export const Default: Story = {}
 export const Edit: Story = {
   args: { mode: 'edit', rule: rule as ComponentProps<typeof AlertRuleBuilder>['rule'] },
 }
+export const ReadOnly: Story = {
+  args: {
+    mode: 'edit',
+    rule: rule as ComponentProps<typeof AlertRuleBuilder>['rule'],
+    readOnly: true,
+  },
+}
 export const Saving: Story = { args: { isSaving: true } }

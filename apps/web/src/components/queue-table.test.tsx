@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { QueueTable } from '@/components/queue-table'
 
@@ -7,6 +8,8 @@ const { pauseMutateMock, resumeMutateMock, trackEventMock } = vi.hoisted(() => (
   resumeMutateMock: vi.fn(),
   trackEventMock: vi.fn(),
 }))
+
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/">{children}</a>,
@@ -27,7 +30,7 @@ vi.mock('@durabull/analytics/events', () => ({
 }))
 
 vi.mock('@/components/connection-provider', () => ({
-  useConnection: () => ({ currentConnection: { id: 'conn-1' } }),
+  useConnection: () => ({ ...access, currentConnection: { id: 'conn-1' } }),
 }))
 
 vi.mock('@/components/status-badge', () => ({
@@ -71,6 +74,23 @@ describe('QueueTable prioritized column', () => {
     render(<QueueTable queues={[makeQueue({ prioritized: 7 })]} />)
     const row = screen.getByTestId('queue-row-emails')
     expect(within(row).getByText('7')).toBeInTheDocument()
+  })
+
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+  ])('offers pausing only to people who may (canOperate %s)', async (canOperate, offered) => {
+    access.canOperate = canOperate
+    try {
+      render(<QueueTable queues={[makeQueue()]} />)
+      const row = screen.getByTestId('queue-row-emails')
+      await userEvent.click(within(row).getAllByRole('button').at(-1) as HTMLElement)
+      expect(screen.getByRole('link', { name: 'View details' })).toBeInTheDocument()
+      expect(screen.queryByRole('menuitem', { name: 'Pause queue' }) !== null).toBe(offered)
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('treats prioritized jobs as non-empty workload', () => {

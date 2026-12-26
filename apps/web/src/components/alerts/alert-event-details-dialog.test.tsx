@@ -60,8 +60,15 @@ function createEvent(overrides: Partial<AlertEventRecord> = {}): AlertEventRecor
   }
 }
 
-function renderDialog(event: AlertEventRecord) {
-  return render(<AlertEventDetailsDialog event={event} open onOpenChange={() => {}} />)
+function renderDialog(event: AlertEventRecord, canRetryDelivery = true) {
+  return render(
+    <AlertEventDetailsDialog
+      event={event}
+      open
+      onOpenChange={() => {}}
+      canRetryDelivery={canRetryDelivery}
+    />
+  )
 }
 
 describe('AlertEventDetailsDialog', () => {
@@ -85,6 +92,12 @@ describe('AlertEventDetailsDialog', () => {
     expect(
       screen.getByText('Linear team is required before alert delivery can create issues.')
     ).toBeInTheDocument()
+  })
+
+  it('shows the failure without a retry to people who may not send it', () => {
+    renderDialog(createEvent(), false)
+    expect(screen.getByText('failed')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
   })
 
   it('retries a failed delivery and surfaces a success toast', async () => {

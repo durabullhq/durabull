@@ -11,5 +11,6 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const Default: Story = {}
+export const Viewer: Story = { parameters: { viewer: true } }
 export const Loading: Story = { parameters: { fixtureState: 'loading' } }
 export const Unavailable: Story = { parameters: { fixtureState: 'error' } }

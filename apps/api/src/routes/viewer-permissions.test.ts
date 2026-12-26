@@ -265,10 +265,9 @@ describe('viewer role', () => {
 
   it('lets a viewer save their own theme and use the bookkeeping requests', async () => {
     for (const route of OPEN) {
-      expect([route, (await call('viewer', route)).body?.code]).not.toEqual([
-        route,
-        'read_only_role',
-      ])
+      // Waited for, or the scan of the unreachable Redis would fail after this test ended.
+      const url = route.replace(/discovery$/, 'discovery?wait=1')
+      expect([route, (await call('viewer', url)).body?.code]).not.toEqual([route, 'read_only_role'])
     }
   })
 

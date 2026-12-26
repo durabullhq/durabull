@@ -141,7 +141,8 @@ and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (defaul
 
 Creating, updating, deleting and testing connections requires the owner or admin role. Other members
 receive `403` with `"code": "org_admin_required"`. `GET /api/connections` returns `canManage`, which
-tells whether the caller has that role. `GET /api/connections/:id` returns `url: null` to members.
+tells whether the caller has that role, and `canOperate`, which is `false` for viewers.
+`GET /api/connections/:id` returns `url: null` to members and viewers.
 
 ### Organization resources
 
@@ -388,8 +389,9 @@ Common status patterns:
 
 - `400`: validation/input mismatch
 - `401`: unauthenticated
-- `403`: forbidden (org scope, env connection mode restrictions, or `org_admin_required` when the
-  action needs the owner or admin role)
+- `403`: forbidden (org scope, env connection mode restrictions, `org_admin_required` when the
+  action needs the owner or admin role, `read_only_role` when a viewer sends a request that changes
+  something, or `not_a_member` when the caller has left the organization)
 - `404`: missing connection/resource
 - `409`: state conflict or partial operation failure
 - `429`: rate limited

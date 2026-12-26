@@ -23,6 +23,7 @@ describe('published Cloud pricing', () => {
         webhookAlerts: enforced.features.includes('alerts.webhook'),
         linearAlerts: enforced.features.includes('alerts.linear'),
         slackApp: enforced.features.includes('integrations.slack'),
+        viewerRole: enforced.features.includes('members.viewer_role'),
       })
       expect(plan.support).toBe(enforced.support)
     }

@@ -44,7 +44,12 @@ export function setUpdateAvailable(value: boolean) {
  * Plan states for billing UI previews: paused resources on Free, a failed
  * renewal still in its grace period, and Free with its limits reached.
  */
-export type BillingScenarioFixture = 'team' | 'paused' | 'payment-failed' | 'free-at-limit'
+export type BillingScenarioFixture =
+  | 'team'
+  | 'paused'
+  | 'payment-failed'
+  | 'free-at-limit'
+  | 'disabled'
 let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
   billingScenario = value
@@ -53,6 +58,11 @@ let canManageOrganization = true
 /** False previews the page as a member who is neither owner nor admin. */
 export function setCanManageOrganization(value: boolean) {
   canManageOrganization = value
+}
+let isViewer = false
+/** True previews the page as someone with the read-only viewer role. */
+export function setViewer(value: boolean) {
+  isViewer = value
 }
 function inDays(days: number): string {
   return new Date(Date.now() + days * 86_400_000).toISOString()
@@ -70,6 +80,8 @@ function scenarioOverview() {
     hasBillingAccount: false,
   }
   switch (billingScenario) {
+    case 'disabled':
+      return { enabled: false, planCode: 'self_hosted' }
     case 'paused':
       return {
         ...free,
@@ -241,7 +253,8 @@ function readFixture(path: string, url: URL): unknown {
     }
   if (path === '/connections')
     return {
-      canManage: canManageOrganization,
+      canManage: canManageOrganization && !isViewer,
+      canOperate: !isViewer,
       connections:
         state === 'empty-connections'
           ? []
@@ -289,7 +302,7 @@ function readFixture(path: string, url: URL): unknown {
       acknowledgedCount: 0,
     }
   if (path.endsWith('/alerts/destinations'))
-    return { destinations: list(destinations), canManage: canManageOrganization }
+    return { destinations: list(destinations), canManage: canManageOrganization && !isViewer }
   if (path.startsWith('/integrations/slack')) return slackFixtureResponse(path)
   if (path.includes('/integrations/linear'))
     return {

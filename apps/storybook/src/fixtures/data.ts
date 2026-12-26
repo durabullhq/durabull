@@ -25,6 +25,17 @@ export const members = [
     createdAt: new Date('2026-01-01'),
     user,
   },
+  ...[
+    { id: 'demo-operator', name: 'Sam Rivera', email: 'sam@example.com', role: 'member' },
+    { id: 'demo-viewer', name: 'Vic Lane', email: 'vic@example.com', role: 'viewer' },
+  ].map(({ role, ...person }) => ({
+    id: `${person.id}-member`,
+    userId: person.id,
+    organizationId: 'demo-org',
+    role,
+    createdAt: new Date('2026-02-01'),
+    user: { ...user, ...person },
+  })),
 ]
 export const connections = [
   {

@@ -734,6 +734,8 @@ export function useUpdateMemberRole() {
         success: true,
       })
       queryClient.invalidateQueries({ queryKey: organizationKeys.members })
+      // Carries what the signed-in user may do, which changes if they changed their own role.
+      queryClient.invalidateQueries({ queryKey: ['connections'] })
     },
     onError: (_, variables) => {
       trackEvent(AnalyticsEvents.MEMBER_ROLE_UPDATED, {

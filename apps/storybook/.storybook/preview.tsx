@@ -7,6 +7,7 @@ import {
   setFixtureState,
   setSlackFixture,
   setUpdateAvailable,
+  setViewer,
   startFixtures,
 } from '../src/fixtures/network'
 import { setSignedIn } from '../src/mocks/auth'
@@ -29,6 +30,7 @@ const preview: Preview = {
       setUpdateAvailable(parameters.updateAvailable === true)
       setBillingScenario(parameters.billingScenario ?? 'team')
       setCanManageOrganization(parameters.canManageOrganization ?? true)
+      setViewer(parameters.viewer === true)
       setSlackFixture(parameters.slackFixture ?? 'connected')
       setSignedIn(parameters.signedIn !== false)
       setDesktop(parameters.desktop === true)

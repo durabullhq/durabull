@@ -47,7 +47,10 @@ const {
   },
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
 vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children }: { children: React.ReactNode }) => <a href="/">{children}</a>,
   createFileRoute: () => (config: Record<string, unknown>) => ({
     ...config,
     useParams: () => routeState.params,
@@ -84,6 +87,7 @@ vi.mock('@/components/alerts/alert-rule-builder-v2', () => ({
 
 vi.mock('@/components/connection-provider', () => ({
   useConnection: () => ({
+    ...access,
     currentConnection: {
       id: 'conn-1',
       name: 'Primary Redis',
@@ -129,6 +133,17 @@ describe('CreateAlertRuleRoute', () => {
     toastSuccessMock.mockReset()
     createRuleMutateAsyncMock.mockReset().mockResolvedValue(undefined)
     builderPropsSpy.mockReset()
+  })
+
+  it('explains the role instead of opening a form a viewer could not save', () => {
+    access.canOperate = false
+    try {
+      render(<CreateAlertRuleRoute />)
+      expect(screen.getByText(/Your role is Viewer/)).toBeInTheDocument()
+      expect(screen.queryByText('builder-mode:create')).not.toBeInTheDocument()
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('wires builder saves into create mutations, toast copy, and navigation', async () => {

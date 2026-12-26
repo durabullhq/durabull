@@ -13,6 +13,7 @@ const meta = {
     stacktraceCount: 3,
     failedReason: job.failedReason,
     status: 'failed',
+    canClear: true,
   },
 } satisfies Meta<typeof FailedAttempts>
 export default meta

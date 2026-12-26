@@ -26,6 +26,7 @@ export interface CloudPlan {
     webhookAlerts: boolean
     linearAlerts: boolean
     slackApp: boolean
+    viewerRole: boolean
   }
   support: string
   cta: { label: string; href: 'signup' | 'contact' }
@@ -53,6 +54,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       webhookAlerts: false,
       linearAlerts: false,
       slackApp: false,
+      viewerRole: false,
     },
     support: 'Community and documentation',
     cta: { label: 'Start free', href: 'signup' },
@@ -77,6 +79,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       webhookAlerts: true,
       linearAlerts: true,
       slackApp: true,
+      viewerRole: false,
     },
     support: 'Email, best effort',
     cta: { label: 'Start with Team', href: 'signup' },
@@ -102,6 +105,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       webhookAlerts: true,
       linearAlerts: true,
       slackApp: true,
+      viewerRole: true,
     },
     support: 'Priority email, target 2 business days',
     cta: { label: 'Try Business free for 14 days', href: 'signup' },
@@ -126,6 +130,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       webhookAlerts: true,
       linearAlerts: true,
       slackApp: true,
+      viewerRole: true,
     },
     support: 'Agreed business-hours support',
     cta: { label: 'Contact sales', href: 'contact' },
@@ -160,7 +165,7 @@ export const PRICING_FAQS = [
   {
     question: 'Who counts as a member?',
     answer:
-      'The owner and active members count, and pending invitations reserve a seat until they are accepted, revoked or expire. Service accounts have their own limit and cannot sign in interactively.',
+      'The owner and active members count, and pending invitations reserve a seat until they are accepted, revoked or expire. People with the read-only viewer role, which Business and Enterprise include, count like any other member. Service accounts have their own limit and cannot sign in interactively.',
   },
   {
     question: 'Is there a free trial?',

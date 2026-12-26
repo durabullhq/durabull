@@ -24,6 +24,10 @@ const {
   acknowledgeEventMutateAsyncMock: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
     children,
@@ -136,6 +140,30 @@ describe('ConnectionIncidentsView', () => {
     expect(within(filters).getByRole('button', { name: /^Acknowledged/ })).toBeInTheDocument()
     expect(screen.getByText('resolved in 24h')).toBeInTheDocument()
     expect(screen.getByText('3')).toBeInTheDocument()
+  })
+
+  it.each([
+    [false],
+    [undefined],
+  ])('offers no incident actions when canOperate is %s', async (canOperate) => {
+    access.canOperate = canOperate
+    try {
+      render(
+        <ConnectionIncidentsView
+          orgSlug="acme"
+          connectionId="conn-1"
+          status="open"
+          onStatusChange={vi.fn()}
+        />
+      )
+      expect(screen.getByText('resolved in 24h')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^resolve(?!d)/i })).not.toBeInTheDocument()
+      const menu = screen.queryByRole('button', { name: 'Incident actions' })
+      if (menu) await userEvent.click(menu)
+      expect(screen.queryByRole('menuitem', { name: /resolve|acknowledge/i })).toBeNull()
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('maps the open filter to firing events and resolves incidents', async () => {

@@ -15,6 +15,7 @@ subscription and never contact Stripe.
 | Annual price | $0 | $90 | $290 | Annual agreement |
 | Enabled Redis connections | 1 | 5 | 15 | From 30 |
 | Members (including pending invitations) | 1 | 10 | 50 | From 100 |
+| Read-only [viewer role](/documentation/workflows/team-and-invitations#viewers) | — | — | Included | Included |
 | Queues on included connections | All | All | All | Agreed envelope |
 | Bulk recovery (retry or promote many jobs at once) | — | Included | Included | Included |
 | Read-only MCP | Included | Included | Included | Included |
@@ -41,7 +42,7 @@ contractual SLAs are not part of any plan today.
   **Settings → Connections** to stop its polling, alert evaluation, and operational access; disabled
   connections do not count. Different logical databases (or duplicate saved records) count separately.
 - **Members**: the owner and active members count. Pending invitations reserve a seat until they are
-  accepted, revoked, or expire. A person in two organizations uses a seat in each.
+  accepted, revoked, or expire. Viewers count like any other member. A person in two organizations uses a seat in each.
 - **Alert rules and destinations**: enabled rules and saved destinations count. Disabling an extra rule
   keeps its configuration.
 - **Service accounts**: enabled service accounts count against the plan's automation limit. They are
@@ -96,6 +97,8 @@ Billing never pauses your queues, deletes jobs, purges Redis, or changes schedul
   member. Paused members cannot use existing sessions or tokens for that organization, paused
   connections stop polling, and Slack, webhook or Linear deliveries stop when the plan no longer
   includes them. Buttons and commands in Slack explain that the plan no longer includes the Slack app.
+- People with the viewer role stay viewers when the plan no longer includes it. Only giving the role to
+  someone else needs an upgrade.
 - Alert rules on a paused connection are paused with it and do not count toward the rule limit. They
   can still be viewed and deleted.
 - A banner in the app tells members when resources are paused or an adjustment window is open, and

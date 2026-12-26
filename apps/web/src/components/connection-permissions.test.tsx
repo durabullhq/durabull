@@ -8,6 +8,7 @@ import { ConnectionSelector } from '@/components/connection-selector'
 import { NoConnectionConfigured } from '@/components/no-connection-configured'
 import { OrganizationOnboarding } from '@/components/organization-onboarding'
 import { ConnectionsSettingsPage } from '@/components/settings/connections-settings-page'
+import { ViewOnlyBadge } from '@/components/view-only'
 import { ApiError } from '@/lib/api'
 
 const { listMock, updateMock, toastErrorMock, mode, auth } = vi.hoisted(() => ({
@@ -206,6 +207,42 @@ describe('connection controls by role', () => {
       expect(await screen.findByTestId('navigate')).toHaveTextContent(
         '/$orgSlug/c/$connectionId/workers c0'
       )
+    })
+  })
+
+  describe('the view-only badge', () => {
+    const badge = () => screen.queryByRole('button', { name: 'View only' })
+    // Something that appears once the role is known.
+    const ui = (
+      <>
+        <ViewOnlyBadge />
+        <ConnectionSelector />
+      </>
+    )
+
+    it('tells viewers why there are no controls, also by keyboard', async () => {
+      serve({ connections: CONNECTIONS, canManage: false, canOperate: false })
+      show(ui)
+      await waitFor(() => expect(badge()).toBeInTheDocument())
+      await userEvent.tab()
+      expect(badge()).toHaveFocus()
+      expect((await screen.findAllByText(/Your role is Viewer/)).length).toBeGreaterThan(0)
+    })
+
+    it.each([
+      ['members', { canManage: false, canOperate: true }],
+      ['an older server without the field', { canManage: false }],
+    ])('stays away for %s', async (_, access) => {
+      serve({ connections: CONNECTIONS, ...access })
+      show(ui)
+      await screen.findByRole('button', { name: 'Switch connection' })
+      expect(badge()).not.toBeInTheDocument()
+    })
+
+    it('stays away while the role loads', () => {
+      listMock.mockImplementation(() => new Promise(() => {}))
+      show(ui)
+      expect(badge()).not.toBeInTheDocument()
     })
   })
 

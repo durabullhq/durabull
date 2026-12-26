@@ -109,6 +109,13 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('all queues')
   })
 
+  it('shows a rule without letting it be changed in read-only mode', () => {
+    renderBuilder({ mode: 'edit', rule: createRule(), readOnly: true })
+    expect(screen.getByText('Your role can view this rule but not change it.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
+    for (const input of screen.getAllByRole('textbox')) expect(input).toBeDisabled()
+  })
+
   it('preselects a template via the search param and skips the picker', () => {
     renderBuilder({ initialTemplateKey: 'error-rate' })
 

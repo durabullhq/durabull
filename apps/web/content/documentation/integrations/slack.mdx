@@ -195,6 +195,9 @@ for a member of the organization with the same email address (case-insensitive).
 match, the user's seat is paused by the plan, or the organization's plan no longer includes the
 Slack app, the action is refused with an explanation only that user can see.
 
+People with the viewer role can use the read-only commands and see link previews. Buttons that
+change something are refused, and private answers do not offer them.
+
 Only people in the Slack workspace where Durabull is installed (or another workspace in the
 same Enterprise Grid) can act. Guests from other organizations in a Slack Connect channel see the
 message but their clicks are refused, because their own workspace controls their email address.
@@ -208,7 +211,7 @@ Slack workspace admins can change members' email addresses. Connect Slack only t
 whose administrators you trust with the same access as your Durabull organization.
 
 Connecting, changing and removing the Slack integration, and creating Slack destinations, is limited
-to organization owners and admins. Any member can use existing destinations in alert rules.
+to organization owners and admins. Members can use existing destinations in alert rules.
 
 ## Commands
 
@@ -217,7 +220,7 @@ Talk to Durabull three ways, with the same commands:
 - **`/durabull <command>`** answers privately, only visible to you.
 - **`@Durabull <command>`** in a channel answers in a thread on your message, visible to the
   channel. If you are not a member of a connected organization, you get a private explanation
-  instead. Buttons in the answer still only work for members.
+  instead. Buttons in the answer still only work for members who may operate queues.
 - **A direct message** to the app (its **Messages** tab) answers in the conversation.
 
 Durabull picks the first command word in what you write, so "@Durabull what's in queue

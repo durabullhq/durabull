@@ -31,6 +31,10 @@ const {
   refetchMock: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('sonner', () => ({
   toast: {
     success: toastSuccessMock,
@@ -159,6 +163,22 @@ describe('AlertDestinationsPage', () => {
     }
     await userEvent.click(screen.getByRole('button', { name: 'Test' }))
     expect(testMutateAsyncMock).toHaveBeenCalledWith('dest-1')
+  })
+
+  it('does not offer viewers a test message', () => {
+    access.canOperate = false
+    try {
+      useAlertDestinationsMock.mockReturnValue({
+        data: { destinations: [buildDestination()], canManage: false },
+        isLoading: false,
+        isError: false,
+        refetch: refetchMock,
+      })
+      render(<AlertDestinationsPage />)
+      expect(screen.queryByRole('button', { name: 'Test' })).not.toBeInTheDocument()
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('tells members of an organization without destinations who can add one', () => {
