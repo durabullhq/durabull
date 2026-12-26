@@ -5,10 +5,13 @@ import { toast } from 'sonner'
 import {
   formatAlertDate,
   getAlertTypeMeta,
-  isEditableRule,
   RuleStateBadge,
 } from '@/components/alerts/alert-primitives'
-import { buildSentenceTokens, createAlertRuleDraft } from '@/components/alerts/alert-rule-form'
+import {
+  buildSentenceTokens,
+  createAlertRuleDraft,
+  isEditableRule,
+} from '@/components/alerts/alert-rule-form'
 import { AlertsHeader } from '@/components/alerts/alerts-view-switcher'
 import { RuleTemplateCards } from '@/components/alerts/rule-template-cards'
 import { SnoozeMenu } from '@/components/alerts/snooze-menu'

@@ -14,9 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import type {
   AlertEventRecord,
   AlertEventStatus,
-  AlertRuleRecord,
   AlertRuleState,
-  EditableAlertRule,
   StoredAlertRuleType,
 } from '@/hooks/use-alerts'
 import { cn, formatDateWithTimezone } from '@/lib/utils'
@@ -84,10 +82,6 @@ const ALERT_TYPE_META: Record<
     icon: CircleHelp,
     description: 'This version of Durabull does not know this type of rule and does not check it.',
   },
-}
-
-export function isEditableRule(rule: AlertRuleRecord): rule is EditableAlertRule {
-  return rule.type !== 'unknown'
 }
 
 export function UnknownRuleTypeNotice() {

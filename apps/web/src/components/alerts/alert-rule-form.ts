@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type {
   AlertRuleMutationInput,
+  AlertRuleRecord,
   AlertRuleType,
   EditableAlertRule,
   QueueFilterMode,
@@ -122,6 +123,10 @@ export interface AlertRuleDraft {
   scheduleMissedGraceMinutes: string
   redisHealthMetric: RedisHealthMetric
   redisHealthThreshold: string
+}
+
+export function isEditableRule(rule: AlertRuleRecord): rule is EditableAlertRule {
+  return rule.type !== 'unknown'
 }
 
 export function createAlertRuleDraft(rule?: EditableAlertRule | null): AlertRuleDraft {
