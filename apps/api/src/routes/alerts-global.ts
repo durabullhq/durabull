@@ -26,7 +26,7 @@ import {
   getValidLinearAccessToken,
 } from '../lib/linear-oauth'
 import { queueSlackMessageSync } from '../lib/slack/alerts'
-import { requireOrganization } from '../middleware/auth'
+import { requireOrganization, resolveActiveOrganization } from '../middleware/auth'
 
 const linearDefaultsSchema = z.object({
   defaultTeamId: z.string().min(1).nullable().optional(),
@@ -260,6 +260,12 @@ const app = new Hono()
       if (!oauthState) {
         return c.json({ error: 'Linear OAuth state is invalid or expired.' }, 400)
       }
+      // Whoever started this can have been removed since.
+      const { refusal } = await resolveActiveOrganization(
+        oauthState.userId,
+        oauthState.organizationId
+      )
+      if (refusal) return redirectToSettings(c, { linear: 'error', message: refusal.message })
 
       try {
         const { clientId, clientSecret } = getLinearOauthConfig()
