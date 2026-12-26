@@ -1431,17 +1431,25 @@ describe('PagerDuty alerts', () => {
         expect(actions()).toEqual(['trigger', 'resolve'])
       })
 
-      it('does so too while the queue that carries the page still fails', async () => {
-        mail = 'gone'
-        const { rule, carrier, covered } = await fireSix([byMail])
-        mail = 'up'
-        await announceMissing(rule, covered)
-        expect(mailed).toEqual(['queue-4', 'queue-5'])
-        await resolve(carrier)
-        expect(isOpen(carrier)).toBe(true)
-        for (const event of covered) await resolve(event)
-        expect(actions()).toEqual(['trigger', 'resolve'])
-      })
+      for (const named of [true, false]) {
+        it(`does so too while the queue that carries the page still fails, its text ${named ? 'naming' : 'without'} the others`, async () => {
+          mail = 'gone'
+          const { rule, carrier, covered } = await fireSix([byMail])
+          const { alsoFiredFor: _count, ...own } = carrier.context as Record<string, unknown>
+          await (await getDb())
+            .update(alertEvent)
+            .set({ context: named ? { ...own, alsoFiredFor: 2 } : own })
+            .where(eq(alertEvent.id, carrier.id))
+          mail = 'up'
+          await announceMissing(rule, covered)
+          expect(mailed).toEqual(['queue-4', 'queue-5'])
+          expect(isOpen(carrier)).toBe(true)
+          await resolve(carrier)
+          expect(isOpen(carrier)).toBe(true)
+          for (const event of covered) await resolve(event)
+          expect(actions()).toEqual(['trigger', 'resolve'])
+        })
+      }
 
       it('lets someone page for a covered queue by hand, and closes both', async () => {
         mail = 'down'
@@ -1490,7 +1498,7 @@ describe('PagerDuty alerts', () => {
         const text = received.at(-1)?.payload?.summary
         expect(received.at(-1)?.dedup_key).toBe(pagerDutyDedupKey(carrier.id))
         expect(text).not.toContain('stays open')
-        expect(text).toContain('this one is only about queue-3')
+        expect(text).toContain('queue-3 is stalled')
         // Which is what happens: each closes on its own.
         await resolve(carrier)
         expect(isOpen(carrier)).toBe(false)
@@ -1536,7 +1544,7 @@ describe('PagerDuty alerts', () => {
           await makeDue(carrier)
           await __alertMonitorTestUtils.processDueAlertDeliveries()
           await announceMissing(rule, covered)
-          expect(mailed.toSorted()).toEqual(['queue-3', 'queue-4', 'queue-5'])
+          expect([...mailed].sort()).toEqual(['queue-3', 'queue-4', 'queue-5'])
           expect(actions()).toEqual(['trigger'])
           await resolve(carrier)
           await resolve(covered[0] as AlertEvent)
