@@ -128,13 +128,19 @@ function configurationChanges(): Array<[string, string, unknown?]> {
   ]
 }
 
-async function expectAllRefused(as: string, code = 'org_admin_required') {
+async function expectAllRefused(as: string, reason: 'org_admin_required' | 'not_a_member') {
   for (const [method, path, body] of configurationChanges()) {
     const response = await call(as, method, path, body)
-    expect([method, path, response.status, response.body?.code]).toEqual([method, path, 403, code])
+    expect([method, path, response.status, response.body?.code]).toEqual([
+      method,
+      path,
+      403,
+      reason,
+    ])
     expect(response.body.error).toBe('Forbidden')
-    if (code !== 'org_admin_required') continue
-    expect(response.body.message).toContain('Only organization owners and admins can')
+    if (reason === 'org_admin_required') {
+      expect(response.body.message).toContain('Only organization owners and admins can')
+    }
   }
 }
 
@@ -206,12 +212,12 @@ describe('organization configuration permissions', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  for (const [as, code] of [
+  for (const [as, reason] of [
     ['member', 'org_admin_required'],
     ['outsider', 'not_a_member'],
-  ]) {
+  ] as const) {
     it(`refuses every change by a ${as} and leaves the configuration as it was`, async () => {
-      await expectAllRefused(as, code)
+      await expectAllRefused(as, reason)
       const connections = await redisConnectionRepository.findAll(ORG)
       expect(connections).toHaveLength(1)
       expect(connections[0]).toMatchObject({

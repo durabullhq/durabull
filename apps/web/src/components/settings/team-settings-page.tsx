@@ -485,14 +485,16 @@ function MemberRow({
         {canManage ? (
           <div className="w-36">
             <Select
-              value={member.role}
+              value={roleConfig.value}
               onChange={(event) => handleRoleChange(event.target.value as MemberRole)}
               disabled={updateRoleMutation.isPending}
               aria-label={`Role for ${member.user.name}`}
               className="h-7"
             >
               {/* Someone who already is a viewer keeps the role on every plan. */}
-              <RoleOptions viewerPlan={member.role === MEMBER_ROLES.VIEWER ? null : viewerPlan} />
+              <RoleOptions
+                viewerPlan={roleConfig.value === MEMBER_ROLES.VIEWER ? null : viewerPlan}
+              />
             </Select>
           </div>
         ) : (

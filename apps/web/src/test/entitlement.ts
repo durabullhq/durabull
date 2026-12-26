@@ -16,6 +16,7 @@ function unrestricted(): Entitlement {
   return {
     ...createEntitlementAccess(UNRESTRICTED_ENTITLEMENT),
     isLoading: false,
+    isKnown: true,
     plan: null,
     canManageBilling: false,
     isPaused: () => false,
@@ -74,6 +75,7 @@ export function setTestEntitlement(options: {
       usage: plan.usage,
     }),
     isLoading: false,
+    isKnown: true,
     plan,
     canManageBilling,
     isPaused: (kind, id) => pausedKeys.has(`${kind}:${id}`),

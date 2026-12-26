@@ -90,7 +90,8 @@ export function OrganizationOnboarding({
   } = useOrganizationMembers()
   const { data: invitations = [], isLoading: invitationsLoading } = useOrganizationInvitations()
   const inviteMember = useInviteMember()
-  const canInviteViewers = useEntitlement().can('members.viewer_role')
+  const entitlement = useEntitlement()
+  const canInviteViewers = entitlement.isKnown && entitlement.can('members.viewer_role')
 
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<MemberRole>('member')

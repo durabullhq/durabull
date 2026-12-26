@@ -50,7 +50,12 @@ vi.mock('@/hooks/use-organization', () => {
     MEMBER_ROLES: { OWNER: 'owner', ADMIN: 'admin', MEMBER: 'member', VIEWER: 'viewer' },
     useActiveOrganization: () => ({ data: { id: 'org-1', name: 'Acme' }, isLoading: false }),
     useOrganizationMembers: () => ({
-      data: [person('self', mocks.ownRole), person('sam', 'member'), person('vic', 'viewer')],
+      data: [
+        person('self', mocks.ownRole),
+        person('sam', 'member'),
+        person('vic', 'viewer'),
+        person('odd', 'support'),
+      ],
       isLoading: false,
     }),
     useOrganizationInvitations: () => ({ data: [], isLoading: false }),
@@ -107,6 +112,11 @@ describe('TeamSettingsPage roles', () => {
     expect(within(roleOf('vic')).getByRole('option', { name: 'Viewer' })).toBeInTheDocument()
     fireEvent.change(roleOf('vic'), { target: { value: 'member' } })
     await waitFor(() => expect(mocks.updateRole).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows a role it does not know as what it can do', () => {
+    render(<TeamSettingsPage />)
+    expect(roleOf('odd')).toHaveValue('viewer')
   })
 
   it('says why a role change failed', async () => {
