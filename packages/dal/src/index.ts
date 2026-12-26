@@ -47,11 +47,15 @@ export {
   type AlertDestinationType,
   type AlertEmailDestinationConfig,
   type AlertLinearDestinationConfig,
+  type AlertPagerDutyDestinationConfig,
   type AlertSlackDestinationConfig,
   alertDestination,
   alertDestinationTypes,
   alertWebhookDestination,
   type SlackMentionMode,
+  isPagerDutyRegion,
+  type PagerDutyRegion,
+  pagerDutyRegions,
   slackMentionModes,
 } from './db/schemas/alert-destination/schema'
 export type {

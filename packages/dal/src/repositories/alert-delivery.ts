@@ -307,6 +307,110 @@ export const alertDeliveryRepository = {
     return rows[0] ? normalizeAlertDeliveryRow(rows[0]) : null
   },
 
+  /**
+   * Stores what an attempt is about to do (or did), while the claim is held and the incident is
+   * open. False means the attempt must not go ahead.
+   */
+  async recordAttempt(
+    id: string,
+    expectedClaimedAt: Date,
+    providerMetadata: Record<string, unknown>
+  ): Promise<boolean> {
+    const db = await getDb()
+    const rows = await db
+      .update(alertDelivery)
+      .set({ providerMetadata, updatedAt: new Date() })
+      .where(
+        and(
+          eq(alertDelivery.id, id),
+          eq(alertDelivery.status, 'claimed'),
+          eq(alertDelivery.claimedAt, expectedClaimedAt),
+          sql`EXISTS (
+            SELECT 1 FROM ${alertEvent}
+            WHERE ${alertEvent.id} = ${alertDelivery.alertEventId}
+              AND ${alertEvent.status} = 'firing'
+          )`
+        )
+      )
+      .returning({ id: alertDelivery.id })
+    return rows.length > 0
+  },
+
+  /** For incident cleanup, which runs after the delivery itself has finished. */
+  async updateProviderMetadata(
+    id: string,
+    providerMetadata: Record<string, unknown>
+  ): Promise<void> {
+    const db = await getDb()
+    await db
+      .update(alertDelivery)
+      .set({ providerMetadata, updatedAt: new Date() })
+      .where(eq(alertDelivery.id, id))
+  },
+
+  /**
+   * Queues resolved alerts whose PagerDuty incident is still marked open for another cleanup.
+   * A release that does not know PagerDuty (the previous one during a deploy, or after a
+   * rollback) finishes the cleanup of such alerts without closing the incident.
+   */
+  async rearmPagerDutyResolutions(
+    options: { alertEventId?: string; limit?: number } = {}
+  ): Promise<number> {
+    const db = await getDb()
+    const now = new Date()
+    const rows = await db
+      .update(alertEvent)
+      .set({
+        linearResolutionSyncPending: true,
+        linearResolutionSyncClaimToken: null,
+        linearResolutionSyncClaimedAt: null,
+        linearResolutionRetryAt: now,
+        linearResolutionAttempts: 0,
+        updatedAt: now,
+      })
+      .where(
+        sql`${alertEvent.id} IN (
+          SELECT event.id
+          FROM ${alertDelivery} AS delivery
+          JOIN ${alertEvent} AS event ON event.id = delivery.alert_event_id
+          WHERE delivery.channel_type = 'destination'
+            AND delivery.provider_metadata->>'pagerDutyState' = 'open'
+            AND event.status = 'resolved'
+            AND event.linear_resolution_sync_pending = false
+            ${options.alertEventId ? sql`AND event.id = ${options.alertEventId}` : sql``}
+          LIMIT ${options.limit ?? 500}
+        )`
+      )
+      .returning({ id: alertEvent.id })
+    return rows.length
+  },
+
+  /**
+   * Sends pages that such a release gave up on because it did not know the destination type,
+   * as long as their alert is still firing.
+   */
+  async requeueUnknownPagerDutyDeliveries(limit = 500): Promise<number> {
+    const db = await getDb()
+    const rows = await db
+      .update(alertDelivery)
+      .set({ status: 'pending', claimedAt: null, nextRetryAt: null, updatedAt: new Date() })
+      .where(
+        sql`${alertDelivery.id} IN (
+          SELECT delivery.id
+          FROM ${alertDelivery} AS delivery
+          JOIN ${alertEvent} AS event ON event.id = delivery.alert_event_id
+          WHERE delivery.channel_type = 'destination'
+            AND delivery.status = 'failed'
+            AND delivery.next_retry_at IS NULL
+            AND delivery.last_error LIKE '%has an unknown type: pagerduty'
+            AND event.status = 'firing'
+          LIMIT ${limit}
+        )`
+      )
+      .returning({ id: alertDelivery.id })
+    return rows.length
+  },
+
   async markDelivered(
     id: string,
     metadata: {
@@ -361,7 +465,10 @@ export const alertDeliveryRepository = {
         delivered.channelType === 'linear' ||
         (delivered.channelType === 'destination' &&
           delivered.providerMetadata?.resolvedType === 'linear')
-      if (isLinear && delivered.externalId) {
+      const isPagerDuty =
+        delivered.channelType === 'destination' &&
+        delivered.providerMetadata?.resolvedType === 'pagerduty'
+      if ((isLinear && delivered.externalId) || isPagerDuty) {
         await tx
           .update(alertEvent)
           .set({

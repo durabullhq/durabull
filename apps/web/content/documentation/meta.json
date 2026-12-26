@@ -34,6 +34,7 @@
     "---Integrations---",
     "integrations/mcp-server",
     "integrations/slack",
+    "integrations/pagerduty",
     "integrations/linear",
     "integrations/webhooks",
     "---Reference---",

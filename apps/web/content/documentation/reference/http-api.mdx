@@ -161,6 +161,11 @@ Organization event lists accept `offset`, `limit` (maximum `100`), `status`, `ac
 optional `connectionId`. Member/invitation mutations are provided by the Better Auth organization
 endpoints under `/api/auth`, rather than `/api/team`.
 
+Create a PagerDuty destination with `POST /api/alerts/destinations` and
+`{"type":"pagerduty","name":"…","routingKey":"…","config":{"region":"us"}}`; `region` is `us` or `eu`.
+Responses contain only `secretConfigured` and `secretLast4`, never the key. A `PATCH` without
+`routingKey` keeps the stored key. See [PagerDuty Integration](/documentation/integrations/pagerduty).
+
 ### Linear integration
 
 | Method | Path | Purpose |
@@ -368,7 +373,7 @@ queue thresholds, failure rates, stalled queues, and Redis health conditions. Se
 ## Rate Limits and Payload Constraints
 
 - Production general API limits are `600/minute`; auth is `50/10 seconds`; connection tests are `10/minute` per limiter key. Signed Stripe and Slack callbacks are exempt.
-- Slack destination test messages are limited to one every 10 seconds per destination.
+- Slack and PagerDuty destination tests are limited to one every 10 seconds per destination.
 - Limits are in-memory and per process; test, development, CI, or `DISABLE_RATE_LIMIT=true` skip them.
 - Request body limit is `1 MiB`.
 - Bulk job actions cap `jobIds` at `100` per request.

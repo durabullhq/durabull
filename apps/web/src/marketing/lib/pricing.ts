@@ -25,6 +25,7 @@ export interface CloudPlan {
     mcpWrites: boolean
     webhookAlerts: boolean
     linearAlerts: boolean
+    pagerDutyAlerts: boolean
     slackApp: boolean
   }
   support: string
@@ -52,6 +53,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: false,
       webhookAlerts: false,
       linearAlerts: false,
+      pagerDutyAlerts: false,
       slackApp: false,
     },
     support: 'Community and documentation',
@@ -76,6 +78,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: true,
       webhookAlerts: true,
       linearAlerts: true,
+      pagerDutyAlerts: true,
       slackApp: true,
     },
     support: 'Email, best effort',
@@ -101,6 +104,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: true,
       webhookAlerts: true,
       linearAlerts: true,
+      pagerDutyAlerts: true,
       slackApp: true,
     },
     support: 'Priority email, target 2 business days',
@@ -125,6 +129,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: true,
       webhookAlerts: true,
       linearAlerts: true,
+      pagerDutyAlerts: true,
       slackApp: true,
     },
     support: 'Agreed business-hours support',

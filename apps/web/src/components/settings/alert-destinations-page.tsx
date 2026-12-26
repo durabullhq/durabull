@@ -4,7 +4,7 @@ import {
   PLANS,
   type PlanCode,
 } from '@durabull/api-client/billing'
-import { Link2, Mail, Plus, Send, Webhook } from 'lucide-react'
+import { BellRing, Link2, Mail, Plus, Send, Webhook } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import {
@@ -17,6 +17,7 @@ import {
 import { SlackLogo } from '@/components/brand/slack-logo'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SecretInput } from '@/components/secret-input'
+import { PagerDutyDestinationFields } from '@/components/settings/pagerduty-destination-fields'
 import { SlackDestinationFields } from '@/components/settings/slack-destination-fields'
 import {
   SlackConnectButton,
@@ -45,6 +46,7 @@ import type {
   AlertDestinationType,
   AlertDestinationUpdateInput,
   LinearDestinationConfig,
+  PagerDutyRegion,
   SlackDestinationConfig,
 } from '@/hooks/use-alerts'
 import {
@@ -69,6 +71,11 @@ const TYPE_META: Record<
     label: 'Slack',
     icon: SlackLogo,
     description: 'Post incidents to a channel with acknowledge, resolve, snooze and retry buttons.',
+  },
+  pagerduty: {
+    label: 'PagerDuty',
+    icon: BellRing,
+    description: 'Page whoever is on call. Incidents close by themselves when the alert resolves.',
   },
   webhook: {
     label: 'Webhook',
@@ -105,6 +112,9 @@ function destinationTargetSummary(destination: AlertDestinationRecord): string {
       ? ` · ${config.userGroupIds.length} group${config.userGroupIds.length === 1 ? '' : 's'}`
       : ''
     return `#${config.channelName ?? config.channelId ?? '—'}${mention}${groups}`
+  }
+  if (destination.type === 'pagerduty') {
+    return `${destination.config.region === 'eu' ? 'EU' : 'US'} region · key …${destination.secretLast4 ?? ''}`
   }
   return Object.keys(destination.config).length > 0 ? 'Linear (custom fields)' : 'Linear defaults'
 }
@@ -156,6 +166,10 @@ export function AlertDestinationsPage() {
       } else if (destination.type === 'slack') {
         toast.success('Test message posted to Slack', {
           description: result.channelName ? `#${result.channelName}` : destination.name,
+        })
+      } else if (destination.type === 'pagerduty') {
+        toast.success('Test incident opened and closed in PagerDuty', {
+          description: destination.name,
         })
       } else {
         toast.success(`Email delivery is configured for ${destination.name}`)
@@ -234,7 +248,7 @@ export function AlertDestinationsPage() {
             className="py-14"
             icon={Send}
             title="No destinations yet"
-            description="A destination is a Slack channel, a webhook, an email address, or Linear. Create one, then pick it on any alert rule."
+            description="A destination is a Slack channel, PagerDuty, a webhook, an email address, or Linear. Create one, then pick it on any alert rule."
             actions={
               <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4" />
@@ -459,6 +473,8 @@ function CreateDestinationDialog({
   const [slackConfig, setSlackConfig] = useState<Partial<SlackDestinationConfig>>(
     DEFAULT_SLACK_DESTINATION_CONFIG
   )
+  const [routingKey, setRoutingKey] = useState('')
+  const [region, setRegion] = useState<PagerDutyRegion>('us')
   const entitlement = useEntitlement()
   const atLimit = entitlement.capacity('alerts.destinations').atLimit
   const lockedPlan = (candidate: AlertDestinationType) => {
@@ -482,6 +498,8 @@ function CreateDestinationDialog({
     setEmailTarget('')
     setLinearConfig({})
     setSlackConfig(DEFAULT_SLACK_DESTINATION_CONFIG)
+    setRoutingKey('')
+    setRegion('us')
   }
 
   async function handleSubmit() {
@@ -501,6 +519,13 @@ function CreateDestinationDialog({
         type: 'slack',
         name: name.trim() || slackDestinationName(slackConfig),
         config: { ...slackConfig, channelId: slackConfig.channelId },
+      })
+    } else if (type === 'pagerduty') {
+      await onCreate({
+        type: 'pagerduty',
+        name: name.trim() || 'PagerDuty',
+        routingKey: routingKey.trim(),
+        config: { region },
       })
     } else {
       await onCreate({ type: 'linear', name: name.trim(), config: linearConfig })
@@ -595,7 +620,9 @@ function CreateDestinationDialog({
                       ? 'Ops inbox'
                       : type === 'slack'
                         ? slackDestinationName(slackConfig)
-                        : 'Linear triage'
+                        : type === 'pagerduty'
+                          ? 'PagerDuty'
+                          : 'Linear triage'
                 }
               />
             </div>
@@ -646,6 +673,15 @@ function CreateDestinationDialog({
             {type === 'slack' ? (
               <SlackDestinationFields config={slackConfig} onChange={setSlackConfig} />
             ) : null}
+
+            {type === 'pagerduty' ? (
+              <PagerDutyDestinationFields
+                routingKey={routingKey}
+                onRoutingKeyChange={setRoutingKey}
+                region={region}
+                onRegionChange={setRegion}
+              />
+            ) : null}
           </div>
         )}
 
@@ -662,7 +698,11 @@ function CreateDestinationDialog({
             <Button
               type="button"
               onClick={() => void handleSubmit()}
-              disabled={isSaving || (type === 'slack' && !slackConfig.channelId)}
+              disabled={
+                isSaving ||
+                (type === 'slack' && !slackConfig.channelId) ||
+                (type === 'pagerduty' && !routingKey.trim())
+              }
             >
               {isSaving ? 'Creating...' : 'Create destination'}
             </Button>
@@ -699,6 +739,10 @@ function EditDestinationDialog({
   const [slackConfig, setSlackConfig] = useState<Partial<SlackDestinationConfig>>(
     () => destination.config as Partial<SlackDestinationConfig>
   )
+  const [routingKey, setRoutingKey] = useState('')
+  const [region, setRegion] = useState<PagerDutyRegion>(
+    destination.config.region === 'eu' ? 'eu' : 'us'
+  )
   const [enabled, setEnabled] = useState(destination.enabled)
 
   async function handleSubmit() {
@@ -715,6 +759,10 @@ function EditDestinationDialog({
     }
     if (destination.type === 'slack') {
       input.config = slackConfig as Record<string, unknown>
+    }
+    if (destination.type === 'pagerduty') {
+      input.config = { region }
+      if (routingKey.trim()) input.routingKey = routingKey.trim()
     }
     await onSave(input)
   }
@@ -789,6 +837,17 @@ function EditDestinationDialog({
               config={slackConfig}
               onChange={setSlackConfig}
               idPrefix="edit-slack-destination"
+            />
+          ) : null}
+
+          {destination.type === 'pagerduty' ? (
+            <PagerDutyDestinationFields
+              routingKey={routingKey}
+              onRoutingKeyChange={setRoutingKey}
+              region={region}
+              onRegionChange={setRegion}
+              savedKeyLast4={destination.secretLast4 ?? ''}
+              idPrefix="edit-pagerduty-destination"
             />
           ) : null}
 

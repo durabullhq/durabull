@@ -27,6 +27,7 @@ const CHANNEL_LABELS: Record<AlertDeliveryRecord['channelType'], string> = {
   linear: 'Linear',
   webhook: 'Webhook',
   slack: 'Slack',
+  pagerduty: 'PagerDuty',
   destination: 'Destination',
 }
 
@@ -238,6 +239,8 @@ function DeliveryRow({
         </a>
       ) : null}
 
+      <PagerDutyResolution metadata={delivery.providerMetadata} />
+
       {typeof httpStatus === 'number' ? (
         <p className="mt-2 text-xs text-muted-foreground">HTTP {httpStatus}</p>
       ) : null}
@@ -254,6 +257,22 @@ function DeliveryRow({
         </pre>
       ) : null}
     </li>
+  )
+}
+
+/** Whether the PagerDuty incident of a resolved alert was closed too. */
+function PagerDutyResolution({ metadata }: { metadata?: Record<string, unknown> }) {
+  if (metadata?.pagerDutyState === 'resolved') {
+    return <p className="mt-2 text-xs text-muted-foreground">Incident resolved in PagerDuty</p>
+  }
+  if (metadata?.pagerDutyState !== 'resolve_failed') return null
+  return (
+    <p className="mt-2 break-words text-xs text-status-danger">
+      The PagerDuty incident could not be closed. Resolve it in PagerDuty.
+      {typeof metadata.pagerDutyResolveError === 'string'
+        ? ` ${metadata.pagerDutyResolveError}`
+        : ''}
+    </p>
   )
 }
 

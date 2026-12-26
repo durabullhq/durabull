@@ -148,6 +148,33 @@ describe('AlertEventDetailsDialog', () => {
     expect(screen.queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument()
   })
 
+  it('says whether the PagerDuty incident was closed', () => {
+    const pagerDuty = (id: string, providerMetadata: Record<string, unknown>) =>
+      createDelivery({
+        id,
+        channelType: 'pagerduty',
+        status: 'delivered',
+        lastError: null,
+        providerMetadata: { resolvedType: 'pagerduty', ...providerMetadata },
+      })
+    renderDialog(
+      createEvent({
+        deliveries: [
+          pagerDuty('open', { pagerDutyState: 'open' }),
+          pagerDuty('closed', { pagerDutyState: 'resolved' }),
+          pagerDuty('stuck', {
+            pagerDutyState: 'resolve_failed',
+            pagerDutyResolveError: 'PagerDuty is having problems (HTTP 500).',
+          }),
+        ],
+      })
+    )
+
+    expect(screen.getAllByText('PagerDuty')).toHaveLength(3)
+    expect(screen.getAllByText('Incident resolved in PagerDuty')).toHaveLength(1)
+    expect(screen.getByText(/could not be closed.*HTTP 500/)).toBeInTheDocument()
+  })
+
   it('explains when no channels were configured', () => {
     renderDialog(createEvent({ deliveries: [] }))
 

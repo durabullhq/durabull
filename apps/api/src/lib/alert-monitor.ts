@@ -1444,8 +1444,19 @@ function getEventJobId(context: unknown): string | null {
   return typeof source.jobId === 'string' && source.jobId.length > 0 ? source.jobId : null
 }
 
+/** PagerDuty work that a release without PagerDuty support finished without doing it. */
+async function recoverPagerDutyWork(): Promise<void> {
+  try {
+    await alertDeliveryRepository.rearmPagerDutyResolutions()
+    if (isAlertMonitorEnabled()) await alertDeliveryRepository.requeueUnknownPagerDutyDeliveries()
+  } catch (error) {
+    console.error('[alert-monitor] PagerDuty recovery failed:', error)
+  }
+}
+
 async function runCleanup(): Promise<void> {
   forgetOldScans()
+  await recoverPagerDutyWork()
   await runResolutionRecoveryCycle()
 
   try {

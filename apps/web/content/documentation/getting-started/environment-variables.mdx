@@ -48,7 +48,7 @@ Vite development, the origin is `http://localhost:5173`.
 | `DATABASE_URL` | Optional | Set to use PostgreSQL; empty or unset uses file-backed PGlite. |
 | `DURABULL_PGLITE_DIR` | `data/pglite` relative to the API working directory | PGlite storage directory; preserve it across restarts. |
 | `DURABULL_REDIS_URL_ENCRYPTION_KEY` | Required when saving or synchronizing Redis connections | 32-byte encryption key encoded as 64 hexadecimal characters or base64. |
-| `DURABULL_SECRET_ENCRYPTION_KEY` | Required for persisted integration/signing secrets | Separate 32-byte key for Slack bot tokens, Linear OAuth tokens and webhook signing secrets. |
+| `DURABULL_SECRET_ENCRYPTION_KEY` | Required for persisted integration/signing secrets | Separate 32-byte key for Slack bot tokens, Linear OAuth tokens, PagerDuty integration keys and webhook signing secrets. |
 | `REDIS_URL` | Optional | Redis URL used by development/seed scripts and as a workload fallback; does not configure an API connection by itself. |
 | `DURABULL_POSTGRES_PORT` | `55432` | Host port for the development Docker PostgreSQL service. Match `DATABASE_URL`. |
 | `DURABULL_REDIS_PORT` | `56379` | Host port for the development Docker Redis service. Match `REDIS_URL`. |
@@ -209,5 +209,5 @@ DURABULL_REDIS_URL_MAIN_PREFIX=bull
 DURABULL_REDIS_URL_DEFAULT=MAIN
 ```
 
-Add `DURABULL_SECRET_ENCRYPTION_KEY` if you configure Slack, Linear or webhook signing. Review
+Add `DURABULL_SECRET_ENCRYPTION_KEY` if you configure Slack, PagerDuty, Linear or webhook signing. Review
 [Security and Hardening](/documentation/operations/security-and-hardening) before publishing the app.

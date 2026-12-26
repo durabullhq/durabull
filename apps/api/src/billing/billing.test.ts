@@ -49,6 +49,7 @@ const mutableEnv = env as {
   DURABULL_AUTHLESS?: boolean
   DURABULL_ENV_CONNECTIONS?: boolean
   DURABULL_REDIS_URL_ENCRYPTION_KEY?: string
+  DURABULL_SECRET_ENCRYPTION_KEY?: string
 }
 const original = { ...mutableEnv }
 const originalPgliteDir = process.env.DURABULL_PGLITE_DIR
@@ -247,6 +248,7 @@ describe('Cloud billing', () => {
     mutableEnv.DURABULL_AUTHLESS = true
     mutableEnv.DURABULL_ENV_CONNECTIONS = false
     mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY
+    mutableEnv.DURABULL_SECRET_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY
     resetAuthlessStateForTests()
     await closeDb()
     gateway = new FakeGateway()
@@ -352,6 +354,28 @@ describe('Cloud billing', () => {
     })
     expect(webhook.status).toBe(403)
     expect((await json(webhook)).feature).toBe('alerts.webhook')
+
+    const createPagerDuty = () =>
+      app.request('/api/alerts/destinations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'pagerduty',
+          name: 'on-call',
+          routingKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+          config: { region: 'us' },
+        }),
+      })
+    const pagerDuty = await createPagerDuty()
+    expect(pagerDuty.status).toBe(403)
+    expect(await json(pagerDuty)).toMatchObject({
+      code: 'feature_not_entitled',
+      feature: 'alerts.pagerduty',
+      requiredPlan: 'team',
+    })
+    await subscribe(AUTHLESS_ORG_ID)
+    expect((await createPagerDuty()).status).toBe(201)
+    await subscribe(AUTHLESS_ORG_ID, { status: 'canceled', endedAt: new Date() })
 
     const serviceAccount = await app.request('/api/service-accounts', {
       method: 'POST',

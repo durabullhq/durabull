@@ -2,7 +2,7 @@ import { boolean, index, jsonb, pgTable, text, uniqueIndex } from 'drizzle-orm/p
 import { baseColumns } from '../common'
 import { organization } from '../organization/schema'
 
-export const alertDestinationTypes = ['webhook', 'email', 'linear', 'slack'] as const
+export const alertDestinationTypes = ['webhook', 'email', 'linear', 'slack', 'pagerduty'] as const
 export type AlertDestinationType = (typeof alertDestinationTypes)[number]
 
 export interface AlertEmailDestinationConfig {
@@ -35,10 +35,23 @@ export interface AlertSlackDestinationConfig {
   slackTeamId?: string
 }
 
+export const pagerDutyRegions = ['us', 'eu'] as const
+export type PagerDutyRegion = (typeof pagerDutyRegions)[number]
+
+export function isPagerDutyRegion(value: unknown): value is PagerDutyRegion {
+  return (pagerDutyRegions as readonly unknown[]).includes(value)
+}
+
+/** The integration key is a secret and lives in `encryptedSigningSecret`. */
+export interface AlertPagerDutyDestinationConfig {
+  region: PagerDutyRegion
+}
+
 export type AlertDestinationConfig =
   | AlertEmailDestinationConfig
   | AlertLinearDestinationConfig
   | AlertSlackDestinationConfig
+  | AlertPagerDutyDestinationConfig
   | Record<string, never>
 
 export const alertDestination = pgTable(
@@ -50,8 +63,9 @@ export const alertDestination = pgTable(
       .references(() => organization.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     type: text('type').$type<AlertDestinationType>().notNull().default('webhook'),
-    // Webhook destinations only; email, Linear and Slack destinations keep their settings in config.
+    // Webhook destinations only; the other types keep their settings in config.
     url: text('url'),
+    // Webhook signing secret or PagerDuty integration key.
     encryptedSigningSecret: text('encrypted_signing_secret'),
     config: jsonb('config').$type<AlertDestinationConfig>().notNull().default({}),
     enabled: boolean('enabled').notNull().default(true),

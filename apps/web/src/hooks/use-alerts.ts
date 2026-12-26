@@ -119,7 +119,13 @@ export type AlertNotificationChannel =
       destinationId: string
     }
 
-export type AlertDeliveryChannel = 'email' | 'linear' | 'webhook' | 'slack' | 'destination'
+export type AlertDeliveryChannel =
+  | 'email'
+  | 'linear'
+  | 'webhook'
+  | 'slack'
+  | 'pagerduty'
+  | 'destination'
 
 export interface AlertDeliveryRecord {
   id: string
@@ -196,7 +202,9 @@ export interface LinearMetadataRecord {
   states: Array<{ id: string; name: string; teamId: string }>
 }
 
-export type AlertDestinationType = 'webhook' | 'email' | 'linear' | 'slack'
+export type AlertDestinationType = 'webhook' | 'email' | 'linear' | 'slack' | 'pagerduty'
+
+export type PagerDutyRegion = 'us' | 'eu'
 
 export type SlackMentionMode = 'none' | 'here' | 'channel'
 
@@ -251,11 +259,20 @@ export type AlertDestinationCreateInput =
   | { type: 'email'; name: string; config: { target: string }; enabled?: boolean }
   | { type: 'linear'; name: string; config?: LinearDestinationConfig; enabled?: boolean }
   | { type: 'slack'; name: string; config: SlackDestinationConfig; enabled?: boolean }
+  | {
+      type: 'pagerduty'
+      name: string
+      routingKey: string
+      config: { region: PagerDutyRegion }
+      enabled?: boolean
+    }
 
 export interface AlertDestinationUpdateInput {
   name?: string
   url?: string
   signingSecret?: string | null
+  /** PagerDuty integration key; left out to keep the stored one. */
+  routingKey?: string
   config?: Record<string, unknown>
   enabled?: boolean
 }
@@ -418,7 +435,13 @@ function normalizeNotificationChannels(value: unknown): AlertNotificationChannel
 }
 
 function isAlertDestinationType(value: unknown): value is AlertDestinationType {
-  return value === 'webhook' || value === 'email' || value === 'linear' || value === 'slack'
+  return (
+    value === 'webhook' ||
+    value === 'email' ||
+    value === 'linear' ||
+    value === 'slack' ||
+    value === 'pagerduty'
+  )
 }
 
 function normalizeAlertDestination(value: unknown): AlertDestinationRecord {
@@ -546,7 +569,7 @@ function normalizeAlertEvent(value: unknown): AlertEventRecord {
   }
 }
 
-const DELIVERY_CHANNELS = ['email', 'linear', 'webhook', 'slack'] as const
+const DELIVERY_CHANNELS = ['email', 'linear', 'webhook', 'slack', 'pagerduty'] as const
 
 function resolveDeliveryChannel(entry: Record<string, unknown>): AlertDeliveryChannel | null {
   if (entry.channelType === 'destination') {
