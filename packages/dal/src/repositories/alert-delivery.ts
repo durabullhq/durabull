@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import {
   type AlertDeliveryChannelType,
@@ -49,60 +49,153 @@ function normalizeAlertDeliveryRow(row: AlertDelivery): AlertDelivery {
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>['transaction']>[0]>[0]
 
 /**
- * Incidents that share the message of `carrierId` are open for announcement again once that message
- * can no longer reach anybody: every delivery has failed for good, or the carrier has resolved
- * first. One that is being sent right now is waited for; its outcome leads here again.
+ * Whoever changes several incidents in a transaction locks all of them here first. One order for
+ * everybody, or two that overlap wait for each other and Postgres aborts one of them.
  */
-export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): Promise<void> {
-  // Of two deliveries that fail at once, the second has to see the first.
-  const [carrier] = await tx
+export function lockAlertEvents(tx: Transaction, where: SQL | undefined) {
+  return tx
     .select({
+      id: alertEvent.id,
       ruleId: alertEvent.alertRuleId,
       status: alertEvent.status,
       context: alertEvent.context,
     })
     .from(alertEvent)
-    .where(eq(alertEvent.id, carrierId))
+    .where(where)
+    .orderBy(asc(alertEvent.id))
     .for('update')
-  if (!(carrier?.context as Record<string, unknown> | null | undefined)?.alsoFiredFor) return
+}
+
+const announcedWith = (carrierId: string) =>
+  and(eq(alertEvent.status, 'firing'), sql`${alertEvent.context}->>'announcedWith' = ${carrierId}`)
+
+const carriesOthers = (context: unknown): boolean =>
+  Boolean((context as Record<string, unknown> | null)?.alsoFiredFor)
+
+/**
+ * Locks the incident of a delivery before the delivery itself, matching cascading deletion's
+ * parent-to-child order, and with it the incidents that share its message.
+ */
+async function lockForDelivery(tx: Transaction, deliveryId: string) {
+  const [event] = await tx
+    .select({ id: alertEvent.id, ruleId: alertEvent.alertRuleId, context: alertEvent.context })
+    .from(alertDelivery)
+    .innerJoin(alertEvent, eq(alertEvent.id, alertDelivery.alertEventId))
+    .where(eq(alertDelivery.id, deliveryId))
+    .limit(1)
+  if (!event) return null
+  const isCarrier = carriesOthers(event.context)
+  await lockAlertEvents(
+    tx,
+    isCarrier
+      ? and(
+          eq(alertEvent.alertRuleId, event.ruleId),
+          or(eq(alertEvent.id, event.id), announcedWith(event.id))
+        )
+      : eq(alertEvent.id, event.id)
+  )
+  return { id: event.id, isCarrier }
+}
+
+/**
+ * Incidents that share the message of `carrierId` are open for announcement again once that message
+ * is not going to any further channel but has missed one: its delivery failed for good, or the
+ * carrier has resolved first. One that is being sent right now is waited for; its outcome leads
+ * here again. The channels that did get the message are noted, so that only the others get more.
+ */
+export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): Promise<void> {
+  const [found] = await tx
+    .select({ ruleId: alertEvent.alertRuleId, context: alertEvent.context })
+    .from(alertEvent)
+    .where(eq(alertEvent.id, carrierId))
+  if (!found || !carriesOthers(found.context)) return
+  // Of two deliveries that end at once, the second has to see the first.
+  const locked = await lockAlertEvents(
+    tx,
+    and(
+      eq(alertEvent.alertRuleId, found.ruleId),
+      or(eq(alertEvent.id, carrierId), announcedWith(carrierId))
+    )
+  )
+  const carrier = locked.find(({ id }) => id === carrierId)
+  const covered = locked.filter(({ id }) => id !== carrierId).map(({ id }) => id)
+  if (!carrier || covered.length === 0) return
+
   const deliveries = await tx
-    .select({
-      status: alertDelivery.status,
-      nextRetryAt: alertDelivery.nextRetryAt,
-      pagerDutyState: sql<string | null>`${alertDelivery.providerMetadata}->>'pagerDutyState'`,
-    })
+    .select()
     .from(alertDelivery)
     .where(eq(alertDelivery.alertEventId, carrierId))
-  const lost = deliveries.every(({ status, nextRetryAt }) =>
-    carrier?.status === 'firing'
-      ? status === 'failed' && nextRetryAt === null
-      : status === 'failed' || status === 'pending'
+  const arrived = deliveries.filter(({ status }) => status === 'delivered')
+  const ended = deliveries.every(({ status, nextRetryAt }) =>
+    carrier.status === 'firing'
+      ? status === 'delivered' || (status === 'failed' && nextRetryAt === null)
+      : status !== 'claimed'
   )
-  if (!carrier || !lost) return
-  const released = await tx
+  if (!ended || (deliveries.length > 0 && arrived.length === deliveries.length)) return
+
+  const [pages, messages] = [arrived.filter(isPagerDuty), arrived.filter((d) => !isPagerDuty(d))]
+  // An unclear attempt may have opened a page that a resolved carrier kept open for them. It is
+  // not theirs any more.
+  if (
+    carrier.status === 'resolved' &&
+    deliveries.some(
+      (delivery) =>
+        delivery.status !== 'delivered' && delivery.providerMetadata?.pagerDutyState === 'open'
+    )
+  ) {
+    await tx.update(alertEvent).set(rearmedResolution()).where(eq(alertEvent.id, carrierId))
+  }
+  await tx
     .update(alertEvent)
     .set({
       notificationSentAt: null,
       context: sql`${alertEvent.context} - 'announcedWith'`,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(alertEvent.alertRuleId, carrier.ruleId),
-        eq(alertEvent.status, 'firing'),
-        sql`${alertEvent.context}->>'announcedWith' = ${carrierId}`
+    .where(inArray(alertEvent.id, covered))
+  if (arrived.length === 0) return
+  // Only what names the channel. The issue, thread or link belongs to the carrier: resolving
+  // these incidents must not touch it. Secrets have no business here either.
+  const channelOf = ({ providerMetadata }: AlertDelivery) =>
+    Object.fromEntries(
+      ['type', 'destinationId', 'destinationName', 'resolvedType'].flatMap((key) =>
+        providerMetadata?.[key] === undefined ? [] : [[key, providerMetadata[key]]]
       )
     )
-    .returning({ id: alertEvent.id })
-  // A resolved carrier's PagerDuty incident was kept open for them. They get their own now.
-  if (
-    released.length > 0 &&
-    carrier.status === 'resolved' &&
-    deliveries.some((delivery) => delivery.pagerDutyState === 'open')
-  ) {
-    await tx.update(alertEvent).set(rearmedResolution()).where(eq(alertEvent.id, carrierId))
-  }
+  await tx
+    .insert(alertDelivery)
+    .values(
+      covered.flatMap((alertEventId) => [
+        ...messages.map((delivery) => ({
+          alertEventId,
+          organizationId: delivery.organizationId,
+          channelType: delivery.channelType,
+          target: delivery.target,
+          status: 'delivered' as const,
+          providerMetadata: { ...channelOf(delivery), announcedWith: carrierId },
+        })),
+        // PagerDuty has one page for all of them. It stays open for these, so they need no other.
+        ...pages.map((delivery) => ({
+          alertEventId,
+          organizationId: delivery.organizationId,
+          channelType: delivery.channelType,
+          target: delivery.target,
+          status: 'failed' as const,
+          lastError:
+            'Not paged on its own: this rule fired for many queues at once, and one page stands for them. It stays open until all of them have recovered.',
+          providerMetadata: {
+            ...channelOf(delivery),
+            pagerDutyState: 'left_out',
+            pagerDutySummaryEventId: carrierId,
+          },
+        })),
+      ])
+    )
+    .onConflictDoNothing()
 }
+
+const isPagerDuty = (delivery: AlertDelivery): boolean =>
+  delivery.providerMetadata?.resolvedType === 'pagerduty'
 
 export interface AlertDeliveryInput {
   alertEventId: string
@@ -526,28 +619,38 @@ export const alertDeliveryRepository = {
   ): Promise<void> {
     if (rows.length === 0) return
     const db = await getDb()
-    await db
-      .insert(alertDelivery)
-      .values(
-        rows.map(({ leftOutReason, ...row }) => ({
-          ...row,
-          channelType: 'destination' as const,
-          status: leftOutReason ? ('failed' as const) : ('pending' as const),
-          lastError: leftOutReason ?? null,
-        }))
+    await db.transaction(async (tx) => {
+      // Every new row locks its incident too.
+      await lockAlertEvents(
+        tx,
+        inArray(
+          alertEvent.id,
+          rows.map((row) => row.alertEventId)
+        )
       )
-      .onConflictDoUpdate({
-        target: [alertDelivery.alertEventId, alertDelivery.channelType, alertDelivery.target],
-        set: {
-          status: sql`excluded.status`,
-          lastError: sql`excluded.last_error`,
-          providerMetadata: sql`excluded.provider_metadata`,
-          nextRetryAt: null,
-          claimedAt: null,
-          updatedAt: new Date(),
-        },
-        setWhere: refusedAsUnknownPagerDuty(),
-      })
+      await tx
+        .insert(alertDelivery)
+        .values(
+          rows.map(({ leftOutReason, ...row }) => ({
+            ...row,
+            channelType: 'destination' as const,
+            status: leftOutReason ? ('failed' as const) : ('pending' as const),
+            lastError: leftOutReason ?? null,
+          }))
+        )
+        .onConflictDoUpdate({
+          target: [alertDelivery.alertEventId, alertDelivery.channelType, alertDelivery.target],
+          set: {
+            status: sql`excluded.status`,
+            lastError: sql`excluded.last_error`,
+            providerMetadata: sql`excluded.provider_metadata`,
+            nextRetryAt: null,
+            claimedAt: null,
+            updatedAt: new Date(),
+          },
+          setWhere: refusedAsUnknownPagerDuty(),
+        })
+    })
   },
 
   /**
@@ -565,12 +668,11 @@ export const alertDeliveryRepository = {
     const db = await getDb()
     return db.transaction(async (tx) => {
       // Its resolution must see the summary, so that it can hand it on again.
-      const [event] = await tx
-        .select({ status: alertEvent.status })
-        .from(alertEvent)
-        .where(eq(alertEvent.id, input.toEventId))
-        .for('update')
-      if (event?.status !== 'firing') return false
+      const locked = await lockAlertEvents(
+        tx,
+        inArray(alertEvent.id, [input.toEventId, ...input.coveredEventIds])
+      )
+      if (locked.find(({ id }) => id === input.toEventId)?.status !== 'firing') return false
       const now = new Date()
       const summary = input.summary
         ? sql` || jsonb_build_object('pagerDutySummary', ${JSON.stringify(input.summary)}::jsonb)`
@@ -642,17 +744,26 @@ export const alertDeliveryRepository = {
       condition: sql`${alertDelivery.channelType} = 'destination'
         AND ${alertDelivery.providerMetadata}->>'pagerDutyState' = 'open'`,
     })
-    const rows = await db
-      .update(alertEvent)
-      .set(rearmedResolution())
-      .where(
+    return db.transaction(async (tx) => {
+      const events = await lockAlertEvents(
+        tx,
         and(
           sql`${alertEvent.id} IN (SELECT alert_event_id FROM ${open} AS repair)`,
           eq(alertEvent.linearResolutionSyncPending, false)
         )
       )
-      .returning({ id: alertEvent.id })
-    return rows.length
+      if (events.length === 0) return 0
+      await tx
+        .update(alertEvent)
+        .set(rearmedResolution())
+        .where(
+          inArray(
+            alertEvent.id,
+            events.map(({ id }) => id)
+          )
+        )
+      return events.length
+    })
   },
 
   /**
@@ -690,20 +801,9 @@ export const alertDeliveryRepository = {
   ): Promise<boolean> {
     const db = await getDb()
     return db.transaction(async (tx) => {
-      const [delivery] = await tx
-        .select({ alertEventId: alertDelivery.alertEventId })
-        .from(alertDelivery)
-        .where(eq(alertDelivery.id, id))
-        .limit(1)
-      if (!delivery) return false
-
-      // Serialize with resolution before publishing the issue reference. Lock
-      // the event first, matching cascading deletion's parent-to-child order.
-      await tx
-        .select({ id: alertEvent.id })
-        .from(alertEvent)
-        .where(eq(alertEvent.id, delivery.alertEventId))
-        .for('update')
+      // Serialize with resolution before publishing the issue reference.
+      const event = await lockForDelivery(tx, id)
+      if (!event) return false
       const now = new Date()
       const [delivered] = await tx
         .update(alertDelivery)
@@ -752,6 +852,8 @@ export const alertDeliveryRepository = {
           })
           .where(and(eq(alertEvent.id, delivered.alertEventId), eq(alertEvent.status, 'resolved')))
       }
+      // It may have been the last one on its way, after another channel had failed.
+      if (event.isCarrier) await releaseAnnouncedWith(tx, event.id)
       return true
     })
   },
@@ -769,18 +871,8 @@ export const alertDeliveryRepository = {
   ): Promise<boolean> {
     const db = await getDb()
     return db.transaction(async (tx) => {
-      const [delivery] = await tx
-        .select({ alertEventId: alertDelivery.alertEventId })
-        .from(alertDelivery)
-        .where(eq(alertDelivery.id, id))
-        .limit(1)
-      if (!delivery) return false
-      // The event first, as in markDelivered.
-      await tx
-        .select({ id: alertEvent.id })
-        .from(alertEvent)
-        .where(eq(alertEvent.id, delivery.alertEventId))
-        .for('update')
+      const event = await lockForDelivery(tx, id)
+      if (!event) return false
       const now = new Date()
       const [failed] = await tx
         .update(alertDelivery)
@@ -802,7 +894,7 @@ export const alertDeliveryRepository = {
         )
         .returning({ id: alertDelivery.id })
       if (!failed) return false
-      await releaseAnnouncedWith(tx, delivery.alertEventId)
+      if (event.isCarrier) await releaseAnnouncedWith(tx, event.id)
       return true
     })
   },

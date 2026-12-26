@@ -268,6 +268,38 @@ describe('AlertEventsTable', () => {
     expect(await screen.findByText(/announced in the message of another incident/i)).toBeVisible()
   })
 
+  it('does not call a Linear message pending that another incident brought', () => {
+    renderTable(
+      <AlertEventsTable
+        orgSlug="acme"
+        events={[
+          createEvent({
+            deliveries: [
+              {
+                id: 'delivery-1',
+                channelType: 'linear',
+                status: 'delivered',
+                target: 'org-default',
+                providerMetadata: { announcedWith: 'event-2' },
+              },
+              {
+                id: 'delivery-2',
+                channelType: 'email',
+                status: 'pending',
+                target: 'a@example.test',
+              },
+            ],
+          }),
+        ]}
+        emptyTitle="No incidents"
+        emptyCopy="Everything is quiet."
+      />
+    )
+
+    expect(screen.queryByText('Linear pending')).not.toBeInTheDocument()
+    expect(screen.getByText('1/2 delivered')).toBeInTheDocument()
+  })
+
   it('does not open details when activating the fired-time tooltip trigger', async () => {
     const user = userEvent.setup()
 

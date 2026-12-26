@@ -201,7 +201,7 @@ export type ProcessAlertDeliveriesOptions = {
 }
 
 export async function processAlertDeliveries(
-  event: AlertEvent,
+  requested: AlertEvent,
   connection: AlertNotificationConnection,
   ruleName: string,
   options?: ProcessAlertDeliveriesOptions
@@ -209,16 +209,17 @@ export async function processAlertDeliveries(
   const dueDeliveries =
     options?.claimedDeliveries ??
     (options?.deliveryId
-      ? await alertDeliveryRepository.claimById(options.deliveryId, event.id)
+      ? await alertDeliveryRepository.claimById(options.deliveryId, requested.id)
       : await alertDeliveryRepository.claimDueForEvent(
-          event.id,
+          requested.id,
           undefined,
           options?.background ? backgroundFence() : null
         ))
   if (dueDeliveries.length === 0) return
 
-  const currentEvent = await alertEventRepository.findById(event.id, event.organizationId)
-  if (!currentEvent || currentEvent.status !== 'firing') {
+  // Read after the claim: a summary changes the incident's text together with its deliveries.
+  const event = await alertEventRepository.findById(requested.id, requested.organizationId)
+  if (!event || event.status !== 'firing') {
     await Promise.all(
       dueDeliveries.map((delivery) =>
         alertDeliveryRepository.markFailed(delivery.id, {

@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +32,7 @@ import {
   type RedisConnection,
   redisConnectionRepository,
 } from '@durabull/dal'
+import * as emailModule from '@durabull/email'
 import { env } from '@durabull/env'
 import { AnnouncementLimit } from '../alert-announcements'
 import { __alertMonitorTestUtils } from '../alert-monitor'
@@ -36,6 +47,7 @@ import { sendPagerDutyTest } from './alerts'
 import { buildPagerDutyTrigger, pagerDutyDedupKey } from './event'
 
 const ORG_ID = 'pagerduty-org'
+const realEmail = { ...emailModule }
 const ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 const KEY = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
 const OTHER_KEY = 'ffffffffffffffffffffffffffff9999'
@@ -1045,6 +1057,26 @@ describe('PagerDuty alerts', () => {
   })
 
   describe('one message for many queues', () => {
+    /** `gone` fails for good, `down` is tried again. */
+    let mail: 'up' | 'down' | 'gone' = 'up'
+    let mailed: string[] = []
+    const byMail = { type: 'email', target: 'a@example.test' }
+    beforeEach(() => {
+      mail = 'up'
+      mailed = []
+      mock.module('@durabull/email', () => ({
+        ...realEmail,
+        isEmailConfigured: () => mail !== 'gone',
+        sendAlertNotificationEmail: async ({ queueName }: { queueName: string }) => {
+          if (mail === 'down') throw new Error('Mail provider is unavailable')
+          mailed.push(queueName)
+        },
+      }))
+    })
+    afterEach(() => {
+      mock.module('@durabull/email', () => realEmail)
+    })
+
     /** Six queues fire at once: three get their own page, the fourth also stands for the rest. */
     async function fireSix(otherChannels: Array<Record<string, unknown>> = []) {
       const destination = await createDestination()
@@ -1135,7 +1167,7 @@ describe('PagerDuty alerts', () => {
     it('closes when the others are announced again later', async () => {
       script = [acceptThenHang]
       shortTimeouts()
-      const { carrier } = await fireSix([{ type: 'email', target: 'a@example.test' }])
+      const { carrier } = await fireSix([byMail])
       // The mail is still being sent when the queue recovers.
       const claimedAt = new Date()
       const db = await getDb()
@@ -1216,27 +1248,133 @@ describe('PagerDuty alerts', () => {
       expect(isOpen(carrier)).toBe(false)
     })
 
-    it('still pages for the others if only PagerDuty missed the message', async () => {
-      script = [reply(429)]
-      const { carrier, covered } = await fireSix([{ type: 'email', target: 'a@example.test' }])
-      await (await getDb())
-        .update(alertDelivery)
-        .set({ status: 'delivered', nextRetryAt: null })
-        .where(eq(alertDelivery.channelType, 'email'))
-      expect(openIncidents.size).toBe(0)
-      await resolve(carrier)
-      await __alertMonitorTestUtils.processDueAlertDeliveries()
-      const [next, last] = covered as [AlertEvent, AlertEvent]
-      expect(openIncidents.size).toBe(1)
-      expect(isOpen(next)).toBe(true)
-      expect(received.at(-1)?.payload?.summary).toBe(
-        '[Production Redis] queue-4 is stalled. The rule is also firing for 1 other queue. This page stays open until all of them recover.'
-      )
-      expect((await deliveryOf(last)).lastError).toContain('one summary page for 2 queues')
-      await resolve(next)
-      expect(isOpen(next)).toBe(true)
-      await resolve(last)
-      expect(openIncidents.size).toBe(0)
+    describe('while one of two channels is down', () => {
+      const rowsOf = async (event: AlertEvent) =>
+        Object.fromEntries(
+          (await alertDeliveryRepository.listByEvent(event.id)).map((row) => [
+            row.channelType === 'email' ? 'message' : 'page',
+            row,
+          ])
+        )
+      /** What the next poll does for open incidents that are not announced everywhere. */
+      const announceMissing = async (rule: AlertRule, events: AlertEvent[]) => {
+        for (const event of events) {
+          await __alertMonitorTestUtils.processAlertEvaluation(
+            rule,
+            event.queueName,
+            { triggered: true, summary: event.summary, context: {} },
+            connection
+          )
+        }
+      }
+
+      it('keeps the shared page, and pages nobody twice, if the other channel was down', async () => {
+        mail = 'down'
+        const { rule, carrier, covered } = await fireSix([byMail])
+        expect((await readEvent(covered[0] as AlertEvent)).notificationSentAt).not.toBeNull()
+        await resolve(carrier)
+        const [next, last] = covered as [AlertEvent, AlertEvent]
+        for (const event of covered) {
+          const { page, message } = await rowsOf(event)
+          expect(message).toBeUndefined()
+          expect(page?.lastError).toStartWith('Not paged on its own')
+          expect(page?.status).toBe('failed')
+          expect((await readEvent(event)).notificationSentAt).toBeNull()
+        }
+        mail = 'up'
+        await announceMissing(rule, covered)
+        await announceMissing(rule, covered)
+        expect(mailed).toEqual(['queue-4', 'queue-5'])
+        expect(actions()).toEqual(['trigger'])
+        expect(isOpen(carrier)).toBe(true)
+        await resolve(next)
+        expect(isOpen(carrier)).toBe(true)
+        await resolve(last)
+        expect(isOpen(carrier)).toBe(false)
+        expect(actions()).toEqual(['trigger', 'resolve'])
+      })
+
+      it('does so too while the queue that carries the page still fails', async () => {
+        mail = 'gone'
+        const { rule, carrier, covered } = await fireSix([byMail])
+        mail = 'up'
+        await announceMissing(rule, covered)
+        expect(mailed).toEqual(['queue-4', 'queue-5'])
+        await resolve(carrier)
+        expect(isOpen(carrier)).toBe(true)
+        for (const event of covered) await resolve(event)
+        expect(actions()).toEqual(['trigger', 'resolve'])
+      })
+
+      it('lets someone page for a covered queue by hand, and closes both', async () => {
+        mail = 'down'
+        const { carrier, covered } = await fireSix([byMail])
+        await resolve(carrier)
+        const [next, last] = covered as [AlertEvent, AlertEvent]
+        const { page } = await rowsOf(next)
+        await alertDeliveryRepository.resetForRetry(page?.id ?? '', next.id)
+        await __alertMonitorTestUtils.processDueAlertDeliveries()
+        expect(isOpen(next)).toBe(true)
+        await resolve(next)
+        expect(isOpen(next)).toBe(false)
+        expect(isOpen(carrier)).toBe(true)
+        await resolve(last)
+        expect(openIncidents.size).toBe(0)
+      })
+
+      it('pages for each of the others, once, if PagerDuty was down', async () => {
+        script = [reply(429)]
+        const { rule, carrier, covered } = await fireSix([byMail])
+        expect(openIncidents.size).toBe(0)
+        await resolve(carrier)
+        for (const event of covered) {
+          const { page, message } = await rowsOf(event)
+          expect(page).toBeUndefined()
+          expect(message?.status).toBe('delivered')
+        }
+        await announceMissing(rule, covered)
+        await announceMissing(rule, covered)
+        await __alertMonitorTestUtils.processDueAlertDeliveries()
+        expect(actions()).toEqual(['trigger', 'trigger', 'trigger'])
+        expect(mailed).toEqual(['queue-3'])
+        expect(isOpen(carrier)).toBe(false)
+        for (const event of covered) expect(isOpen(event)).toBe(true)
+        for (const event of covered) await resolve(event)
+        expect(openIncidents.size).toBe(0)
+      })
+
+      it('closes an unclear shared page once the others have their own', async () => {
+        script = [acceptThenHang]
+        shortTimeouts()
+        const { rule, carrier, covered } = await fireSix([byMail])
+        expect(isOpen(carrier)).toBe(true)
+        await resolve(carrier)
+        expect(isOpen(carrier)).toBe(false)
+        await announceMissing(rule, covered)
+        for (const event of covered) expect(isOpen(event)).toBe(true)
+      })
+
+      it('keeps the page open after a release without PagerDuty released the others', async () => {
+        const { carrier, covered } = await fireSix([byMail])
+        const db = await getDb()
+        const { page } = await rowsOf(carrier)
+        for (const event of covered) {
+          await db.insert(alertDelivery).values({
+            alertEventId: event.id,
+            organizationId: ORG_ID,
+            channelType: 'destination',
+            target: page?.target ?? '',
+            status: 'delivered',
+            providerMetadata: { resolvedType: 'pagerduty', announcedWith: carrier.id },
+          })
+          await db.update(alertEvent).set({ context: {} }).where(eq(alertEvent.id, event.id))
+        }
+        await resolve(carrier)
+        await resolve(covered[0] as AlertEvent)
+        expect(isOpen(carrier)).toBe(true)
+        await resolve(covered[1] as AlertEvent)
+        expect(isOpen(carrier)).toBe(false)
+      })
     })
   })
 

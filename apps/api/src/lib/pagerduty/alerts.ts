@@ -4,7 +4,6 @@ import {
   type AlertDestination,
   type AlertEvent,
   alertDeliveryRepository,
-  alertDestinationRepository,
   alertEventRepository,
   decryptSecret,
   isPagerDutyRegion,
@@ -16,7 +15,6 @@ import {
   type PagerDutySummary,
   pagerDutyDedupKey,
 } from './event'
-import { summaryRows } from './pages'
 
 const DELIVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const TEST_TIMEOUT_MS = 5_000
@@ -220,19 +218,21 @@ function laterFailure(
  * PagerDuty. Returns the error to retry for; other failures end up in the delivery history.
  */
 export async function resolvePagerDutyIncidents(
-  event: Pick<AlertEvent, 'id' | 'organizationId' | 'alertRuleId' | 'context'>,
+  event: Pick<AlertEvent, 'id' | 'organizationId' | 'alertRuleId' | 'context' | 'type'>,
   options: { lastAttempt: boolean }
 ): Promise<PagerDutyApiError | null> {
   let failure: PagerDutyApiError | null = null
   const close = async (delivery: AlertDelivery) => {
-    failure = laterFailure(failure, await closeIncidents(delivery, event.alertRuleId, options))
+    failure = laterFailure(failure, await closeIncidents(delivery, event, options))
   }
   for (const delivery of await alertDeliveryRepository.listByEvent(event.id)) {
-    await handSummaryOn(event, delivery)
+    await handSummaryOn(delivery)
     await close(delivery)
 
     // The last alert of a summary to be resolved closes it.
-    const { pagerDutySummaryEventId: summaryEventId } = metadataOf(delivery)
+    const metadata = metadataOf(delivery)
+    if (metadata.resolvedType !== 'pagerduty') continue
+    const summaryEventId = metadata.pagerDutySummaryEventId ?? metadata.announcedWith
     if (typeof summaryEventId !== 'string') continue
     const summary = await alertDeliveryRepository.findByEventAndTarget(
       summaryEventId,
@@ -262,16 +262,10 @@ function wasOvertaken(delivery: AlertDelivery): boolean {
 }
 
 /** A page for several alerts must not be lost because the one that carries it was resolved. */
-async function handSummaryOn(
-  event: Pick<AlertEvent, 'id' | 'organizationId' | 'alertRuleId' | 'context'>,
-  delivery: AlertDelivery
-): Promise<void> {
+async function handSummaryOn(delivery: AlertDelivery): Promise<void> {
   if (!wasOvertaken(delivery)) return
   const summary = summaryOf(metadataOf(delivery))
-  if (!summary) {
-    if ((event.context as Metadata | null)?.alsoFiredFor) await pageForAnnounced(event, delivery)
-    return
-  }
+  if (!summary) return
   const firing = await alertEventRepository.findStillFiring(
     summary.eventIds,
     delivery.organizationId
@@ -304,32 +298,10 @@ async function handSummaryOn(
   }
 }
 
-/**
- * Other channels had the message of `carrier`, so nobody will announce the alerts in it again
- * (see `releaseAnnouncedWith`), but PagerDuty never got it. Page for those that still fire.
- */
-async function pageForAnnounced(
-  carrier: Pick<AlertEvent, 'id' | 'organizationId' | 'alertRuleId'>,
-  delivery: AlertDelivery
-): Promise<void> {
-  const { destinationId } = metadataOf(delivery)
-  if (delivery.channelType !== 'destination' || typeof destinationId !== 'string') return
-  const destination = await alertDestinationRepository.findById(
-    destinationId,
-    delivery.organizationId
-  )
-  if (destination?.type !== 'pagerduty') return
-  const firing = await alertEventRepository.findFiringAnnouncedWith(carrier)
-  const [first] = firing
-  if (!first) return
-  await alertDeliveryRepository.writePagerDutyDeliveries(summaryRows(destination, firing, false))
-  // If it was resolved in the meantime, its own cleanup hands the page on.
-  await alertDeliveryRepository.rearmPagerDutyResolution(first.id)
-}
-
 async function closeIncidents(
   delivery: AlertDelivery,
-  alertRuleId: string,
+  /** It or one that shares its page, so the rule is the same. */
+  event: Pick<AlertEvent, 'alertRuleId' | 'type'>,
   options: { lastAttempt: boolean }
 ): Promise<PagerDutyApiError | null> {
   const metadata = metadataOf(delivery)
@@ -342,8 +314,16 @@ async function closeIncidents(
     organizationId
   )
   if (firing.length > 0) return null
-  const announced = { id, alertRuleId, organizationId }
-  if ((await alertEventRepository.findFiringAnnouncedWith(announced, 1)).length > 0) return null
+  // Failed jobs have summaries of their own, and a rule can have thousands of them.
+  if (
+    event.type !== 'job_failed' &&
+    (await alertEventRepository.isPageStillNeeded(
+      { id, alertRuleId: event.alertRuleId, organizationId },
+      delivery.target
+    ))
+  ) {
+    return null
+  }
 
   let failure: PagerDutyApiError | null = null
   for (const incident of incidents) {

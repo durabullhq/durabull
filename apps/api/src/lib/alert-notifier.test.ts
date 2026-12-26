@@ -16,8 +16,10 @@ import {
   organization,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import * as entitlements from '../billing/entitlements'
 import { buildAlertAppUrls } from './alert-app-urls'
 import { __alertNotifierTestUtils, processAlertDeliveries } from './alert-notifier'
+import * as webhookClient from './alert-webhook-client'
 import { setBackgroundOwner, stopBackgroundWork } from './background-tasks'
 
 const TEST_ORG_ID = 'alert-notifier-org'
@@ -185,6 +187,52 @@ describe('alert delivery incident state', () => {
       expectedClaimedAt: claimedAt,
     })
     expect(integration).not.toHaveBeenCalled()
+  })
+
+  it('sends the incident as it is stored, not as the caller remembers it', async () => {
+    const event = makeAlertEvent({ type: 'queue_stalled' })
+    const summary = 'emails is stalled. The rule also fired for 1 other queue: orders.'
+    spyOn(alertEventRepository, 'findById').mockResolvedValue({ ...event, summary })
+    spyOn(alertDeliveryRepository, 'markDelivered').mockResolvedValue(true)
+    const bodies: string[] = []
+    const realClient = { ...webhookClient }
+    mock.module('./alert-webhook-client', () => ({
+      ...realClient,
+      deliverWebhookOrThrow: async ({ body }: { body: string }) => {
+        bodies.push(body)
+        return { httpStatus: 200, durationMs: 1 }
+      },
+    }))
+    const entitled = { ...entitlements }
+    mock.module('../billing/entitlements', () => ({ ...entitled, hasFeature: async () => true }))
+    try {
+      await processAlertDeliveries(
+        event,
+        { id: event.connectionId, name: 'Primary Redis' },
+        'Stalled',
+        {
+          claimedDeliveries: [
+            {
+              id: 'delivery-1',
+              channelType: 'webhook',
+              createdAt: new Date(),
+              claimedAt: new Date(),
+              attemptCount: 0,
+              providerMetadata: {
+                type: 'webhook',
+                url: 'https://hooks.example.test/a',
+                secret: 's',
+              },
+            } as unknown as AlertDelivery,
+          ],
+        }
+      )
+    } finally {
+      mock.module('./alert-webhook-client', () => realClient)
+      mock.module('../billing/entitlements', () => entitled)
+    }
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]).toContain(summary)
   })
 })
 

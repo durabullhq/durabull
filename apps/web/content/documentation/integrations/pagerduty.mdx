@@ -60,7 +60,8 @@ alert event details show **Not paged** with the reason, and **Page now** sends t
 
 When a rule fires for many queues at once, the first three get their own page and one more page names
 the others. That page stays open until every queue it stands for has recovered. If the queue that
-carries it recovers before PagerDuty accepted the page, Durabull pages for the remaining ones.
+carries it recovers before PagerDuty accepted the page, or PagerDuty rejects it, Durabull pages for
+the remaining ones on their own, up to three per check.
 
 ### Closing incidents
 
