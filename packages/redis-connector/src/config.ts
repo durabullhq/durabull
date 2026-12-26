@@ -78,6 +78,17 @@ export function parseRedisUrl(
   if (path && !/^\d{1,5}$/.test(path)) {
     throw new ConfigError('The path of REDIS_URL has to be a database number, such as /0.')
   }
+  // Ignoring either would log in as the default user, who may do everything.
+  if (url.username && !url.password) {
+    throw new ConfigError(
+      'REDIS_URL has a user name but no password. Write redis://user:password@host, or redis://host to use the default user.'
+    )
+  }
+  if (url.search) {
+    throw new ConfigError(
+      'REDIS_URL has options after "?", which the connector does not read. Write user name and password before the host.'
+    )
+  }
   return {
     host: url.hostname.replace(/^\[|\]$/g, ''),
     port: url.port ? Number(url.port) : 6379,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { ELEMENT_COST, RespScanner, StreamAbortError } from './resp-scanner'
+import { ELEMENT_COST, ERROR_COST, RespScanner, StreamAbortError } from './resp-scanner'
 
 const SAMPLE = [
   '+OK\r\n',
@@ -76,6 +76,20 @@ describe('RESP scanner', () => {
     ['*1\r\n'.repeat(40)],
   ])('refuses %p', (bytes) => {
     expect(() => new RespScanner(1_000_000).push(Buffer.from(bytes))).toThrow(StreamAbortError)
+  })
+
+  test('charges an error for the object it becomes', () => {
+    const scanner = new RespScanner(Number.POSITIVE_INFINITY)
+    scanner.push(Buffer.from(`*1000\r\n${'-E\r\n'.repeat(1_000)}`))
+    expect(scanner.totalCost).toBeGreaterThan(1_000 * (ERROR_COST + ELEMENT_COST))
+    // One megabyte on the wire would take more than 150 MB.
+    const attack = Buffer.from(`*250000\r\n${'-E\r\n'.repeat(250_000)}`)
+    expect(() => new RespScanner(48 * 1024 * 1024).push(attack)).toThrow('too large')
+  })
+
+  // Types of RESP3 (maps, sets, attributes, big numbers, ...), which nobody asks Redis for.
+  test.each([...'%~|(,#_!=>;.'])('refuses the type %p', (type) => {
+    expect(() => new RespScanner(1_000_000).push(Buffer.from(`${type}1\r\n`))).toThrow('Malformed')
   })
 
   test('refuses by the announced size, before the data arrives', () => {

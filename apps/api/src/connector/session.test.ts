@@ -28,7 +28,7 @@ function setup(limits: Partial<ConnectorLimits> = {}, budget?: TunnelBudget) {
     },
     getBufferedAmount: () => socket.buffered,
     close: (code?: number) => void closes.push(code ?? 0),
-    terminate() {},
+    terminate: () => void closes.push(-1),
   }
   const session = new ConnectorSession('connection', 'hash', '1.0.0', socket, shared)
   const open = () => {
@@ -173,7 +173,32 @@ describe('a hostile or broken Redis', () => {
     }
     expect(stream.destroyed).toBe(false)
     data(stream, '+PONG\r\n')
+    await tick()
     expect(stream.heldCost).toBe(0)
+  })
+
+  test('a finished reply counts until it is read', async () => {
+    const { open, data, budget } = setup()
+    const { stream } = open()
+    stream.write(PING)
+    data(stream, `$20000\r\n${'x'.repeat(20_000)}\r\n`)
+    expect(budget.held).toBeGreaterThan(20_000)
+    stream.resume()
+    await tick()
+    expect(budget.held).toBe(0)
+  })
+
+  test.each([
+    [true, 'Redis closed the connection'],
+    [false, undefined],
+  ])('a normal end with a command waiting: %p', async (waiting, message) => {
+    const { session, open } = setup()
+    const { stream, errors } = open()
+    if (waiting) stream.write(PING)
+    session.receive(encodeClose(stream.id, CloseReason.Normal))
+    await tick()
+    expect(stream.destroyed).toBe(true)
+    expect(errors[0]?.message).toBe(message as string)
   })
 
   test('over the shared limit the largest stream goes', () => {
@@ -259,7 +284,26 @@ describe('flow control', () => {
     const { stream } = open()
     socket.buffered = CONNECTOR_LIMITS.unsentPerSocket + 1
     stream.write(PING)
-    expect(closes).toEqual([SocketClose.Overloaded])
+    // Cut off: a polite close would wait for the queue.
+    expect(closes).toEqual([-1])
     expect(stream.destroyed).toBe(true)
+  })
+
+  test('what WebSockets have not sent counts towards the shared limit', () => {
+    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, unsentTotal: 1_000_000 })
+    const [slow, slower, fine] = [setup({}, budget), setup({}, budget), setup({}, budget)]
+    const streams = [slow, slower, fine].map(({ open }) => open().stream)
+    slow.socket.buffered = 400_000
+    slower.socket.buffered = 500_000
+    streams[0]?.write(PING)
+    streams[1]?.write(PING)
+    expect(budget.unsent).toBe(900_000)
+    slow.socket.buffered = 600_000
+    streams[0]?.write(PING)
+    expect([slow, slower, fine].map(({ closes }) => closes)).toEqual([[-1], [], []])
+    expect(budget.unsent).toBe(500_000)
+    slower.socket.buffered = 0
+    slower.session.trackQueued()
+    expect(budget.unsent).toBe(0)
   })
 })

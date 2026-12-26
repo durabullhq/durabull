@@ -57,11 +57,25 @@ function closeError(reason: number, connecting: boolean): Error | undefined {
 
 /** Memory shared by all streams of the process. */
 export class TunnelBudget {
+  /** Commands in streams and frames in WebSockets. */
   unsent = 0
   held = 0
   readonly streams = new Set<TunnelStream>()
+  readonly sockets = new Set<{ readonly queuedBytes: number; overloaded(): void }>()
 
   constructor(readonly limits: ConnectorLimits) {}
+
+  /** The same for frames that a WebSocket cannot get rid of. */
+  enforceUnsent(): void {
+    while (this.unsent > this.limits.unsentTotal) {
+      let largest: { readonly queuedBytes: number; overloaded(): void } | undefined
+      for (const socket of this.sockets) {
+        if (socket.queuedBytes > (largest?.queuedBytes ?? 0)) largest = socket
+      }
+      if (!largest) return
+      largest.overloaded()
+    }
+  }
 
   /** Over the shared limit the largest user goes, not whoever came last. */
   enforceHeld(): void {
@@ -166,9 +180,8 @@ export class TunnelStream extends Duplex {
       this.destroy(error)
       return
     }
-    this.trackHeld()
-    if (this.destroyed) return
     this.push(payload)
+    this.trackHeld()
   }
 
   grant(bytes: number): void {
@@ -179,7 +192,12 @@ export class TunnelStream extends Duplex {
 
   closedByConnector(reason: number): void {
     this.remoteClosed = true
-    this.destroy(closeError(reason, this.connecting))
+    const error = closeError(reason, this.connecting)
+    // Without an error ioredis reconnects and sends unanswered commands a second time.
+    const unanswered = !this.connecting && this.outstanding > 0
+    this.destroy(
+      error ?? (unanswered ? new StreamAbortError('Redis closed the connection') : undefined)
+    )
   }
 
   /** The socket underneath is gone. */
@@ -239,6 +257,12 @@ export class TunnelStream extends Duplex {
     this.flush()
   }
 
+  override read(size?: number): unknown {
+    const chunk = super.read(size)
+    if (this.heldCost > 0 && this.outstanding === 0) this.setHeld(this.readableLength)
+    return chunk
+  }
+
   override _read(): void {
     // The reader took everything that is no longer buffered here.
     const consumed = this.received - this.credited - this.readableLength
@@ -294,11 +318,18 @@ export class TunnelStream extends Duplex {
     this.unsentBytes = bytes
   }
 
+  private setHeld(cost: number): void {
+    if (this.destroyed) return
+    this.budget.held += cost - this.heldCost
+    this.heldCost = cost
+  }
+
   /**
    * Replies ioredis may still hold: a pipeline keeps all of its replies until the last one. Counts
    * from the last moment by which every command of the previous period had been answered.
    */
   private trackHeld(): void {
+    if (this.destroyed) return
     if (this.replies.completed >= this.epochTarget) {
       this.heldBefore = this.replies.totalCost - this.epochStart
       this.epochStart = this.replies.totalCost
@@ -306,9 +337,10 @@ export class TunnelStream extends Duplex {
     }
     const idle = this.outstanding === 0
     if (idle) this.heldBefore = 0
-    const held = idle ? 0 : this.heldBefore + this.replies.totalCost - this.epochStart
-    this.budget.held += held - this.heldCost
-    this.heldCost = held
+    const replies = idle ? 0 : this.heldBefore + this.replies.totalCost - this.epochStart
+    // A finished reply still takes memory until somebody reads it.
+    const held = Math.max(replies, this.readableLength)
+    this.setHeld(held)
     if (held > this.budget.limits.heldPerStream) {
       this.destroy(new StreamAbortError('Too much reply data in progress'))
     } else if (this.budget.held > this.budget.limits.heldTotal) {

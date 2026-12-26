@@ -17,7 +17,8 @@ import {
 import { openRedis, RedisOpenError } from './redis-target'
 import type { WebSocketConnection } from './websocket'
 
-const MAX_STREAMS = 16
+/** Connections to Redis, including those that are being opened or closed. */
+const MAX_REDIS_SOCKETS = 16
 /** Durabull pings a quiet socket about every 56 seconds. */
 const SILENCE_LIMIT_MS = 90_000
 const WATCHDOG_INTERVAL_MS = 15_000
@@ -26,6 +27,8 @@ const LINGER_MS = 1_000
 interface Stream {
   id: number
   socket: net.Socket | null
+  /** Stops an attempt to connect. */
+  opening: AbortController
   /** Bytes Durabull still accepts. */
   credit: number
   /** Bytes from Durabull that have not been credited back. */
@@ -50,6 +53,7 @@ export class Link {
   private lastActivity = Date.now()
   private readonly watchdog: ReturnType<typeof setInterval>
   private redisDownLogged = false
+  private redisSockets = 0
 
   constructor(
     private readonly socket: WebSocketConnection,
@@ -76,7 +80,10 @@ export class Link {
       },
       close: (code) => {
         clearInterval(this.watchdog)
-        for (const stream of this.streams.values()) stream.socket?.destroy()
+        for (const { opening, socket } of this.streams.values()) {
+          opening.abort()
+          socket?.destroy()
+        }
         this.streams.clear()
         events.close(code)
       },
@@ -128,7 +135,8 @@ export class Link {
         const stream = this.streams.get(frame.stream)
         if (!stream) return
         this.streams.delete(stream.id)
-        const { socket } = stream
+        const { opening, socket } = stream
+        opening.abort()
         if (!socket) return
         socket.end()
         const timer = setTimeout(() => socket.destroy(), LINGER_MS)
@@ -152,13 +160,14 @@ export class Link {
 
   private open(id: number): void {
     if (this.streams.has(id)) throw new ProtocolError('Stream opened twice')
-    if (this.streams.size >= MAX_STREAMS) {
+    if (this.redisSockets >= MAX_REDIS_SOCKETS) {
       this.socket.send(encodeClose(id, CloseReason.LimitReached))
       return
     }
     const stream: Stream = {
       id,
       socket: null,
+      opening: new AbortController(),
       credit: STREAM_WINDOW_BYTES,
       outstanding: 0,
       consumed: 0,
@@ -166,8 +175,14 @@ export class Link {
       ended: false,
     }
     this.streams.set(id, stream)
-    openRedis(this.target).then(
+    this.redisSockets += 1
+    const closed = () => {
+      this.redisSockets -= 1
+    }
+    openRedis(this.target, undefined, stream.opening.signal).then(
       (socket) => {
+        if (socket.closed) closed()
+        else socket.once('close', closed)
         if (this.streams.get(id) !== stream) {
           socket.destroy()
           return
@@ -177,6 +192,8 @@ export class Link {
         this.attach(stream, socket)
       },
       (error: unknown) => {
+        closed()
+        if (this.streams.get(id) !== stream) return
         const failure =
           error instanceof RedisOpenError
             ? error

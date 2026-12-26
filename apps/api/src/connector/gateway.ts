@@ -187,6 +187,7 @@ export class ConnectorGateway {
       perMessageDeflate: false,
       open: (socket) => this.opened(socket),
       message: (socket, message) => socket.data.session?.receive(message),
+      drain: (socket) => socket.data.session?.trackQueued(),
       close: (socket) => {
         const { session } = socket.data
         if (!session) return
@@ -200,7 +201,9 @@ export class ConnectorGateway {
   private opened(socket: ServerWebSocket<ConnectorSocketData>): void {
     const { hub } = this.options
     const { connectionId, tokenHash, version, changes } = socket.data
-    if (this.draining) {
+    // A token was replaced or a connection disabled while this one was logging in, maybe its own.
+    // It comes back at once, and is then judged by what the database says after the change.
+    if (this.draining || changes !== hub.changes) {
       socket.close(SocketClose.Restart)
       return
     }
@@ -210,8 +213,6 @@ export class ConnectorGateway {
     if (this.peers.length > 0) session.announcePeers(this.peers)
     hub.add(session)
     this.markSeen([connectionId], version)
-    // A token was replaced or a connection disabled while this one was logging in.
-    if (changes !== hub.changes) void this.reconcile([connectionId])
   }
 
   private markSeen(connectionIds: string[], version?: string): void {
@@ -239,9 +240,12 @@ export class ConnectorGateway {
     try {
       if (this.ticks % HEARTBEAT_TICKS === 0) await this.heartbeat()
       if (hub.size === 0) return
-      const changed = await this.lookForInstances()
+      const revision = await this.lookForInstances()
       if (this.stopped) return
-      if (changed || this.ticks % RECONCILE_TICKS === 0) await this.reconcile(hub.connectionIds)
+      if (revision !== this.revision || this.ticks % RECONCILE_TICKS === 0) {
+        // Remembered only after the check worked, so a failed one is repeated by the next tick.
+        if (await this.reconcile(hub.connectionIds)) this.revision = revision
+      }
       if (this.ticks % RECONCILE_TICKS === 0 && !this.stopped) {
         await this.options.repository.markSeen(hub.connectionIds)
       }
@@ -253,9 +257,12 @@ export class ConnectorGateway {
     }
   }
 
-  /** Tells connectors about other instances. True when one of those changed somebody's access. */
-  private async lookForInstances(): Promise<boolean> {
-    if (!this.options.shared) return false
+  /**
+   * Tells connectors about other instances. Returns a counter that has grown when one of those
+   * changed somebody's access.
+   */
+  private async lookForInstances(): Promise<number> {
+    if (!this.options.shared) return this.revision
     const instances = await this.options.repository.listInstances()
     const revision = instances.find(({ id }) => id === this.instanceId)?.revision ?? 0
     const peers = instances
@@ -266,13 +273,11 @@ export class ConnectorGateway {
       this.peers = peers
       for (const session of this.options.hub.all()) session.announcePeers(peers)
     }
-    const changed = revision !== this.revision
-    this.revision = revision
-    return changed
+    return revision
   }
 
   /** Ends sockets whose token or connection is no longer good, however that came about. */
-  private async reconcile(connectionIds: string[]): Promise<void> {
+  private async reconcile(connectionIds: string[]): Promise<boolean> {
     const { hub, repository } = this.options
     try {
       const rows = await repository.findAccess(connectionIds)
@@ -290,8 +295,10 @@ export class ConnectorGateway {
         hub.remove(session)
         session.close(revoked ? SocketClose.TokenRevoked : SocketClose.ConnectionUnavailable)
       }
+      return true
     } catch (error) {
       report('Checking access', error)
+      return false
     }
   }
 

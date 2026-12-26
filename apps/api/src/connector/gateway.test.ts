@@ -148,6 +148,25 @@ describe('login', () => {
     await until(() => log.some((line) => line.includes('replaced or revoked')), 'revoked')
     await until(() => hub.size === 0, 'no session left')
   })
+
+  test('nor when the database fails right after that', async () => {
+    const repository = new MemoryRepository()
+    const { url, hub } = await start(repository)
+    const token = repository.allow(CONNECTION_A)
+    let online = 0
+    hub.onOnline(() => {
+      online += 1
+    })
+    repository.beforeAccess = async () => {
+      if (repository.lookups > 1) throw new Error('database is away')
+      hub.revoke(CONNECTION_A, SocketClose.TokenRevoked)
+    }
+    connect(url, token, 'redis://127.0.0.1:1')
+    await until(() => repository.lookups > 1, 'second look')
+    await Bun.sleep(50)
+    expect(hub.size).toBe(0)
+    expect(online).toBe(0)
+  })
 })
 
 describe('Redis through the tunnel', () => {
@@ -318,6 +337,24 @@ describe('coming and going', () => {
     // Another instance disabled the connection and raised the counter.
     repository.allow(CONNECTION_A, SECRET, { enabled: false })
     await repository.announceChange('another')
+    await gateway.tick()
+    expect(hub.isOnline(CONNECTION_A)).toBe(false)
+  })
+
+  test('a change is looked at again when the database failed the first time', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub, gateway } = await start(repository)
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.isOnline(CONNECTION_A), 'online')
+    repository.allow(CONNECTION_A, SECRET, { enabled: false })
+    await repository.announceChange('another')
+    repository.beforeAccess = async () => {
+      throw new Error('database is away')
+    }
+    await gateway.tick()
+    expect(hub.isOnline(CONNECTION_A)).toBe(true)
+    repository.beforeAccess = async () => {}
     await gateway.tick()
     expect(hub.isOnline(CONNECTION_A)).toBe(false)
   })

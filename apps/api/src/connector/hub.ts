@@ -151,6 +151,7 @@ export class ConnectorHub {
   /** Runs on one shared timer, whatever the number of connectors. */
   sweep(now = Date.now()): void {
     for (const stream of [...this.budget.streams]) stream.checkStalled(now)
+    for (const session of this.all()) session.trackQueued()
     for (const [connectionId, at] of this.lostAt) {
       if (now - at >= this.limits.graceMs) this.lostAt.delete(connectionId)
     }

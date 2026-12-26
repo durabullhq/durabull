@@ -8,13 +8,14 @@ export const CONNECTOR_LIMITS = {
   sessionsPerConnection: 4,
   streamsPerSession: 8,
   frameBytes: FRAME_HEADER_BYTES + MAX_PAYLOAD_BYTES,
-  /** Commands waiting for credit. */
+  /** Commands waiting for credit; in total also what WebSockets have not sent yet. */
   unsentPerStream: 8 * MiB,
   unsentPerSocket: 8 * MiB,
   unsentTotal: 32 * MiB,
   replyCost: 32 * MiB,
-  heldPerStream: 64 * MiB,
-  heldTotal: 128 * MiB,
+  /** Bytes on the wire. As buffers and decoded text they take up to three times as much. */
+  heldPerStream: 48 * MiB,
+  heldTotal: 64 * MiB,
   frames: { capacity: 50_000, refillPerSecond: 5_000 },
   silenceSeconds: 60,
   stallMs: 60_000,

@@ -433,9 +433,13 @@ function buildRedisClient(
       markPermanentRedisFailure(failureKey, message, connectorErrors.get(redis))
       forgetRedisClient(cacheKey, redis)
       disconnectRedisClient(redis)
-    } else if (error instanceof StreamAbortError) {
-      // ioredis would send the same commands again on every new stream, forever. End them instead;
-      // the next caller gets a new client without a backoff.
+    } else if (
+      error instanceof StreamAbortError ||
+      (error instanceof ConnectorError && redis.status === 'ready')
+    ) {
+      // ioredis would send commands without a reply again on the next stream. Redis may have run
+      // them already, so that adds a job twice, and one with a bad reply would repeat forever. End
+      // them instead; the next caller gets a new client without a backoff.
       forgetRedisClient(cacheKey, redis)
       disconnectRedisClient(redis)
     }

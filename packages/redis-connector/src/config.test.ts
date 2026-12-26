@@ -59,6 +59,15 @@ describe('configuration', () => {
     }
   })
 
+  test('does not fall back to the default user when half of a login is missing', () => {
+    const login = (url: string) => problem({ ...base, REDIS_URL: url })
+    expect(login('redis://viewer@redis')).toContain('user name but no password')
+    expect(login('redis://viewer:@redis')).toContain('user name but no password')
+    expect(login('redis://redis?username=viewer&password=sekret')).toContain('options after "?"')
+    expect(login('redis://redis?password=sekret')).not.toContain('sekret')
+    expect(parseRedisUrl('redis://:pw@redis')).toMatchObject({ password: 'pw' })
+  })
+
   test('refuses to send the token unencrypted, except to this machine', () => {
     expect(problem({ ...base, DURABULL_URL: 'http://durabull.internal' })).toContain('https://')
     expect(problem({ ...base, DURABULL_URL: 'http://localhost:3001' })).toBe('accepted')

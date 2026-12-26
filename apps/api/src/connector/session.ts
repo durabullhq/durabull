@@ -25,6 +25,8 @@ export class ConnectorSession implements TunnelTransport {
   private readonly frames = new TokenBucketStore(1)
   private lastStream = 0
   private ended = false
+  /** Bytes the WebSocket holds because the connector does not take them. */
+  queuedBytes = 0
 
   constructor(
     readonly connectionId: string,
@@ -32,7 +34,9 @@ export class ConnectorSession implements TunnelTransport {
     readonly version: string,
     private readonly socket: ConnectorSocket,
     private readonly budget: TunnelBudget
-  ) {}
+  ) {
+    budget.sockets.add(this)
+  }
 
   get openStreams(): number {
     return this.streams.size
@@ -95,8 +99,25 @@ export class ConnectorSession implements TunnelTransport {
       this.socket.sendBinary(frame) === 0 ||
       this.socket.getBufferedAmount() > this.budget.limits.unsentPerSocket
     ) {
-      this.close(SocketClose.Overloaded)
+      this.overloaded()
+      return
     }
+    this.trackQueued()
+    this.budget.enforceUnsent()
+  }
+
+  /** The shared budget has to know about these bytes: streams stop counting what they hand over. */
+  trackQueued(): void {
+    const bytes = this.ended ? 0 : this.socket.getBufferedAmount()
+    this.budget.unsent += bytes - this.queuedBytes
+    this.queuedBytes = bytes
+  }
+
+  /** Not a normal close, which would wait for the queue that cannot be sent. */
+  overloaded(): void {
+    if (this.ended) return
+    this.handleClosed()
+    this.socket.terminate()
   }
 
   released(stream: TunnelStream): void {
@@ -130,6 +151,8 @@ export class ConnectorSession implements TunnelTransport {
   handleClosed(): void {
     if (this.ended) return
     this.ended = true
+    this.trackQueued()
+    this.budget.sockets.delete(this)
     for (const stream of [...this.streams.values()]) stream.lost()
     this.streams.clear()
   }

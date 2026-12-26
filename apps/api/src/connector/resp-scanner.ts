@@ -5,6 +5,8 @@ const LINE_LIMIT = 64 * 1024
 const DEPTH_LIMIT = 32
 /** What one parsed element costs in memory beyond its bytes. */
 export const ELEMENT_COST = 128
+/** An error reply of four bytes becomes an Error object with a stack trace, about 600 bytes. */
+export const ERROR_COST = 1024
 
 /** Durabull gave up on a stream. Sending its commands again would only end the same way. */
 export class StreamAbortError extends Error {
@@ -95,8 +97,11 @@ export class RespScanner {
     this.header = ''
     this.lineBytes = 0
     switch (header[0]) {
-      case '+':
       case '-':
+        this.add(ERROR_COST)
+        this.finishValue()
+        return
+      case '+':
       case ':':
         this.finishValue()
         return

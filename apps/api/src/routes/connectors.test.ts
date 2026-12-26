@@ -85,7 +85,7 @@ async function online(
   url: string,
   id: string,
   token: string,
-  answer?: (args: string[]) => string | undefined
+  answer?: Parameters<typeof fakeRedis>[0]
 ) {
   const redis = await fakeRedis(answer)
   const { connector, log } = runConnector(url, token, redis.url)
@@ -364,6 +364,37 @@ describe('private connections with a connector', () => {
     expect(asked).toBe(1)
     // The next request is not held responsible.
     expect(await (await getRedis(id, CONNECTOR_REDIS_URL)).ping()).toBe('PONG')
+  })
+
+  it.each([
+    ['the tunnel', 'tunnel'],
+    ['only its Redis connection', 'redis'],
+  ])('sends a command once when %s ends before the reply', async (_name, what) => {
+    const { url } = await gateway()
+    const { id, token } = await create()
+    let asked = 0
+    let endRedis = () => {}
+    await online(url, id, token, (args, socket) => {
+      if (args[0] !== 'incr') return undefined
+      asked += 1
+      endRedis = () => void socket.end()
+      return null
+    })
+    const redis = await getRedis(id, CONNECTOR_REDIS_URL)
+    const result = redis.incr('jobs').catch((error: Error) => error)
+    await until(() => asked === 1, 'command arrived')
+    if (what === 'redis') endRedis()
+    else {
+      for (const session of connectorHub.all()) {
+        connectorHub.remove(session)
+        session.close(1012)
+      }
+    }
+    expect(await result).toBeInstanceOf(Error)
+    await until(() => connectorHub.isOnline(id), 'back')
+    expect(await (await getRedis(id, CONNECTOR_REDIS_URL)).ping()).toBe('PONG')
+    await Bun.sleep(400)
+    expect(asked).toBe(1)
   })
 
   it('is unreachable for the alert monitor while offline, never empty', async () => {

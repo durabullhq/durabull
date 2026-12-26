@@ -5,15 +5,18 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeDb, redisConnectorRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { CONNECTOR_REDIS_URL } from '@durabull/utils/connector-url'
 import { Queue, QueueEvents, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
 import { createApiApp } from '../app'
 import { resetAuthlessStateForTests } from '../lib/authless'
 import { waitForQueueDiscovery } from '../lib/queue-discovery'
+import { getQueue } from '../lib/redis'
 import { connectorHub } from './hub'
 import {
   type RunningConnector,
@@ -177,6 +180,66 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
     expect(JSON.stringify(shown)).toContain(text.slice(0, 1_000))
     await job.remove()
     await queue.resume()
+  })
+
+  it.each([
+    'tunnel',
+    'redis',
+  ])('adds a job once when the %s goes before the reply', async (what) => {
+    // Stands between the connector and Redis, and loses the reply to the next queue.add().
+    let armed = false
+    const target = new URL(redisUrl as string)
+    const lossy = net.createServer((client) => {
+      const upstream = net.connect(Number(target.port || 6379), target.hostname)
+      let lost = false
+      client.on('data', (chunk) => {
+        if (armed && chunk.includes('once-only')) {
+          armed = false
+          lost = true
+        }
+        upstream.write(chunk)
+      })
+      upstream.on('data', (chunk) => {
+        if (!lost) return void client.write(chunk)
+        lost = false
+        if (what === 'redis') return void client.end()
+        for (const session of connectorHub.all()) {
+          connectorHub.remove(session)
+          session.close(1012)
+        }
+      })
+      for (const socket of [client, upstream]) {
+        socket.on('error', () => {})
+        socket.on('close', () => {
+          client.destroy()
+          upstream.destroy()
+        })
+      }
+    })
+    await new Promise<void>((resolve) => lossy.listen(0, '127.0.0.1', resolve))
+    const url = new URL(connectorRedisUrl())
+    url.hostname = '127.0.0.1'
+    url.port = String((lossy.address() as net.AddressInfo).port)
+    running.connector.stop()
+    await until(() => !connectorHub.isOnline(id), 'connector gone')
+    running = runConnector(gateway.url, token, url.href)
+    const name = `lossy-${what}`
+    const direct = new Queue(name, { connection: queue.opts.connection, prefix })
+    try {
+      const tunneled = await getQueue(id, CONNECTOR_REDIS_URL, name, prefix)
+      await tunneled.waitUntilReady()
+      armed = true
+      const added = tunneled.add('once-only', {}).catch((error: Error) => error)
+      await Bun.sleep(1_000)
+      expect(armed).toBe(false)
+      expect(await direct.getWaitingCount()).toBe(1)
+      expect(await added).toBeInstanceOf(Error)
+      const again = await getQueue(id, CONNECTOR_REDIS_URL, name, prefix)
+      expect(await again.getWaitingCount()).toBe(1)
+    } finally {
+      await direct.close()
+      lossy.close()
+    }
   })
 
   it('works again after the connector was restarted', async () => {

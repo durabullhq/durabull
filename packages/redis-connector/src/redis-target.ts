@@ -29,7 +29,11 @@ function describe(error: Error & { code?: string }): string {
  * Connects to the configured Redis and logs in, so that Durabull never sees the credentials.
  * Resolves with a paused socket whose next byte belongs to the caller.
  */
-export function openRedis(target: RedisTarget, timeoutMs = OPEN_TIMEOUT_MS): Promise<net.Socket> {
+export function openRedis(
+  target: RedisTarget,
+  timeoutMs = OPEN_TIMEOUT_MS,
+  signal?: AbortSignal
+): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const socket: net.Socket = target.tls
       ? tls.connect({
@@ -61,6 +65,8 @@ export function openRedis(target: RedisTarget, timeoutMs = OPEN_TIMEOUT_MS): Pro
       () => fail(CloseReason.RedisTimeout, `no answer within ${timeoutMs / 1000} seconds`),
       timeoutMs
     )
+
+    signal?.addEventListener('abort', () => fail(CloseReason.Normal, 'no longer needed'))
 
     const onReply = (step: 'auth' | 'select' | 'ping', line: string): void => {
       if (!line.startsWith('-')) return
