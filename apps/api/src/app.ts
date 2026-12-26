@@ -32,6 +32,7 @@ import {
   telemetryCollectRateLimiter,
 } from './middleware/rate-limit'
 import { readOnlyRoleGuard } from './middleware/read-only-guard'
+import { uncachedOrganizationSession } from './middleware/uncached-session'
 import activityRoutes from './routes/activity'
 import alertDestinationsRoutes from './routes/alert-destinations'
 import alertWebhookDestinationsRoutes from './routes/alert-webhook-destinations'
@@ -361,7 +362,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
 
   // Rate limiting
   app.use('/api/auth/*', createMcpOAuthAnalyticsMiddleware())
-  app.use('/api/auth/organization/*', suspendedMemberAuthGuard)
+  app.use('/api/auth/organization/*', uncachedOrganizationSession)
 
   // Skip rate limiting for session checks - these are read-only and shouldn't break user sessions
   // Only rate limit actual auth actions (sign-in, sign-up, etc.)
@@ -401,8 +402,10 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     })
   )
 
-  // After the body limit, because it reads the body.
+  // After the body limit, because both read the body. The guard is inside the recorder, so what it
+  // refuses is recorded as refused.
   app.use('/api/auth/organization/*', authActivityRecorder)
+  app.use('/api/auth/organization/*', suspendedMemberAuthGuard)
 
   app.use('/api/telemetry/collect', telemetryCollectRateLimiter)
   app.use(

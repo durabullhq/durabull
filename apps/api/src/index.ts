@@ -16,6 +16,7 @@ import { getBillingConfig } from './billing/config'
 import { syncStoredEnforcement } from './billing/entitlements'
 import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
+import { unwrittenActivity } from './activity/recorder'
 import { startActivityCleanupJob, stopActivityCleanupJob } from './activity/retention'
 import { isAuthlessMode } from './lib/authless'
 import { type BackgroundLeaseHandle, keepBackgroundLease } from './lib/background-lease'
@@ -32,6 +33,7 @@ import {
   isRedisHealthHistoryEnabled,
 } from './lib/redis-health-history'
 import { startTelemetryHeartbeat, stopTelemetryHeartbeat } from './lib/telemetry-heartbeat'
+import { unwrittenMcpAuditEvents } from './mcp/audit/mcp-audit'
 import { shutdownMcpAnalytics } from './mcp/observability/posthog-mcp'
 
 process.on('unhandledRejection', (reason) => {
@@ -66,6 +68,10 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
           stopBackgroundLoops()
         },
         drain: drainBackgroundTasks,
+        unwritten: () => ({
+          'activity entries': unwrittenActivity(),
+          'MCP audit events': unwrittenMcpAuditEvents(),
+        }),
         releaseOwnership: async (drained) => {
           if (drained) await backgroundLease?.release()
           else backgroundLease?.abandon()

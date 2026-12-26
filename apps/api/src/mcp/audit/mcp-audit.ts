@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 
-import { mcpPolicyRepository } from '@durabull/dal'
+import { type McpAuditRecord, mcpPolicyRepository, uuidv7 } from '@durabull/dal'
 import { MCP_TOOL_ACTIONS } from '../../activity/catalog'
-import { cleanActivityText, errorCode, noteLostActivity } from '../../activity/recorder'
-import { trackBackgroundTask } from '../../lib/background-tasks'
+import { cleanActivityText, MAX_ENTRY_BYTES, noteLostActivity } from '../../activity/recorder'
+import { BatchedWriter, errorCode } from '../../lib/batched-writer'
 
 import {
   mcpAnalyticsContext,
@@ -62,64 +62,94 @@ export function describeMcpChange(
   }
 }
 
-function noteLostChange(input: McpAuditEventInput): void {
-  const organizationId = input.organizationId ?? input.change?.organizationId
-  if (input.change && organizationId) noteLostActivity(organizationId)
+const AUDIT_DROP_LOG_INTERVAL = 100
+let droppedAuditEvents = 0
+
+/** Without the input itself, whose texts have no limit. */
+interface WaitingEvent {
+  record: McpAuditRecord
+  userId: string | null | undefined
+  context: McpAnalyticsContext | undefined
 }
 
-// Of the 10 connections in the pool, so a stuck table does not hold up everything else.
-const MAX_AUDIT_IN_FLIGHT = 2
-const MAX_AUDIT_QUEUE_DEPTH = 1024
-const AUDIT_DROP_LOG_INTERVAL = 100
-let auditInFlight = 0
-let droppedAuditEvents = 0
-const pendingAuditEvents: McpAuditEventInput[] = []
-const auditAnalyticsContexts = new WeakMap<McpAuditEventInput, McpAnalyticsContext>()
+/**
+ * At most 1,000 events of 4 KB wait, so about 4 MB, and two of the 10 connections in the pool
+ * write them, so a stuck table does not hold up everything else. Reads and denied calls cannot
+ * take the places of changes, nor one organization those of all others.
+ */
+const auditEvents = new BatchedWriter<WaitingEvent>({
+  write: (batch) => mcpPolicyRepository.createAuditEvents(batch.map(({ record }) => record)),
+  onFailed: (event, error) => {
+    // The message would quote the row's values.
+    console.error('[mcp-audit] failed to write audit event:', errorCode(error) ?? 'unknown error')
+    reportUnwritten('audit_write_failed', event)
+  },
+  writers: 2,
+  batchSize: 100,
+  places: 1_000,
+  placesPerOwner: 400,
+  ordinaryPlaces: 750,
+  ordinaryPlacesPerOwner: 250,
+})
 
-function dispatchAuditEvent(input: McpAuditEventInput): void {
-  mcpAnalyticsContext.run(auditAnalyticsContexts.get(input), () =>
-    dispatchAuditEventInContext(input)
+/** Audit events that are in memory only, for the log line of a shutdown that had to give up. */
+export function unwrittenMcpAuditEvents(): number {
+  return auditEvents.size
+}
+
+function reportUnwritten(
+  signal: 'audit_write_failed' | 'audit_dropped',
+  { record, userId, context }: WaitingEvent
+): void {
+  const organizationId = record.organizationId ?? record.change?.organizationId
+  if (record.change && organizationId) noteLostActivity(organizationId)
+  mcpAnalyticsContext.run(context, () =>
+    recordMcpTelemetry({
+      signal,
+      toolName: record.toolName,
+      principalId: record.principalId,
+      principalType: record.principalType,
+      userId,
+      organizationId: record.organizationId,
+      correlationId: record.correlationId,
+    })
   )
 }
 
-function dispatchAuditEventInContext(input: McpAuditEventInput): void {
-  auditInFlight += 1
-  // Tracked, so a normal shutdown waits for it. The next one starts before this one counts as
-  // done, so the wait covers the queue too.
-  void trackBackgroundTask(async () => {
-    try {
-      await mcpPolicyRepository.createAuditEvent(input)
-    } catch (error) {
-      noteLostChange(input)
-      // The message would quote the row's values.
-      console.error('[mcp-audit] failed to write audit event:', errorCode(error) ?? 'unknown error')
-      recordMcpTelemetry({
-        signal: 'audit_write_failed',
-        toolName: input.toolName,
-        principalId: input.principalId,
-        principalType: input.principalType,
-        userId: input.userId,
-        organizationId: input.organizationId,
-        correlationId: input.correlationId,
-      })
-    } finally {
-      auditInFlight -= 1
-      flushPendingAuditEvents()
+/** What is stored. The caller chooses the request id, the connection, the queue and the item. */
+function toRecord(input: McpAuditEventInput): McpAuditRecord {
+  const id = uuidv7()
+  const createdAt = new Date()
+  const fit = (maxLength: number, maxScopes: number): McpAuditRecord => {
+    const text = (value: unknown) => cleanActivityText(value, maxLength)
+    const { change } = input
+    return {
+      id,
+      createdAt,
+      correlationId: text(input.correlationId) ?? '',
+      principalType: input.principalType,
+      principalId: text(input.principalId) ?? '',
+      organizationId: text(input.organizationId),
+      connectionId: text(input.connectionId),
+      toolName: text(input.toolName) ?? '',
+      requiredScopes: input.requiredScopes.slice(0, maxScopes).map((scope) => text(scope) ?? ''),
+      granted: input.granted,
+      denialReason: text(input.denialReason),
+      inputHash: text(input.inputHash),
+      responseClass: input.responseClass,
+      change: change && {
+        oauthClientId: text(change.oauthClientId),
+        queueName: text(change.queueName),
+        targetId: text(change.targetId),
+        organizationId: text(change.organizationId),
+      },
     }
-  })
-}
-
-function flushPendingAuditEvents(): void {
-  while (auditInFlight < MAX_AUDIT_IN_FLIGHT && pendingAuditEvents.length > 0) {
-    const next = pendingAuditEvents.shift()
-    if (!next) break
-    dispatchAuditEvent(next)
   }
+  const record = fit(200, 20)
+  return Buffer.byteLength(JSON.stringify(record)) <= MAX_ENTRY_BYTES ? record : fit(40, 8)
 }
 
 export function writeMcpAuditEventNonBlocking(input: McpAuditEventInput): void {
-  const context = mcpAnalyticsContext.getStore()
-  if (context) auditAnalyticsContexts.set(input, context)
   if (input.responseClass === 'policy_denied') {
     recordMcpTelemetry({
       signal: 'policy_denied',
@@ -143,33 +173,18 @@ export function writeMcpAuditEventNonBlocking(input: McpAuditEventInput): void {
     })
   }
 
-  if (auditInFlight < MAX_AUDIT_IN_FLIGHT && pendingAuditEvents.length === 0) {
-    dispatchAuditEvent(input)
-    return
-  }
+  const record = toRecord(input)
+  const event = { record, userId: input.userId, context: mcpAnalyticsContext.getStore() }
+  const owner = record.organizationId ?? record.change?.organizationId ?? record.principalId
+  if (auditEvents.add(event, owner, !record.change || !record.granted)) return
 
-  if (pendingAuditEvents.length >= MAX_AUDIT_QUEUE_DEPTH) {
-    droppedAuditEvents += 1
-    noteLostChange(input)
-    recordMcpTelemetry({
-      signal: 'audit_dropped',
-      toolName: input.toolName,
-      principalId: input.principalId,
-      principalType: input.principalType,
-      userId: input.userId,
-      organizationId: input.organizationId,
-      correlationId: input.correlationId,
-    })
-    if (droppedAuditEvents === 1 || droppedAuditEvents % AUDIT_DROP_LOG_INTERVAL === 0) {
-      console.warn(
-        `[mcp-audit] dropping audit events due to backpressure (dropped=${droppedAuditEvents}, inFlight=${auditInFlight}, queued=${pendingAuditEvents.length})`
-      )
-    }
-    return
+  droppedAuditEvents += 1
+  reportUnwritten('audit_dropped', event)
+  if (droppedAuditEvents === 1 || droppedAuditEvents % AUDIT_DROP_LOG_INTERVAL === 0) {
+    console.warn(
+      `[mcp-audit] dropping audit events due to backpressure (dropped=${droppedAuditEvents}, waiting=${auditEvents.size})`
+    )
   }
-
-  pendingAuditEvents.push(input)
-  flushPendingAuditEvents()
 }
 
 function stableStringify(value: unknown, depth = 0): string {

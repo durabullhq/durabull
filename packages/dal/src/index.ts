@@ -285,7 +285,7 @@ export {
 } from './repositories/linear-issue-resolution'
 export { linearJobIssueRepository } from './repositories/linear-job-issue'
 export { linearOauthStateRepository } from './repositories/linear-oauth-state'
-export { mcpPolicyRepository } from './repositories/mcp-policy'
+export { type McpAuditRecord, mcpPolicyRepository } from './repositories/mcp-policy'
 export { pendingWorkRepository } from './repositories/pending-work'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'

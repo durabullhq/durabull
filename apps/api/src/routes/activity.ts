@@ -7,11 +7,12 @@ import {
   ACTIVITY_CATEGORIES,
   ACTIVITY_CATEGORY_KEYS,
   activityLabel,
+  FREQUENT_ENTRIES_PER_HOUR,
   MCP_TOOL_ACTIONS,
+  ROUTINE_ENTRIES_PER_HOUR,
 } from '../activity/catalog'
 import { csvRow, describeDetail } from '../activity/csv'
 import { describeActivity } from '../activity/middleware'
-import { ENTRIES_PER_HOUR, ROUTINE_ENTRIES_PER_HOUR } from '../activity/recorder'
 import { activityCutoff, getActivityRetentionDays } from '../activity/retention'
 import { requireFeature } from '../billing/entitlements'
 import { isAuthlessMode } from '../lib/authless'
@@ -119,7 +120,7 @@ const app = new Hono()
         nextCursor: entries.length > PAGE_SIZE ? (page.at(-1)?.id ?? null) : null,
         retentionDays: getActivityRetentionDays(),
         routineEntriesPerHour: ROUTINE_ENTRIES_PER_HOUR,
-        entriesPerHour: ENTRIES_PER_HOUR,
+        frequentEntriesPerHour: FREQUENT_ENTRIES_PER_HOUR,
         maxExportEntries: MAX_EXPORT_ENTRIES,
       })
     }

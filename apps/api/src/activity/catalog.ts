@@ -1,7 +1,13 @@
+/** Actions a person repeats for many jobs or incidents, and attempts that were refused. */
+export const ROUTINE_ENTRIES_PER_HOUR = 200
+/** Settings that can be changed back. Far above what a person does, so only a script gets here. */
+export const FREQUENT_ENTRIES_PER_HOUR = 2_000
+
 /**
  * Everything the activity log can contain. The part before the dot is the category that people
- * filter by. `routine` marks frequent actions that destroy nothing: they have a lower hourly
- * limit per person than the rest (see `recorder.ts`).
+ * filter by. `perHour` is for frequent actions that destroy nothing: that many are listed one by
+ * one per person and hour, and further ones are only counted. Everything else is always listed:
+ * deletions, purges, the team, secrets, connections and billing.
  */
 export const ACTIVITY_ACTIONS = {
   'connection.created': { label: 'Added connection' },
@@ -10,39 +16,51 @@ export const ACTIVITY_ACTIONS = {
   'connection.url_viewed': { label: 'Opened connection with its Redis URL' },
   'redis_key.deleted': { label: 'Deleted Redis key' },
 
-  'queue.paused': { label: 'Paused queue' },
-  'queue.resumed': { label: 'Resumed queue' },
-  'queue.flow_controls_updated': { label: 'Changed flow controls' },
-  'queue.rate_limit_cleared': { label: 'Cleared rate limit window' },
+  'queue.paused': { label: 'Paused queue', perHour: FREQUENT_ENTRIES_PER_HOUR },
+  'queue.resumed': { label: 'Resumed queue', perHour: FREQUENT_ENTRIES_PER_HOUR },
+  'queue.flow_controls_updated': {
+    label: 'Changed flow controls',
+    perHour: FREQUENT_ENTRIES_PER_HOUR,
+  },
+  'queue.rate_limit_cleared': {
+    label: 'Cleared rate limit window',
+    perHour: FREQUENT_ENTRIES_PER_HOUR,
+  },
   'queue.cleaned': { label: 'Cleaned jobs from queue' },
   'queue.purged': { label: 'Purged queue' },
   'queue.obliterated': { label: 'Deleted queue with all its jobs' },
   'queue.deleted': { label: 'Deleted empty queue' },
 
-  'job.added': { label: 'Added job', routine: true },
-  'job.retried': { label: 'Retried jobs', routine: true },
-  'job.promoted': { label: 'Ran delayed jobs now', routine: true },
-  'job.data_updated': { label: 'Changed job data' },
+  'job.added': { label: 'Added job', perHour: ROUTINE_ENTRIES_PER_HOUR },
+  'job.retried': { label: 'Retried jobs', perHour: ROUTINE_ENTRIES_PER_HOUR },
+  'job.promoted': { label: 'Ran delayed jobs now', perHour: ROUTINE_ENTRIES_PER_HOUR },
+  'job.data_updated': { label: 'Changed job data', perHour: FREQUENT_ENTRIES_PER_HOUR },
   'job.removed': { label: 'Removed jobs' },
   'job.logs_cleared': { label: 'Cleared job logs' },
   'job.stacktraces_cleared': { label: 'Cleared job stack traces' },
 
-  'scheduler.created': { label: 'Created scheduler' },
-  'scheduler.updated': { label: 'Changed scheduler' },
+  'scheduler.created': { label: 'Created scheduler', perHour: FREQUENT_ENTRIES_PER_HOUR },
+  'scheduler.updated': { label: 'Changed scheduler', perHour: FREQUENT_ENTRIES_PER_HOUR },
   'scheduler.deleted': { label: 'Deleted scheduler' },
 
-  'alert.rule_created': { label: 'Created alert rule' },
-  'alert.rule_updated': { label: 'Changed alert rule' },
+  'alert.rule_created': { label: 'Created alert rule', perHour: FREQUENT_ENTRIES_PER_HOUR },
+  'alert.rule_updated': { label: 'Changed alert rule', perHour: FREQUENT_ENTRIES_PER_HOUR },
   'alert.rule_deleted': { label: 'Deleted alert rule' },
-  'alert.rule_snoozed': { label: 'Snoozed alert rule' },
-  'alert.rule_unsnoozed': { label: 'Ended alert rule snooze' },
+  'alert.rule_snoozed': { label: 'Snoozed alert rule', perHour: FREQUENT_ENTRIES_PER_HOUR },
+  'alert.rule_unsnoozed': { label: 'Ended alert rule snooze', perHour: FREQUENT_ENTRIES_PER_HOUR },
   'alert.destination_created': { label: 'Added alert destination' },
   'alert.destination_updated': { label: 'Changed alert destination' },
   'alert.destination_deleted': { label: 'Deleted alert destination' },
-  'alert.incident_acknowledged': { label: 'Acknowledged incident', routine: true },
-  'alert.incident_unacknowledged': { label: 'Removed acknowledgement', routine: true },
-  'alert.incident_resolved': { label: 'Resolved incidents', routine: true },
-  'alert.delivery_retried': { label: 'Sent alert again', routine: true },
+  'alert.incident_acknowledged': {
+    label: 'Acknowledged incident',
+    perHour: ROUTINE_ENTRIES_PER_HOUR,
+  },
+  'alert.incident_unacknowledged': {
+    label: 'Removed acknowledgement',
+    perHour: ROUTINE_ENTRIES_PER_HOUR,
+  },
+  'alert.incident_resolved': { label: 'Resolved incidents', perHour: ROUTINE_ENTRIES_PER_HOUR },
+  'alert.delivery_retried': { label: 'Sent alert again', perHour: ROUTINE_ENTRIES_PER_HOUR },
 
   'integration.linear_connected': { label: 'Connected Linear' },
   'integration.linear_updated': { label: 'Changed Linear settings' },
@@ -79,7 +97,7 @@ export const ACTIVITY_ACTIONS = {
   'activity.lost': { label: 'Actions that could not be recorded' },
   /** What a changing route without an entry below is recorded as. */
   'other.changed': { label: 'Made a change' },
-} as const satisfies Record<string, { label: string; routine?: true }>
+} as const satisfies Record<string, { label: string; perHour?: number }>
 
 export type ActivityAction = keyof typeof ACTIVITY_ACTIONS
 
@@ -114,8 +132,19 @@ export const MCP_TOOL_ACTIONS: Record<string, ActivityAction> = {
   unsnooze_alert_rule: 'alert.rule_unsnoozed',
 }
 
+const perHour = (action: ActivityAction): number | null => {
+  const definition = ACTIVITY_ACTIONS[action]
+  return 'perHour' in definition ? definition.perHour : null
+}
+
 export function isRoutine(action: ActivityAction): boolean {
-  return 'routine' in ACTIVITY_ACTIONS[action]
+  return perHour(action) === ROUTINE_ENTRIES_PER_HOUR
+}
+
+/** How many a person gets listed one by one in an hour. Null for actions that always are. */
+export function entriesPerHour(action: ActivityAction, refused: boolean): number | null {
+  // A refused attempt changed nothing, and anyone in the organization can repeat it.
+  return refused ? ROUTINE_ENTRIES_PER_HOUR : perHour(action)
 }
 
 /** Unknown names can come from a newer release after a rollback; show them rather than hide them. */

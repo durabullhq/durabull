@@ -312,82 +312,93 @@ export const mcpPolicyRepository = {
     return rows.length > 0
   },
 
-  async createAuditEvent(input: {
-    correlationId: string
-    principalType: McpPrincipalType
-    principalId: string
-    organizationId?: string | null
-    connectionId?: string | null
-    toolName: string
-    requiredScopes: string[]
-    granted: boolean
-    denialReason?: string | null
-    inputHash?: string | null
-    responseClass?: string | null
-    /** Set for tools that change something: what the organization's activity log shows. */
-    change?: {
-      oauthClientId: string | null
-      queueName: string | null
-      targetId: string | null
-      /** The connection's organization, when the caller's access to it was already checked. */
-      organizationId?: string | null
-    }
-  }) {
+  /** Writes many events, of any organizations, in one statement. */
+  async createAuditEvents(events: McpAuditRecord[]): Promise<void> {
+    if (events.length === 0) return
     const db = await getDb()
-    const now = new Date()
-    const { change } = input
-    // Looked up inside the insert, so naming a change costs no extra round trip.
-    const name = (query: SQL) => sql<string>`(${query} LIMIT 1)`
-    const actor =
-      input.principalType === 'service_account'
-        ? sql`SELECT ${mcpServiceAccount.name} FROM ${mcpServiceAccount} WHERE ${mcpServiceAccount.id}::text = ${input.principalId}`
-        : sql`SELECT ${user.name} FROM ${user} WHERE ${user.id} = ${input.principalId}`
-    // People use MCP without an active organization. Theirs is the connection's, if they are a
-    // member there: the connection id came from the caller.
-    const organizationId =
-      input.organizationId ??
-      change?.organizationId ??
-      (change && input.connectionId && input.principalType === 'delegated_user'
-        ? name(
-            sql`SELECT ${redisConnection.organizationId} FROM ${redisConnection} JOIN ${member} ON ${member.organizationId} = ${redisConnection.organizationId} AND ${member.userId} = ${input.principalId} WHERE ${redisConnection.id}::text = ${input.connectionId}`
-          )
-        : null)
-    const [record] = await db
+    await db
       .insert(mcpAuditEvent)
-      .values({
-        id: uuidv7(),
-        createdAt: now,
-        updatedAt: now,
-        correlationId: input.correlationId,
-        principalType: input.principalType,
-        principalId: input.principalId,
-        organizationId,
-        connectionId: input.connectionId ?? null,
-        toolName: input.toolName,
-        requiredScopes: input.requiredScopes.join(' '),
-        granted: input.granted,
-        denialReason: input.denialReason ?? null,
-        inputHash: input.inputHash ?? null,
-        responseClass: input.responseClass ?? null,
-        ...(change && {
-          // Never null: it also marks the row as a change.
-          actorName: sql<string>`coalesce(${name(actor)}, '')`,
-          clientName: change.oauthClientId
-            ? name(
-                sql`SELECT ${oauthApplication.name} FROM ${oauthApplication} WHERE ${oauthApplication.clientId} = ${change.oauthClientId}`
-              )
-            : null,
-          connectionName:
-            input.connectionId && organizationId
-              ? name(
-                  sql`SELECT ${redisConnection.name} FROM ${redisConnection} WHERE ${redisConnection.id}::text = ${input.connectionId} AND ${redisConnection.organizationId} = ${organizationId}`
-                )
-              : null,
-          queueName: change.queueName,
-          targetId: change.targetId,
-        }),
-      })
-      .returning()
-    return record
+      .values(events.map(auditEventRow))
+      // A repeated write whose first attempt did arrive.
+      .onConflictDoNothing()
   },
+}
+
+export interface McpAuditRecord {
+  id: string
+  createdAt: Date
+  correlationId: string
+  principalType: McpPrincipalType
+  principalId: string
+  organizationId?: string | null
+  connectionId?: string | null
+  toolName: string
+  requiredScopes: string[]
+  granted: boolean
+  denialReason?: string | null
+  inputHash?: string | null
+  responseClass?: string | null
+  /** Set for tools that change something: what the organization's activity log shows. */
+  change?: {
+    oauthClientId: string | null
+    queueName: string | null
+    targetId: string | null
+    /** The connection's organization, when the caller's access to it was already checked. */
+    organizationId?: string | null
+  }
+}
+
+function auditEventRow(input: McpAuditRecord) {
+  const { change } = input
+  // Looked up inside the insert, so naming a change costs no extra round trip.
+  const first = (query: SQL) => sql<string>`(${query} LIMIT 1)`
+  // People and AI clients choose their own names.
+  const name = (query: SQL) => sql<string>`left(${first(query)}, 200)`
+  const actor =
+    input.principalType === 'service_account'
+      ? sql`SELECT ${mcpServiceAccount.name} FROM ${mcpServiceAccount} WHERE ${mcpServiceAccount.id}::text = ${input.principalId}`
+      : sql`SELECT ${user.name} FROM ${user} WHERE ${user.id} = ${input.principalId}`
+  // People use MCP without an active organization. Theirs is the connection's, if they are a
+  // member there: the connection id came from the caller.
+  const organizationId =
+    input.organizationId ??
+    change?.organizationId ??
+    (change && input.connectionId && input.principalType === 'delegated_user'
+      ? first(
+          sql`SELECT ${redisConnection.organizationId} FROM ${redisConnection} JOIN ${member} ON ${member.organizationId} = ${redisConnection.organizationId} AND ${member.userId} = ${input.principalId} WHERE ${redisConnection.id}::text = ${input.connectionId}`
+        )
+      : null)
+  return {
+    id: input.id,
+    createdAt: input.createdAt,
+    updatedAt: input.createdAt,
+    correlationId: input.correlationId,
+    principalType: input.principalType,
+    principalId: input.principalId,
+    organizationId,
+    connectionId: input.connectionId ?? null,
+    toolName: input.toolName,
+    requiredScopes: input.requiredScopes.join(' '),
+    granted: input.granted,
+    denialReason: input.denialReason ?? null,
+    inputHash: input.inputHash ?? null,
+    responseClass: input.responseClass ?? null,
+    ...(change && {
+      // Never null: it also marks the row as a change.
+      actorName: sql<string>`coalesce(${name(actor)}, '')`,
+      clientName: change.oauthClientId
+        ? name(
+            sql`SELECT ${oauthApplication.name} FROM ${oauthApplication} WHERE ${oauthApplication.clientId} = ${change.oauthClientId}`
+          )
+        : null,
+      connectionName:
+        input.connectionId && organizationId
+          ? name(
+              sql`SELECT ${redisConnection.name} FROM ${redisConnection} WHERE ${redisConnection.id}::text = ${input.connectionId} AND ${redisConnection.organizationId} = ${organizationId}`
+            )
+          : null,
+      queueName: change.queueName,
+      targetId: change.targetId,
+    }),
+  }
 }

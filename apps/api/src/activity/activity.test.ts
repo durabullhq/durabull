@@ -28,24 +28,30 @@ import { setBillingConfigForTests } from '../billing/config'
 import { invalidateEntitlementCache } from '../billing/entitlements'
 import { drainBackgroundTasks, setBackgroundOwner } from '../lib/background-tasks'
 import * as realRedis from '../lib/redis'
-import { describeMcpChange, writeMcpAuditEventNonBlocking } from '../mcp/audit/mcp-audit'
+import {
+  describeMcpChange,
+  unwrittenMcpAuditEvents,
+  writeMcpAuditEventNonBlocking,
+} from '../mcp/audit/mcp-audit'
 import {
   ACTIVITY_ACTIONS,
   ACTIVITY_CATEGORIES,
+  entriesPerHour,
+  FREQUENT_ENTRIES_PER_HOUR,
   MCP_TOOL_ACTIONS,
   RECORDED_AUTH_ACTIONS,
   RECORDED_ROUTES,
+  ROUTINE_ENTRIES_PER_HOUR,
   UNRECORDED_AUTH_ACTIONS,
   UNRECORDED_ROUTES,
 } from './catalog'
 import { csvCell } from './csv'
 import {
   type ActivityInput,
-  ENTRIES_PER_HOUR,
   noteLostActivity,
-  ROUTINE_ENTRIES_PER_HOUR,
   recordActivity,
   resetActivityRecorderForTests,
+  unwrittenActivity,
 } from './recorder'
 import { getActivityRetentionDays, pruneActivity } from './retention'
 
@@ -685,7 +691,7 @@ describe('team changes', () => {
       code: '57014',
     })
     const log = spyOn(console, 'error').mockImplementation(() => {})
-    const write = spyOn(mcpPolicyRepository, 'createAuditEvent').mockRejectedValue(failure)
+    const write = spyOn(mcpPolicyRepository, 'createAuditEvents').mockRejectedValue(failure)
     const db = await getDb()
     const select = db.select.bind(db) as () => { from: (table: unknown) => unknown }
     const find = spyOn(db, 'select').mockImplementation((() => ({
@@ -766,6 +772,7 @@ describe('team changes', () => {
 describe('the recorder', () => {
   it('does not fail, slow down or hide an action when the log cannot be written', async () => {
     const write = spyOn(activityRepository, 'record').mockRejectedValue(new Error('disk full'))
+    const count = spyOn(activityRepository, 'addToCounts').mockRejectedValue(new Error('disk full'))
     const log = spyOn(console, 'error').mockImplementation(() => {})
     try {
       queue.pause = async () => {}
@@ -779,16 +786,20 @@ describe('the recorder', () => {
       expect(Date.now() - started).toBeLessThan(900)
       await drainBackgroundTasks()
       expect(write).toHaveBeenCalledTimes(2)
+      // Not written, but still known.
+      expect(unwrittenActivity()).toBe(1)
     } finally {
       write.mockRestore()
+      count.mockRestore()
       log.mockRestore()
     }
     recordActivity(entry())
     await drainBackgroundTasks()
     expect(await stored()).toMatchObject([
-      { action: 'queue.purged' },
       { action: 'activity.lost', source: 'system', count: 1 },
+      { action: 'queue.purged' },
     ])
+    expect(unwrittenActivity()).toBe(0)
   })
 
   it('bounds waiting writes and counts the rest', async () => {
@@ -801,12 +812,12 @@ describe('the recorder', () => {
       await gate
       return record(values)
     })
-    for (let i = 0; i < 250; i++) recordActivity(entry())
+    for (let i = 0; i < 350; i++) recordActivity(entry())
     release()
     await drainBackgroundTasks()
     write.mockRestore()
     const rows = await stored()
-    expect(rows.filter((row) => row.action === 'queue.purged')).toHaveLength(200)
+    expect(rows.filter((row) => row.action === 'queue.purged')).toHaveLength(300)
     const lost = rows.filter((row) => row.action === 'activity.lost')
     expect(lost.reduce((sum, row) => sum + (row.count ?? 0), 0)).toBe(50)
   })
@@ -824,42 +835,46 @@ describe('the recorder', () => {
       running--
     }
     const record = spyOn(activityRepository, 'record').mockImplementation(stuck)
-    const audit = spyOn(mcpPolicyRepository, 'createAuditEvent').mockImplementation(
-      stuck as unknown as typeof mcpPolicyRepository.createAuditEvent
-    )
-    for (let i = 0; i < 25; i++) {
-      recordActivity(entry())
-      writeMcpAuditEventNonBlocking({
-        correlationId: 'c',
-        principalType: 'delegated_user',
-        principalId: 'p',
-        toolName: 'pause_queue',
-        requiredScopes: [],
-        granted: true,
-      })
+    const count = spyOn(activityRepository, 'addToCounts').mockImplementation(stuck)
+    const audit = spyOn(mcpPolicyRepository, 'createAuditEvents').mockImplementation(stuck)
+    for (let i = 0; i < 1_000; i++) {
+      recordActivity(entry({ action: i % 2 ? 'job.retried' : 'queue.purged' }))
+      mcpCall({ organizationId: `org-${i % 5}` })
     }
+    const drained = drainBackgroundTasks()
     await new Promise((resolve) => setTimeout(resolve, 20))
     release()
-    await drainBackgroundTasks()
-    const written = [record.mock.calls.length, audit.mock.calls.length]
+    await drained
     record.mockRestore()
+    count.mockRestore()
     audit.mockRestore()
     expect(most).toBe(4)
-    expect(written).toEqual([25, 25])
   })
 
-  it('has a high hourly limit for every other action too', async () => {
-    const record = spyOn(activityRepository, 'record').mockResolvedValue(undefined)
-    const summarize = spyOn(activityRepository, 'addToSummary').mockResolvedValue(undefined)
-    for (let i = 0; i < ENTRIES_PER_HOUR + 5; i++) {
-      recordActivity(entry({ action: i % 2 ? 'queue.paused' : 'queue.purged' }))
-      if (i % 100 === 0) await drainBackgroundTasks()
-    }
-    await drainBackgroundTasks()
-    const calls = [record.mock.calls.length, summarize.mock.calls.length]
-    record.mockRestore()
-    summarize.mockRestore()
-    expect(calls).toEqual([ENTRIES_PER_HOUR, 5])
+  it('never folds away what destroys something or concerns people, secrets or money', () => {
+    const limited = Object.keys(ACTIVITY_ACTIONS).filter(
+      (action) => entriesPerHour(action as keyof typeof ACTIVITY_ACTIONS, false) !== null
+    )
+    expect(limited).toEqual([
+      'queue.paused',
+      'queue.resumed',
+      'queue.flow_controls_updated',
+      'queue.rate_limit_cleared',
+      'job.added',
+      'job.retried',
+      'job.promoted',
+      'job.data_updated',
+      'scheduler.created',
+      'scheduler.updated',
+      'alert.rule_created',
+      'alert.rule_updated',
+      'alert.rule_snoozed',
+      'alert.rule_unsnoozed',
+      'alert.incident_acknowledged',
+      'alert.incident_unacknowledged',
+      'alert.incident_resolved',
+      'alert.delivery_retried',
+    ])
   })
 
   it('finishes writes on a normal shutdown', async () => {
@@ -883,6 +898,7 @@ describe('the recorder', () => {
     expect(rows.find((row) => row.action === 'activity.limited')).toMatchObject({
       count: extra,
       actorName: 'owner',
+      targetName: 'Retried jobs',
     })
     expect(rows.some((row) => row.action === 'queue.purged')).toBe(true)
   })
@@ -912,6 +928,196 @@ describe('the recorder', () => {
     mutableEnv.DURABULL_AUTHLESS = false
     await drainBackgroundTasks()
     expect(await stored()).toEqual([])
+  })
+})
+
+/** Makes every insert into the two log tables take this long, like a slow or distant database. */
+async function slowInserts(ms: number) {
+  const db = await getDb()
+  const insert = db.insert.bind(db) as unknown as (table: unknown) => {
+    values: (values: unknown) => { then: (...args: unknown[]) => unknown }
+  }
+  let statements = 0
+  let running = 0
+  let most = 0
+  const spy = spyOn(db, 'insert').mockImplementation(((table: unknown) => {
+    const builder = insert(table)
+    if (table !== organizationActivity && table !== mcpAuditEvent) return builder
+    const values = builder.values.bind(builder)
+    builder.values = (rows) => {
+      const query = values(rows)
+      const run = query.then.bind(query)
+      // biome-ignore lint/suspicious/noThenProperty: a drizzle query runs when it is awaited
+      query.then = (done, failed) => {
+        statements++
+        most = Math.max(most, ++running)
+        return new Promise((resolve) => setTimeout(resolve, ms))
+          .then(() => new Promise((resolve, reject) => run(resolve, reject)))
+          .finally(() => running--)
+          .then(done as () => unknown, failed as () => unknown)
+      }
+      return query
+    }
+    return builder
+  }) as unknown as typeof db.insert)
+  return {
+    statements: () => statements,
+    most: () => most,
+    restore: () => spy.mockRestore(),
+  }
+}
+
+const mcpCall = (values: Partial<Parameters<typeof writeMcpAuditEventNonBlocking>[0]> = {}) =>
+  writeMcpAuditEventNonBlocking({
+    correlationId: 'c',
+    principalType: 'delegated_user',
+    principalId: userIds.owner,
+    organizationId: ORG,
+    toolName: 'get_queue',
+    requiredScopes: [],
+    granted: true,
+    responseClass: 'success',
+    ...values,
+  })
+const mcpChange = { oauthClientId: null, queueName: 'email', targetId: null, organizationId: ORG }
+const total = (rows: Awaited<ReturnType<typeof stored>>, action: string) =>
+  rows.filter((row) => row.action === action).reduce((sum, row) => sum + (row.count ?? 0), 0)
+
+describe('the recorder under load', () => {
+  it('accounts for every one of 600 requests with 50 open at a time', async () => {
+    const slow = await slowInserts(40)
+    let sent = 0
+    const client = async () => {
+      while (sent++ < 600) {
+        const response = await app.request(`/api/c/${connectionId}/queues/email/pause`, {
+          method: 'POST',
+          headers: { cookie: cookies.member },
+        })
+        await response.text()
+      }
+    }
+    await Promise.all(Array.from({ length: 50 }, client))
+    await drainBackgroundTasks()
+    slow.restore()
+    const rows = await stored()
+    expect(total(rows, 'activity.lost')).toBe(0)
+    const listed = rows.filter((row) => row.action === 'queue.paused').length
+    expect(listed + total(rows, 'activity.limited')).toBe(600)
+    // Entries that wait together are written together.
+    expect(slow.statements()).toBeLessThan(120)
+  }, 60_000)
+
+  it.each([
+    ['of another organization', OTHER_ORG],
+    ['of the same organization', ORG],
+  ])('keeps a change although refused requests %s fill the queue', async (_name, noisy) => {
+    const slow = await slowInserts(100)
+    for (let i = 0; i < 1_500; i++) {
+      recordActivity(
+        entry({
+          organizationId: noisy,
+          outcome: 'refused',
+          // Several people, each within their own hourly limit.
+          actor: { id: `noisy-${i % 10}`, name: 'Noisy' },
+        })
+      )
+    }
+    recordActivity(entry({ queueName: 'important' }))
+    await drainBackgroundTasks()
+    slow.restore()
+    const rows = await stored()
+    expect(rows.filter((row) => row.queueName === 'important')).toHaveLength(1)
+    // What found no place is counted, not lost.
+    const noise = await stored(noisy)
+    expect(total(noise, 'activity.lost')).toBe(0)
+    const listed = noise.filter((row) => row.outcome === 'refused').length
+    expect(listed + total(noise, 'activity.limited')).toBe(1_500)
+  })
+
+  it('gives each organization its own share of the waiting places', async () => {
+    const slow = await slowInserts(20)
+    for (let i = 0; i < 2_000; i++) recordActivity(entry({ organizationId: OTHER_ORG }))
+    recordActivity(entry())
+    await drainBackgroundTasks()
+    slow.restore()
+    expect((await stored()).map((row) => row.action)).toEqual(['queue.purged'])
+    const noisy = await stored(OTHER_ORG)
+    const written = noisy.filter((row) => row.action === 'queue.purged').length
+    expect(written).toBeGreaterThanOrEqual(200)
+    expect(written + total(noisy, 'activity.lost')).toBe(2_000)
+  })
+
+  it('writes a full MCP audit queue within a shutdown on a slow database', async () => {
+    const slow = await slowInserts(200)
+    for (let i = 0; i < 1_000; i++) {
+      const organizationId = `org-${i % 5}`
+      const change = { ...mcpChange, organizationId }
+      mcpCall({ organizationId, ...(i % 5 > 2 && { toolName: 'pause_queue', change }) })
+    }
+    expect(unwrittenMcpAuditEvents()).toBe(1_000)
+    await drainBackgroundTasks(3_000)
+    slow.restore()
+    const rows = await (await getDb()).select().from(mcpAuditEvent)
+    expect(rows).toHaveLength(1_000)
+  })
+
+  it('keeps an MCP change although reads fill the audit queue', async () => {
+    const slow = await slowInserts(20)
+    for (let i = 0; i < 3_000; i++)
+      mcpCall({ principalId: `person-${i % 50}`, organizationId: i % 2 ? ORG : OTHER_ORG })
+    mcpCall({ toolName: 'pause_queue', change: mcpChange })
+    await drainBackgroundTasks()
+    slow.restore()
+    const { body } = await call('owner', 'GET', '/api/activity')
+    expect(body.entries).toMatchObject([{ source: 'mcp', action: 'queue.paused' }])
+  })
+
+  it('still lists a purge and a removal by someone who paused 2,000 queues', async () => {
+    for (let i = 0; i < FREQUENT_ENTRIES_PER_HOUR + 100; i++) {
+      recordActivity(entry({ action: 'queue.paused' }))
+      if (i % 100 === 0) await drainBackgroundTasks()
+    }
+    for (const action of ['queue.purged', 'team.member_removed'] as const) {
+      recordActivity(entry({ action, targetName: 'last' }))
+    }
+    await drainBackgroundTasks()
+    const rows = await stored()
+    expect(rows.filter((row) => row.targetName === 'last').map((row) => row.action)).toEqual([
+      'queue.purged',
+      'team.member_removed',
+    ])
+    expect(total(rows, 'activity.limited')).toBe(100)
+  }, 60_000)
+
+  it('stores a small entry whatever the source hands it', async () => {
+    const long = '😀'.repeat(20_000)
+    const many = Array.from({ length: 10_000 }, (_, i) => `${i}-${long.slice(0, 200)}`)
+    recordActivity(
+      entry({
+        source: 'slack',
+        actor: { id: long, name: long },
+        connectionId: long,
+        connectionName: long,
+        queueName: long,
+        targetId: long,
+        targetName: long,
+        detail: { from: long, to: long, changed: many, statuses: many, failed: 3 },
+      })
+    )
+    mcpCall({
+      correlationId: long,
+      toolName: long,
+      connectionId: long,
+      denialReason: long,
+      requiredScopes: many,
+      change: { ...mcpChange, queueName: long, targetId: long },
+    })
+    await drainBackgroundTasks()
+    const [row] = await stored()
+    expect(row.detail).toMatchObject({ failed: 3 })
+    expect(Buffer.byteLength(JSON.stringify(row))).toBeLessThan(4_500)
+    const [audit] = await (await getDb()).select().from(mcpAuditEvent)
+    expect(Buffer.byteLength(JSON.stringify(audit))).toBeLessThan(4_500)
   })
 })
 
@@ -945,16 +1151,19 @@ describe('the activity API', () => {
     const change = { oauthClientId: null, queueName: 'email', targetId: null }
     recordActivity(entry())
     await drainBackgroundTasks()
-    await mcpPolicyRepository.createAuditEvent({ ...audit, toolName: 'pause_queue', change })
-    // Reads stay out, and so does a connection of an organization the person is not in.
-    await mcpPolicyRepository.createAuditEvent({ ...audit, toolName: 'get_queue' })
-    await mcpPolicyRepository.createAuditEvent({
-      ...audit,
-      toolName: 'pause_queue',
-      connectionId: foreignConnectionId,
-      granted: false,
-      change,
-    })
+    const event = () => ({ ...audit, id: uuidv7(), createdAt: new Date() })
+    await mcpPolicyRepository.createAuditEvents([
+      { ...event(), toolName: 'pause_queue', change },
+      // Reads stay out, and so does a connection of an organization the person is not in.
+      { ...event(), toolName: 'get_queue' },
+      {
+        ...event(),
+        toolName: 'pause_queue',
+        connectionId: foreignConnectionId,
+        granted: false,
+        change,
+      },
+    ])
     const { entries } = (await call('owner', 'GET', '/api/activity')).body
     expect(entries).toMatchObject([
       {

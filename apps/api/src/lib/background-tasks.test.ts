@@ -123,3 +123,21 @@ test('graceful shutdown still closes the database when a background task never s
   await hungTask
   await drainBackgroundTasks()
 })
+
+test('a shutdown says how much could not be written', async () => {
+  const warnings: string[] = []
+  await runGracefulShutdown({
+    stopLoops: () => {},
+    drain: async () => {
+      throw new Error('Timed out')
+    },
+    unwritten: () => ({ 'activity entries': 7, 'MCP audit events': 0 }),
+    shutdownAnalytics: async () => {},
+    closeDb: async () => {},
+    log: () => {},
+    warn: (message) => warnings.push(message),
+  })
+  expect(warnings.filter((line) => line.includes('Lost'))).toEqual([
+    '[shutdown] Lost 7 activity entries that could not be written in time.',
+  ])
+})

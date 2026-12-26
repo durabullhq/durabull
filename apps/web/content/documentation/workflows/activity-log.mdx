@@ -59,14 +59,25 @@ deleted. Deleting the organization deletes its entries.
 
 ## Limits
 
-- After 200 routine actions by one person within an hour (added, retried or started jobs, incident
-  updates, and refused attempts), further ones are counted in a single entry. Deletions, purges, pauses
-  and changed settings are listed one by one up to 2,000 per person and hour, then counted too.
+- Actions that are repeated often are listed one by one up to an hourly limit per person **and action**.
+  Further ones are counted in one entry that names the action. The limit is 200 for added, retried or
+  started jobs, incident updates, alerts sent again, and refused attempts of any kind. It is 2,000 for
+  pausing and resuming, flow controls, changed job data, and creating or changing schedulers and alert rules.
+- Everything else has no such limit: deletions, purges, removed jobs, team changes, connections and
+  their secrets, service accounts, integrations and billing.
+- One entry holds at most 4 KB. Names are cut at 200 characters, and shorter in the rare entry that would
+  still be larger.
 - Changes over MCP are listed one by one too, within the
   [MCP rate limits](/documentation/integrations/mcp-server#safety-controls).
-- Recording never blocks or fails the action itself. If the database is unreachable for longer than a
-  moment, entries can be missing. Durabull adds one that says how many as soon as it can write again. It keeps
-  that number in memory only, so it is lost if Durabull restarts first.
+- Recording never blocks or fails the action itself. Entries wait in memory for a moment and are written
+  together, so **an entry can be lost** in these cases:
+  - The database cannot be written to for longer than about a second, or is so slow that 300 entries of
+    your organization or 1,000 of all organizations are waiting. Repeated actions and refused attempts can
+    use only 200 and 600 of those places, and are counted instead of listed when there is none left.
+  - Durabull is killed or crashes: everything not yet written is lost, and nothing shows it. A
+    normal restart or update waits up to three seconds and writes the number of lost entries to its own log.
+- When entries were lost while Durabull kept running, the activity log says how many, usually within
+  seconds after it can be written again.
 - Changes made with other tools directly in Redis, or by your own workers, are not visible to Durabull.
 - Changes made before this feature was installed, or while an older version was running during an
   update or after a rollback, are missing.

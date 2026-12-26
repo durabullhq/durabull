@@ -55,6 +55,9 @@ export function firstActivityId(at: Date): string {
   return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-000000000000`
 }
 
+/** Names copied from other tables by the database. Those the API passes are bounded there. */
+const MAX_NAME_LENGTH = 200
+
 function contains(value: string): string {
   return `%${value.replace(/[\\%_]/g, '\\$&')}%`
 }
@@ -154,31 +157,40 @@ async function listMcp(
 }
 
 export const activityRepository = {
-  async record(entry: NewOrganizationActivity): Promise<void> {
+  /** Writes many entries, of any organizations, in one statement. */
+  async record(entries: NewOrganizationActivity[]): Promise<void> {
+    if (entries.length === 0) return
     const db = await getDb()
-    // Named inside the insert when the caller had only an id. Scoped to the organization: a
-    // refused request can carry any id.
-    const connectionName =
-      entry.connectionName ??
-      (entry.connectionId
-        ? sql<string>`(SELECT ${redisConnection.name} FROM ${redisConnection} WHERE ${redisConnection.id}::text = ${entry.connectionId} AND ${redisConnection.organizationId} = ${entry.organizationId})`
-        : null)
     await db
       .insert(organizationActivity)
-      .values({ ...entry, connectionName })
+      .values(
+        entries.map((entry) => ({
+          ...entry,
+          // Named inside the insert when the caller had only an id. Scoped to the organization:
+          // a refused request can carry any id.
+          connectionName:
+            entry.connectionName ??
+            (entry.connectionId
+              ? sql<string>`(SELECT left(${redisConnection.name}, ${MAX_NAME_LENGTH}) FROM ${redisConnection} WHERE ${redisConnection.id}::text = ${entry.connectionId} AND ${redisConnection.organizationId} = ${entry.organizationId})`
+              : null),
+        }))
+      )
       // A repeated write whose first attempt did arrive.
       .onConflictDoNothing()
   },
 
-  /** Counts one more action on an existing summary entry, or creates it. One row, however many. */
-  async addToSummary(entry: NewOrganizationActivity & { id: string }): Promise<void> {
+  /** Adds each count to the entry with that id, or creates it. One row, however many actions. */
+  async addToCounts(
+    entries: Array<NewOrganizationActivity & { id: string; count: number }>
+  ): Promise<void> {
+    if (entries.length === 0) return
     const db = await getDb()
     await db
       .insert(organizationActivity)
-      .values({ ...entry, count: 1 })
+      .values(entries)
       .onConflictDoUpdate({
         target: organizationActivity.id,
-        set: { count: sql`${organizationActivity.count} + 1` },
+        set: { count: sql`${organizationActivity.count} + excluded.count` },
       })
   },
 

@@ -78,8 +78,9 @@ write scopes must be requested explicitly.
   The [MCP guide](/documentation/integrations/mcp-server#safety-controls) lists the heavy tools.
 - **Output redaction:** sensitive keys, Redis URLs, and token patterns are sanitized.
 - **Audit:** tool and resource calls write `mcp_audit_event` rows on a best-effort basis. Records
-  can be dropped under backpressure; transport auth failures are not included. Changes appear in the
-  activity log, which also shows how many could not be written, unless Durabull restarted meanwhile.
+  can be dropped when 1,000 are waiting, or 400 of one organization; reads and denied calls may use only
+  750 and 250 of those places. Transport auth failures are not included. Changes appear in the activity
+  log, which also shows how many could not be written, unless Durabull restarted meanwhile.
 - **Logs:** `mcp_telemetry` JSON records policy denies, rate limits, and tool outcomes. Monitor
   HTTP access logs for transport auth failures.
 

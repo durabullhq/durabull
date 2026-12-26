@@ -248,11 +248,12 @@ function ActivityLog() {
       {info ? (
         <p className="max-w-3xl px-1 text-xs leading-5 text-muted-foreground">
           Entries are kept for {info.retentionDays} days. Reading data is not listed, except opening
-          a connection with its Redis URL. After {info.routineEntriesPerHour} retries, added jobs or
-          incident updates by one person within an hour, further ones are counted in a single entry.
-          For deletions, purges and settings that starts at {info.entriesPerHour.toLocaleString()}.
-          Changes made while an older version of Durabull was running, for example during an update,
-          are missing.
+          a connection with its Redis URL. When one person repeats the same action more than{' '}
+          {info.routineEntriesPerHour} times within an hour, such as retrying jobs, further ones are
+          counted in a single entry. For pauses, schedulers and alert rules that starts at{' '}
+          {info.frequentEntriesPerHour.toLocaleString()}. Deletions, purges, team changes, secrets
+          and billing are always listed one by one. Changes made while an older version of Durabull
+          was running, for example during an update, are missing.
         </p>
       ) : null}
     </ActivityShell>
