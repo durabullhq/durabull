@@ -52,7 +52,8 @@ resolves an open incident, and **Run live test** shows **Unavailable**. This hap
   failure threshold can fire earlier, as soon as enough failures were seen.
 - After the monitor was not running for a while, if the failures from that time could make a
   difference and the event stream no longer shows when they happened. A stalled rule starts its time
-  again if the gap was longer than five minutes.
+  again if the gap was longer than five minutes. That is for the default one-minute poll: if you poll
+  less often than every two minutes, it is two and a half times your poll interval.
 - If the queue produces so many events that its event stream no longer covers what has to be checked.
 - If the queue keeps no events at all (`streams.events.maxLen: 0`) and its workers collect no metrics.
   Stalled rules then never fire, and neither do failure rate rules, because completed jobs cannot be
@@ -75,8 +76,9 @@ With metrics, rules also know the last hour from before they were created.
 ## Many Queues at Once
 
 A rule for all queues can fire on many of them in the same minute. Every queue gets its own incident,
-but each channel receives at most four messages per rule and poll: one each for the first three
-queues, and one that names the others. That last message belongs to the incident of the queue it
+but each channel receives at most four new announcements per rule and poll: one each for the first
+three queues, and one that names the others. Earlier messages that failed and are sent again come on
+top. That last message belongs to the incident of the queue it
 names first, and shows as resolved when that queue recovers. Follow the others in Durabull, where
 they show **Announced with another incident**. If that message does not reach one of the channels,
 the other incidents are announced there on their own.

@@ -276,21 +276,25 @@ function measureWindow(
     recent > 0 &&
     countMetrics(snapshot.failedMetrics, now, recent).atMost >=
       0.9 * countInWindow(history, now, recent).failed
-  const completionsKnown =
+  const completed = Math.max(counted.completed, completedMetrics.count)
+  const historyComplete =
     scanned ||
     (metricsComplete &&
-      ((failedMetrics.covered && (completedMetrics.covered || !snapshot.completedMetrics.prevTS)) ||
-        (history.completionsFrom !== null &&
-          !counted.partial &&
-          Math.max(history.completionsFrom, history.failuresFrom) <= windowStart)))
+      history.completionsFrom !== null &&
+      Math.max(history.completionsFrom, history.failuresFrom) <= windowStart)
+  const seriesComplete =
+    metricsComplete &&
+    failedMetrics.covered &&
+    (completedMetrics.covered || !snapshot.completedMetrics.prevTS)
+  const completedAtMost = Math.max(
+    completed,
+    Math.min(
+      historyComplete ? counted.completedAtMost : Number.POSITIVE_INFINITY,
+      seriesComplete ? completedMetrics.atMost : Number.POSITIVE_INFINITY
+    )
+  )
 
-  return {
-    failed,
-    failedAtMost,
-    completed: Math.max(counted.completed, completedMetrics.count),
-    completionsKnown,
-    watched,
-  }
+  return { failed, failedAtMost, completed, completedAtMost, watched }
 }
 
 /** For callers that have no history yet: what the totals of the last check can tell. */
@@ -377,12 +381,9 @@ export function evaluateFailureRate(
   const window = measureWindow(snapshot, history, capturedAt.getTime(), config.windowMinutes)
   const totalProcessed = window.failed + window.completed
   const rate = totalProcessed > 0 ? window.failed / totalProcessed : 0
-  const exceeds = mayExceedRate(config, window.failed, window.completed)
-  // Unseen completions only lower the rate, so below the limit there is nothing to confirm.
-  const available = exceeds
-    ? window.completionsKnown
-    : !mayExceedRate(config, window.failedAtMost, window.completed)
-  const triggered = exceeds && available && totalProcessed >= config.minSample
+  const { certain, possible } = checkRate(config, window)
+  const triggered = certain
+  const available = certain || !possible
 
   return {
     triggered,
@@ -391,7 +392,7 @@ export function evaluateFailureRate(
       ? `${(rate * 100).toFixed(1)}% failure rate in ${snapshot.queueName} (${window.failed}/${totalProcessed} jobs, threshold: ${(config.rate * 100).toFixed(0)}%)`
       : available
         ? ''
-        : exceeds
+        : canExceedRate(config, window.failed, window)
           ? 'The completed jobs of this window cannot be counted yet, so the failure rate is unknown.'
           : window.watched
             ? FAILURES_UNKNOWN
@@ -408,10 +409,27 @@ export function evaluateFailureRate(
   }
 }
 
-/** However many completed jobs went unseen, could the rule's condition be met? */
-function mayExceedRate(config: FailureRateConfig, failed: number, completed: number): boolean {
+type RateWindow = Omit<ReturnType<typeof measureWindow>, 'watched'>
+
+/** Whether some number of completed jobs within the limits, with these failures, meets the rule. */
+function canExceedRate(
+  { rate, minSample }: FailureRateConfig,
+  failed: number,
+  { completed, completedAtMost }: Pick<RateWindow, 'completed' | 'completedAtMost'>
+): boolean {
   if (!Number.isFinite(failed)) return true
-  return failed > config.rate * Math.max(config.minSample, failed + completed)
+  const fewest = Math.max(completed, minSample - failed)
+  return fewest <= completedAtMost && failed > rate * (failed + fewest)
+}
+
+/** The rule is met if it is met by every number of jobs within the limits, and possible if by any. */
+function checkRate(config: FailureRateConfig, window: RateWindow) {
+  const { failed, completed, completedAtMost, failedAtMost } = window
+  return {
+    certain:
+      failed + completed >= config.minSample && failed > config.rate * (failed + completedAtMost),
+    possible: canExceedRate(config, failedAtMost, window),
+  }
 }
 
 /**
@@ -472,6 +490,10 @@ export function evaluateQueueStalled(
   }
 }
 
+/** Not while a queue is so new to us that there may have been any number of failures. */
+const isWorthALook = (window: { watched: boolean; failedAtMost: number }) =>
+  window.watched || Number.isFinite(window.failedAtMost)
+
 /**
  * How many minutes of the queue's events a rule needs to see before it may act, or null if it has
  * nothing to act on, or needs no confirmation.
@@ -497,7 +519,7 @@ export function windowToConfirm(
     if (!parsed.success) return null
     const { count, windowMinutes } = parsed.data
     const window = measureWindow(snapshot, history, now, windowMinutes)
-    return window.watched && window.failed < count && window.failedAtMost >= count
+    return isWorthALook(window) && window.failed < count && window.failedAtMost >= count
       ? effectiveWindow(windowMinutes)
       : null
   }
@@ -505,9 +527,12 @@ export function windowToConfirm(
     const parsed = failureRateConfigSchema.safeParse(rule.config ?? {})
     if (!parsed.success) return null
     const window = measureWindow(snapshot, history, now, parsed.data.windowMinutes)
-    const unknown = mayExceedRate(parsed.data, window.failed, window.completed)
-      ? !window.completionsKnown
-      : window.watched && mayExceedRate(parsed.data, window.failedAtMost, window.completed)
+    const { certain, possible } = checkRate(parsed.data, window)
+    // A queue that was not watched long enough is worth a look only if its failures are enough.
+    const unknown =
+      !certain &&
+      possible &&
+      (isWorthALook(window) || canExceedRate(parsed.data, window.failed, window))
     return unknown ? effectiveWindow(parsed.data.windowMinutes) : null
   }
   return null
@@ -527,6 +552,7 @@ export function evaluateRule(
       if (!parsed.success) {
         return {
           triggered: false,
+          available: false,
           summary: `Invalid config for rule ${rule.id}: ${parsed.error.message}`,
           context: {},
         }
@@ -538,6 +564,7 @@ export function evaluateRule(
       if (!parsed.success) {
         return {
           triggered: false,
+          available: false,
           summary: `Invalid config for rule ${rule.id}: ${parsed.error.message}`,
           context: {},
         }
@@ -549,6 +576,7 @@ export function evaluateRule(
       if (!parsed.success) {
         return {
           triggered: false,
+          available: false,
           summary: `Invalid config for rule ${rule.id}: ${parsed.error.message}`,
           context: {},
         }

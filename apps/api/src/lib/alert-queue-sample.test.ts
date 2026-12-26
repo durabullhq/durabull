@@ -1,8 +1,9 @@
 import { describe, expect, it, mock, spyOn } from 'bun:test'
 import type { AlertRule } from '@durabull/dal'
-import { planHistory, type QueueSnapshot } from './alert-evaluator'
-import { MINUTE_MS, type QueueHistory } from './alert-history'
-import { confirmWithEvents, type SampledQueue } from './alert-queue-sample'
+import { type CursorState, planHistory, type QueueSnapshot } from './alert-evaluator'
+import { advanceHistory, MINUTE_MS, type QueueHistory } from './alert-history'
+import { confirmWithEvents, createScanBudget, type SampledQueue } from './alert-queue-sample'
+import { SimulatedQueue } from './simulated-queue'
 
 const NOW = Date.parse('2026-03-02T08:00:20.000Z')
 const ago = (minutes: number) => NOW - minutes * MINUTE_MS
@@ -111,5 +112,64 @@ describe('confirming with events', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('counting a failure once although the events are read poll by poll', () => {
+  /** `totals` are the failed jobs that each poll finds, read a moment after the poll began. */
+  const count = async (queue: SimulatedQueue, totals: number[]) => {
+    const plan = planHistory([rate])
+    let history: QueueHistory | null = null
+    let cursor: CursorState | null = null
+    for (const [index, failed] of totals.entries()) {
+      const readAt = NOW + index * MINUTE_MS
+      const capturedAt = new Date(readAt + 900)
+      const none = { count: 0, dataPoints: [] }
+      const snapshot: QueueSnapshot = {
+        queueName: 'orders',
+        connectionName: 'Primary Redis',
+        jobCounts: { failed, completed: 0, waiting: 0, active: 0 },
+        failedMetrics: none,
+        completedMetrics: none,
+        readAt,
+      }
+      const sampled = {
+        ...snapshot,
+        history: advanceHistory({ previous: history, cursor, snapshot, capturedAt, plan }),
+      }
+      const confirmed = await confirmWithEvents(
+        queue as unknown as SampledQueue,
+        sampled,
+        [rate],
+        capturedAt,
+        plan,
+        createScanBudget()
+      )
+      history = confirmed.history ?? null
+      cursor = { lastCheckedAt: capturedAt, lastFailedCount: failed, lastCompletedCount: 0 }
+    }
+    expect(queue.scans).toBeGreaterThan(1)
+    return history?.buckets.reduce((sum, bucket) => sum + bucket.failed, 0)
+  }
+  const failing = (...jobs: Array<[at: number, count: number]>) => {
+    const queue = new SimulatedQueue()
+    queue.emit('waiting', ago(60))
+    for (const [at, jobsAtOnce] of jobs) queue.finish('failed', at, jobsAtOnce)
+    return queue
+  }
+  const second = NOW + MINUTE_MS
+
+  it('that happened while the totals were read', async () => {
+    expect(await count(failing([second + 100, 10]), [0, 10, 10, 10])).toBe(10)
+  })
+
+  it('that left no event', async () => {
+    expect(await count(failing(), [0, 10, 10, 10])).toBe(10)
+    expect(await count(failing([second - 5_000, 10]), [0, 10, 15, 15])).toBe(15)
+  })
+
+  it('that the totals never showed', async () => {
+    const queue = failing([second + 100, 10], [second + 30_000, 5])
+    expect(await count(queue, [0, 10, 10, 10])).toBe(15)
   })
 })
