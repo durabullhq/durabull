@@ -7,9 +7,11 @@ import {
   evaluateQueueStalled,
   evaluateRedisHealth,
   evaluateRule,
+  planHistory,
   type QueueSnapshot,
+  windowToConfirm,
 } from './alert-evaluator'
-import type { QueueHistory } from './alert-history'
+import { advanceHistory, type QueueHistory } from './alert-history'
 import type { RedisHealthSnapshot } from './redis-health'
 
 function createSnapshot(overrides: Partial<QueueSnapshot> = {}): QueueSnapshot {
@@ -58,6 +60,60 @@ function watched(since: number, now: number, scanned: number | null): QueueHisto
         : { from: now - scanned * MINUTE, to: now, until: now, trimmed: false, empty: false },
   }
 }
+
+describe('jobs of the minute in which the window begins', () => {
+  // The window begins at 12:00:10. Newest first: 12:04, 12:03, 12:02, 12:01, 12:00, 11:59.
+  const capturedAt = new Date('2026-03-02T12:05:10.000Z')
+  const judge = (config: Record<string, number>, failed: number[], completed: number[]) => {
+    const rule = { id: 'rate', type: 'failure_rate', config } as unknown as AlertRule
+    const now = capturedAt.getTime()
+    const snapshot = createSnapshot({
+      failedMetrics: metrics(failed, now),
+      completedMetrics: metrics(completed, now),
+    })
+    const history = advanceHistory({
+      previous: null,
+      cursor: null,
+      snapshot,
+      capturedAt,
+      plan: planHistory([rule]),
+    })
+    const { triggered, available } = evaluateRule(rule, { ...snapshot, history }, null, capturedAt)
+    return { triggered, available, scan: windowToConfirm(rule, { ...snapshot, history }, now) }
+  }
+  const half = { rate: 0.5, windowMinutes: 5, minSample: 10 }
+
+  it('do not raise an alert if they may be enough completed ones', () => {
+    // 91% without the 100 jobs of 12:00, 9% with them.
+    expect(judge(half, [10, 0, 0, 0, 0, 0], [0, 0, 0, 1, 100, 0])).toEqual({
+      triggered: false,
+      available: false,
+      scan: 5,
+    })
+  })
+
+  it('do not hold back an alert that they cannot change', () => {
+    expect(judge(half, [10, 0, 0, 0, 0, 0], [0, 0, 0, 1, 8, 0])).toEqual({
+      triggered: true,
+      available: true,
+      scan: null,
+    })
+  })
+
+  it('do not give the all-clear if they may complete the sample', () => {
+    const config = { rate: 0.2, windowMinutes: 5, minSample: 20 }
+    expect(judge(config, [5, 0, 0, 0, 15, 0], [1, 0, 0, 0, 0, 0])).toEqual({
+      triggered: false,
+      available: false,
+      scan: 5,
+    })
+    expect(judge(config, [5, 0, 0, 0, 10, 0], [1, 0, 0, 0, 0, 0])).toEqual({
+      triggered: false,
+      available: true,
+      scan: null,
+    })
+  })
+})
 
 describe('alert evaluator', () => {
   it('evaluates failure deltas against observation time when replay occurs later', () => {

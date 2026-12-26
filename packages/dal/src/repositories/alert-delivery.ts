@@ -104,7 +104,8 @@ export const ALSO_FIRED_FOR = '. The rule also fired for '
  * is sure to miss a channel: its delivery failed for good, or the carrier has resolved first. One
  * that is being sent right now is waited for; its outcome leads here again. The channels that did
  * get the message are noted, so that only the others get more. A channel that is still being
- * retried hears of the incidents from their own messages, so the carrier speaks for itself again.
+ * retried, or added later, hears of the incidents from their own messages, so the carrier speaks
+ * for itself again.
  */
 export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): Promise<void> {
   const [found] = await tx
@@ -135,13 +136,12 @@ export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): 
   if (deliveries.some(({ status }) => status === 'claimed')) return
   const arrived = deliveries.filter(({ status }) => status === 'delivered')
   const lost = deliveries.filter((row) => row.status === 'failed' && row.nextRetryAt === null)
-  const waiting = deliveries.length - arrived.length - lost.length
   if (deliveries.length > 0) {
     if (arrived.length === deliveries.length) return
     if (carrier.status === 'firing' && lost.length === 0) return
   }
 
-  if (waiting > 0 && carrier.status === 'firing') {
+  if (carrier.status === 'firing') {
     await tx
       .update(alertEvent)
       .set({
