@@ -10,6 +10,7 @@ import { env } from '@durabull/env'
 import { zValidator } from '@hono/zod-validator'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import { requireDeliveryFeature } from '../billing/entitlements'
 import { sanitizeAlertDeliveryForClient } from '../lib/alert-webhook-channels'
 import { withVisibleActor } from '../lib/authless'
@@ -139,6 +140,7 @@ const app = new Hono()
     if (!event) {
       return c.json({ error: 'The alert event changed before it could be resolved.' }, 409)
     }
+    describeActivity(c, { connectionId: event.connectionId, queueName: event.queueName })
     queueSlackMessageSync([event.id])
 
     return c.json({ event })
@@ -155,7 +157,10 @@ const app = new Hono()
     }
 
     const event = await alertEventRepository.acknowledge(eventId, organizationId, user.id)
-    if (event) queueSlackMessageSync([event.id])
+    if (event) {
+      describeActivity(c, { connectionId: event.connectionId, queueName: event.queueName })
+      queueSlackMessageSync([event.id])
+    }
     if (!event) {
       const existing = await alertEventRepository.findById(eventId, organizationId)
       if (!existing) {
@@ -174,7 +179,10 @@ const app = new Hono()
     }
 
     const event = await alertEventRepository.unacknowledge(eventId, organizationId)
-    if (event) queueSlackMessageSync([event.id])
+    if (event) {
+      describeActivity(c, { connectionId: event.connectionId, queueName: event.queueName })
+      queueSlackMessageSync([event.id])
+    }
     if (!event) {
       const existing = await alertEventRepository.findById(eventId, organizationId)
       if (!existing) {
@@ -302,6 +310,12 @@ const app = new Hono()
           ...normalizeLinearDefaults(existing ?? {}),
         })
 
+        describeActivity(c, {
+          action: 'integration.linear_connected',
+          organizationId: oauthState.organizationId,
+          targetName: validation.organizationName,
+        })
+
         return redirectToSettings(c, { linear: 'connected' })
       } catch (error) {
         if (error instanceof LinearApiError) {
@@ -327,6 +341,10 @@ const app = new Hono()
         return c.json({ error: 'Linear integration is not configured.' }, 404)
       }
 
+      describeActivity(c, {
+        targetName: existing.linearOrganizationName,
+        detail: { changed: changedFields(normalizeLinearDefaults(body), existing) },
+      })
       const integration = await linearIntegrationRepository.updateDefaults(organizationId, {
         validationStatus: existing.validationStatus,
         lastValidatedAt: existing.lastValidatedAt,
@@ -344,6 +362,7 @@ const app = new Hono()
 
     const integration = await linearIntegrationRepository.findByOrganization(organizationId)
     if (integration) {
+      describeActivity(c, { targetName: integration.linearOrganizationName })
       await revokeLinearIntegrationTokens(integration)
     }
     await linearIntegrationRepository.delete(organizationId)

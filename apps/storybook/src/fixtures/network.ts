@@ -1,5 +1,6 @@
 import { delay, HttpResponse, http } from 'msw'
 import { setupWorker } from 'msw/browser'
+import { activity } from './activity'
 import { metrics, redisHealth } from './analytics'
 import { billingInvoices, billingOverview, freeLimits, serviceAccounts } from './billing'
 import {
@@ -46,6 +47,7 @@ export function setUpdateAvailable(value: boolean) {
  */
 export type BillingScenarioFixture =
   | 'team'
+  | 'business'
   | 'paused'
   | 'payment-failed'
   | 'free-at-limit'
@@ -118,6 +120,15 @@ function scenarioOverview() {
         notices: ['payment_failed'],
         graceExpiresAt: inDays(5),
         subscription: { ...billingOverview.subscription, status: 'past_due', interval: 'month' },
+      }
+    case 'business':
+      return {
+        ...billingOverview,
+        planCode: 'business',
+        planName: 'Business',
+        subscribedPlanCode: 'business',
+        features: [...billingOverview.features, 'members.viewer_role', 'activity.audit_log'],
+        subscription: { ...billingOverview.subscription, planCode: 'business' },
       }
     case 'free-at-limit':
       return {
@@ -271,6 +282,7 @@ function readFixture(path: string, url: URL): unknown {
   if (path === '/billing/invoices') return state === 'empty' ? { invoices: [] } : billingInvoices
   if (path === '/service-accounts')
     return state === 'empty' ? { ...serviceAccounts, serviceAccounts: [] } : serviceAccounts
+  if (path === '/activity') return state === 'empty' ? { ...activity, entries: [] } : activity
   if (path.startsWith('/invitations/'))
     return {
       invitation: {
@@ -457,6 +469,10 @@ export const worker = setupWorker(
         removed: 1,
         totalRemoved: 1,
         failed: 0,
+      })
+    if (path === '/activity/export')
+      return new HttpResponse('Time (UTC),Who,Action\r\n', {
+        headers: { 'Content-Type': 'text/csv; charset=utf-8' },
       })
     try {
       return HttpResponse.json(readFixture(path, url) as Record<string, unknown>)

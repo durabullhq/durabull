@@ -27,6 +27,7 @@ export interface CloudPlan {
     linearAlerts: boolean
     slackApp: boolean
     viewerRole: boolean
+    activityLog: boolean
   }
   support: string
   cta: { label: string; href: 'signup' | 'contact' }
@@ -55,6 +56,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       linearAlerts: false,
       slackApp: false,
       viewerRole: false,
+      activityLog: false,
     },
     support: 'Community and documentation',
     cta: { label: 'Start free', href: 'signup' },
@@ -80,6 +82,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       linearAlerts: true,
       slackApp: true,
       viewerRole: false,
+      activityLog: false,
     },
     support: 'Email, best effort',
     cta: { label: 'Start with Team', href: 'signup' },
@@ -106,6 +109,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       linearAlerts: true,
       slackApp: true,
       viewerRole: true,
+      activityLog: true,
     },
     support: 'Priority email, target 2 business days',
     cta: { label: 'Try Business free for 14 days', href: 'signup' },
@@ -131,6 +135,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       linearAlerts: true,
       slackApp: true,
       viewerRole: true,
+      activityLog: true,
     },
     support: 'Agreed business-hours support',
     cta: { label: 'Contact sales', href: 'contact' },

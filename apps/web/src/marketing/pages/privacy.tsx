@@ -65,6 +65,12 @@ const collectionRows = [
       'Execute requests, investigate errors, enforce rate limits, prevent abuse, audit access, and understand feature usage and reliability.',
   },
   {
+    category: 'Organization activity log',
+    data: 'Who changed something in an organization and when: the user ID and name of the person or service account, the AI client name, where the action came from, the action and its result, names and IDs of the connection, queue, job, or other item concerned, counts, and names of changed settings. An entry about an invitation or a member includes that person’s name or email address. It does not contain IP addresses, job payloads, Redis URLs, credentials, or error messages.',
+    purpose:
+      'Let organization owners and admins find out who made a change. Durabull records activity on every Cloud plan; the plan decides whether the organization can view and export it.',
+  },
+  {
     category: 'Website analytics and support communications',
     data: 'Page URLs and referrers, interactions, browser and device details, cookie or local-storage identifiers, and diagnostics when analytics is configured; your email address, message, attachments, and troubleshooting details when you contact support.',
     purpose:
@@ -99,9 +105,14 @@ const retentionRows = [
       'Events that are no longer firing become eligible for cleanup 90 days after they fired. Events awaiting Linear resolution synchronization may remain for up to 365 days before becoming eligible. Firing incidents remain while open. Cleanup is periodic and can be delayed. Completed Linear resolution deduplication records become eligible for cleanup after 365 days.',
   },
   {
+    category: 'Organization activity log',
+    period:
+      '90 days, then eligible for periodic cleanup, which can be delayed. Self-hosted operators can configure 1–730 days. Names in an entry remain after the person, connection, or service account is removed, so that the organization can still tell who made a change, until the entry expires or a verified deletion request is fulfilled. Deleting the organization deletes its entries.',
+  },
+  {
     category: 'MCP authorization audit records',
     period:
-      'Kept until manually removed by the deployment operator, including in response to a verified deletion request. The application has no automatic audit-record expiry. Disconnecting the plugin or deleting an account does not automatically erase this separate audit trail.',
+      'Kept until manually removed by the deployment operator, including in response to a verified deletion request. The application has no automatic audit-record expiry. For changes, a record also holds the name of the person or service account, the AI client, the connection, the queue, and the job or incident ID; the activity log shows these for 90 days. Disconnecting the plugin or deleting an account does not automatically erase this separate audit trail.',
   },
   {
     category: 'Analytics, hosting logs, support records, and backups',
@@ -121,7 +132,7 @@ export default function PrivacyPage() {
       <PageHeading label="Legal · Durabull" title="Privacy Policy">
         <p>{policyDescription}</p>
         <p className="v2-mono mt-5 text-[var(--v2-muted)]">
-          Last updated: <time dateTime="2026-11-24">November 24, 2026</time>
+          Last updated: <time dateTime="2026-12-26">December 26, 2026</time>
         </p>
       </PageHeading>
 

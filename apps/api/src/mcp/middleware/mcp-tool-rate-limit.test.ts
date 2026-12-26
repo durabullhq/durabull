@@ -22,6 +22,11 @@ describe('createMcpToolRateLimitMiddleware', () => {
       inputHash: input.inputHash ?? null,
       responseClass: input.responseClass ?? null,
       requiredScopes: input.requiredScopes.join(' '),
+      actorName: null,
+      clientName: null,
+      connectionName: null,
+      queueName: null,
+      targetId: null,
     }))
     resetMcpToolRateLimitStoreForTests()
     setMcpToolRateLimitBypassForTests(true)

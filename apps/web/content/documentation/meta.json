@@ -29,6 +29,7 @@
     "workflows/workers-topology",
     "workflows/redis-key-explorer",
     "workflows/team-and-invitations",
+    "workflows/activity-log",
     "workflows/naming-best-practices",
     "workflows/log-formatting-and-highlighting",
     "---Integrations---",

@@ -35,6 +35,8 @@ export type SlackActorResult =
         | 'actions_disabled'
         | 'read_only_role'
       message: string
+      /** Known when only their role stood in the way. */
+      member?: SlackOrganizationMember
     }
 
 /**
@@ -117,6 +119,7 @@ export async function resolveSlackActor(
     return {
       ok: false,
       reason: 'read_only_role',
+      member,
       message: `Your role in ${orgLabel} lets you look but not make changes. Ask an owner or admin if you need to.`,
     }
   }

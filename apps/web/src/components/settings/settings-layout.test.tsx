@@ -39,6 +39,10 @@ describe('SettingsLayout', () => {
     )
 
     expect(screen.getByRole('link', { name: /authentication/i })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Activity' })).toHaveAttribute(
+      'href',
+      '/acme/settings/activity'
+    )
     expect(screen.getByRole('link', { name: /appearance/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /integrations/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /alert destinations/i })).toBeInTheDocument()
@@ -81,6 +85,7 @@ describe('SettingsLayout', () => {
 
     expect(screen.queryByRole('link', { name: /team/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /service accounts/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /activity/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /authentication/i })).not.toBeInTheDocument()
     // A group with no visible sections is dropped instead of leaving an empty label.
     expect(screen.queryByRole('group', { name: 'Security' })).not.toBeInTheDocument()

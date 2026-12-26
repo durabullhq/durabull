@@ -43,6 +43,7 @@ export interface BackgroundOwnershipDeps {
   syncStoredEnforcement: () => Promise<number>
   startAlertMonitor: () => void
   startRedisHealthCleanupJob: () => void
+  startActivityCleanupJob: () => void
   startBillingLifecycle: () => void
   startTelemetryHeartbeat: () => void
   log?: (message: string) => void
@@ -69,6 +70,7 @@ export async function startBackgroundOwnership(
   }
   deps.startAlertMonitor()
   deps.startRedisHealthCleanupJob()
+  deps.startActivityCleanupJob()
   deps.startBillingLifecycle()
   deps.startTelemetryHeartbeat()
   return { started: true, relaxedEnforcement }

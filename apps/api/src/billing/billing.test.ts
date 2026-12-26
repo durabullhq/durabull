@@ -11,6 +11,7 @@ import {
   getDb,
   member,
   organization,
+  organizationActivity,
   organizationEntitlement,
   redisConnection,
   user,
@@ -18,6 +19,7 @@ import {
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
 import { AUTHLESS_ORG_ID, getAuthlessContext, resetAuthlessStateForTests } from '../lib/authless'
+import { drainBackgroundTasks } from '../lib/background-tasks'
 import { evaluateMcpBillingPolicy } from '../mcp/policy/mcp-billing-guard'
 import { createBillingOrganizationPolicy } from './auth-policy'
 import { CheckoutRefusedError, startCheckout } from './checkout'
@@ -761,6 +763,22 @@ describe('Cloud billing', () => {
     await expect(change('viewer', 'viewer')).resolves.toBeUndefined()
     await expect(change('viewer', 'member')).resolves.toBeUndefined()
     await expect(change('member', 'viewer')).rejects.toMatchObject(refusal)
+  })
+
+  it('lists a changed plan in the activity log once, as something Durabull did', async () => {
+    mutableEnv.DURABULL_AUTHLESS = false
+    await subscribe(AUTHLESS_ORG_ID)
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.business.month })
+    await reconcileOrganization(AUTHLESS_ORG_ID, { reason: 'test' })
+    await drainBackgroundTasks()
+    const entries = await (await getDb()).select().from(organizationActivity)
+    const changes = entries.filter((entry) => entry.action === 'billing.plan_changed')
+    expect(changes.at(-1)).toMatchObject({
+      source: 'system',
+      actorId: null,
+      detail: { from: 'team', to: 'business' },
+    })
+    expect(changes.filter((entry) => entry.detail?.to === 'business')).toHaveLength(1)
   })
 
   it('gives existing Business subscribers a feature added by a new catalog version', async () => {

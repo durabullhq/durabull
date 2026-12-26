@@ -1,6 +1,7 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import { requireFeature } from '../billing/entitlements'
 import { buildQueueAddOptions, jobOptionsSchema } from '../lib/job-options'
 import { getQueueFromContext } from '../lib/queue-context'
@@ -494,6 +495,7 @@ const app = new Hono()
       }
     }
 
+    describeActivity(c, { targetName: job.name })
     return c.json({
       success: true,
       removed: removed > 0 ? removed : countBefore,
@@ -561,6 +563,7 @@ const app = new Hono()
         }
       }
 
+      describeActivity(c, { targetName: job.name })
       return c.json({
         success: true,
         removed: removed > 0 ? removed : Math.max(countBefore - keepMostRecent, 0),
@@ -601,6 +604,7 @@ const app = new Hono()
       const redis = await queueWithClient.client
       const jobKey = queue.toKey(jobId)
 
+      describeActivity(c, { targetName: job.name })
       await redis.hset(jobKey, STACKTRACE_KEEP_FIELD, JSON.stringify(nextStacktraces))
 
       return c.json({
@@ -655,6 +659,11 @@ const app = new Hono()
       let success = 0
       let failed = 0
       const errors: Array<{ jobId: string; error: string }> = []
+      describeActivity(c, () => ({
+        targetId: jobIds?.length === 1 ? jobIds[0] : null,
+        count: success,
+        detail: { statuses, failed: failed || undefined },
+      }))
 
       if (jobIds && jobIds.length > 0) {
         for (const jobId of jobIds) {
@@ -782,6 +791,11 @@ const app = new Hono()
       let schedulersRemoved = 0
       const errors: Array<{ jobId: string; error: string }> = []
       const warnings: Array<{ jobId: string; message: string }> = []
+      describeActivity(c, () => ({
+        targetId: jobIds.length === 1 ? jobIds[0] : null,
+        count: success,
+        detail: { failed: errors.length || undefined },
+      }))
 
       for (const jobId of jobIds) {
         try {
@@ -886,6 +900,14 @@ const app = new Hono()
       const queue = await getQueueFromContext(c, queueName)
       let success = 0
       const errors: Array<{ jobId: string; error: string }> = []
+      describeActivity(c, () => ({
+        targetId: jobIds.length === 1 ? jobIds[0] : null,
+        count: success,
+        detail: {
+          failed: errors.length || undefined,
+          changed: jobData === undefined ? undefined : ['data'],
+        },
+      }))
 
       for (const jobId of jobIds) {
         try {
@@ -924,6 +946,7 @@ const app = new Hono()
 
       const queue = await getQueueFromContext(c, queueName)
       const job = await queue.add(name, data, buildQueueAddOptions(options))
+      describeActivity(c, { targetId: job.id, targetName: name })
 
       return c.json({
         jobId: job.id,

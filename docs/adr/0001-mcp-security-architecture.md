@@ -77,7 +77,7 @@ Every `tools/call` and `resources/read` passes through `evaluateMcpToolPolicy`:
 
 The decision also carries **effective scopes**: token scopes for delegated users; for service accounts, token scopes that also have a binding for the operation. Tools with optional evidence (`explain_job_failure`, `get_connection_overview`) include or omit sections based on effective scopes and report what was skipped, instead of failing.
 
-Policy decisions are audited to `mcp_audit_event`.
+Policy decisions are audited to `mcp_audit_event`. Rows of tools that change something also carry the actor, client, connection and queue names, and the organization's activity log (`apps/api/src/activity/`) lists them from there instead of storing them twice.
 
 ### 6. Scope taxonomy
 

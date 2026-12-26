@@ -1,6 +1,7 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import { getQueueFromContext } from '../lib/queue-context'
 
 const JOB_DATA_SCHEMA = z.object({
@@ -37,6 +38,7 @@ const app = new Hono()
       )
     }
 
+    describeActivity(c, { targetName: job.name })
     await job.updateData(data)
     return c.json({ success: true, state })
   })
@@ -56,7 +58,12 @@ const app = new Hono()
       return c.json({ error: 'Only failed jobs can be retried', state }, 409)
     }
 
-    if (Object.hasOwn(input, 'data')) {
+    const changesData = Object.hasOwn(input, 'data')
+    describeActivity(c, {
+      targetName: job.name,
+      detail: { changed: changesData ? ['data'] : undefined },
+    })
+    if (changesData) {
       await job.updateData(input.data)
     }
     await job.retry()

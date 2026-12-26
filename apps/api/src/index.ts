@@ -16,6 +16,7 @@ import { getBillingConfig } from './billing/config'
 import { syncStoredEnforcement } from './billing/entitlements'
 import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
+import { startActivityCleanupJob, stopActivityCleanupJob } from './activity/retention'
 import { isAuthlessMode } from './lib/authless'
 import { type BackgroundLeaseHandle, keepBackgroundLease } from './lib/background-lease'
 import {
@@ -47,6 +48,7 @@ let backgroundLease: BackgroundLeaseHandle | null = null
 function stopBackgroundLoops(): void {
   stopAlertMonitor()
   stopRedisHealthCleanupJob()
+  stopActivityCleanupJob()
   stopBillingLifecycle()
   stopTelemetryHeartbeat()
 }
@@ -110,6 +112,7 @@ const startBackgroundLoops = () =>
     syncStoredEnforcement,
     startAlertMonitor,
     startRedisHealthCleanupJob,
+    startActivityCleanupJob,
     startBillingLifecycle,
     startTelemetryHeartbeat,
   })

@@ -168,6 +168,19 @@ Organization event lists accept `offset`, `limit` (maximum `100`), `status`, `ac
 optional `connectionId`. Member/invitation mutations are provided by the Better Auth organization
 endpoints under `/api/auth`, rather than `/api/team`.
 
+### Activity log
+
+For owners and admins, on plans that include the
+[activity log](/documentation/workflows/activity-log). Authless mode answers `404`.
+
+- `GET /api/activity` returns 50 entries, newest first. Pass `nextCursor` as `cursor` for older ones.
+- `GET /api/activity/export` returns the newest 10,000 matching entries as CSV.
+
+Both accept `person`, `target` (part of a connection, queue or item name), `category` (`queue`, `job`,
+`scheduler`, `connection`, `alert`, `team`, `service_account`, `integration`, `billing`), `source`
+(`app`, `mcp`, `service_account`, `slack`, `system`), and `from`/`to` as ISO 8601 times with an offset.
+`from` is included, `to` is not.
+
 ### Linear integration
 
 | Method | Path | Purpose |

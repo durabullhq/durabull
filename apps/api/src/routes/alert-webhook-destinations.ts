@@ -6,6 +6,7 @@ import {
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   isResourceSuspended,
@@ -71,6 +72,7 @@ const app = new Hono()
         signingSecret: body.signingSecret,
         enabled: body.enabled,
       })
+      describeActivity(c, { targetId: destination.id, targetName: destination.name })
 
       return c.json({ destination: serializeWebhookDestination(destination) }, 201)
     } catch (error) {
@@ -100,6 +102,10 @@ const app = new Hono()
       if (!existing || existing.type !== 'webhook') {
         return c.json({ error: 'Webhook destination not found' }, 404)
       }
+      describeActivity(c, {
+        targetName: existing.name,
+        detail: { changed: changedFields(body, existing) },
+      })
 
       if (body.url !== undefined) {
         const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }])
@@ -162,6 +168,7 @@ const app = new Hono()
     if (!existing || existing.type !== 'webhook') {
       return c.json({ error: 'Webhook destination not found' }, 404)
     }
+    describeActivity(c, { targetName: existing.name })
 
     const references = await alertWebhookDestinationRepository.countRuleReferences(
       destinationId,

@@ -11,6 +11,7 @@ import { billingRepository, isOwnerRole } from '@durabull/dal'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import { recordBillingEvent } from '../billing/analytics'
 import {
   CheckoutRefusedError,
@@ -376,6 +377,7 @@ const app = new Hono()
     const organization = await billingRepository.findOrganization(organizationId)
     if (!organization) return c.json({ error: 'Organization not found' }, 404)
     const body = c.req.valid('json')
+    describeActivity(c, { detail: { to: body.plan } })
     try {
       const result = await startCheckout({
         organizationId,

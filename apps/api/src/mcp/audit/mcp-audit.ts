@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto'
 
 import { mcpPolicyRepository } from '@durabull/dal'
+import { MCP_TOOL_ACTIONS } from '../../activity/catalog'
+import { cleanActivityText, noteLostActivity } from '../../activity/recorder'
+import { trackBackgroundTask } from '../../lib/background-tasks'
 
 import {
   mcpAnalyticsContext,
@@ -23,6 +26,36 @@ export interface McpAuditEventInput {
   denialReason?: string | null
   inputHash?: string | null
   responseClass?: McpAuditResponseClass | null
+  /** Set for tools that change something, which the organization's activity log lists. */
+  change?: McpChange
+}
+
+export interface McpChange {
+  oauthClientId: string | null
+  queueName: string | null
+  targetId: string | null
+  /** Only an organization the caller was found to have access to. */
+  organizationId: string | null
+}
+
+/** What the activity log needs about a call, or undefined for a tool that only reads. */
+export function describeMcpChange(
+  toolName: string,
+  args: Record<string, unknown>,
+  caller: { clientId: string | null; organizationId: string | null }
+): McpChange | undefined {
+  if (!Object.hasOwn(MCP_TOOL_ACTIONS, toolName)) return undefined
+  return {
+    oauthClientId: caller.clientId,
+    queueName: cleanActivityText(args.queueName),
+    targetId: cleanActivityText(args.jobId ?? args.eventId ?? args.ruleId),
+    organizationId: caller.organizationId,
+  }
+}
+
+function noteLostChange(input: McpAuditEventInput): void {
+  const organizationId = input.organizationId ?? input.change?.organizationId
+  if (input.change && organizationId) noteLostActivity(organizationId)
 }
 
 const MAX_AUDIT_IN_FLIGHT = 16
@@ -41,9 +74,13 @@ function dispatchAuditEvent(input: McpAuditEventInput): void {
 
 function dispatchAuditEventInContext(input: McpAuditEventInput): void {
   auditInFlight += 1
-  void mcpPolicyRepository
-    .createAuditEvent(input)
-    .catch((error) => {
+  // Tracked, so a normal shutdown waits for it. The next one starts before this one counts as
+  // done, so the wait covers the queue too.
+  void trackBackgroundTask(async () => {
+    try {
+      await mcpPolicyRepository.createAuditEvent(input)
+    } catch (error) {
+      noteLostChange(input)
       console.error('[mcp-audit] failed to write audit event', error)
       recordMcpTelemetry({
         signal: 'audit_write_failed',
@@ -54,11 +91,11 @@ function dispatchAuditEventInContext(input: McpAuditEventInput): void {
         organizationId: input.organizationId,
         correlationId: input.correlationId,
       })
-    })
-    .finally(() => {
+    } finally {
       auditInFlight -= 1
       flushPendingAuditEvents()
-    })
+    }
+  })
 }
 
 function flushPendingAuditEvents(): void {
@@ -102,6 +139,7 @@ export function writeMcpAuditEventNonBlocking(input: McpAuditEventInput): void {
 
   if (pendingAuditEvents.length >= MAX_AUDIT_QUEUE_DEPTH) {
     droppedAuditEvents += 1
+    noteLostChange(input)
     recordMcpTelemetry({
       signal: 'audit_dropped',
       toolName: input.toolName,

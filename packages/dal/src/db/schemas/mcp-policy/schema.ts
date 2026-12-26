@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import { boolean, index, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 
 import { baseColumns } from '../common'
@@ -94,10 +95,20 @@ export const mcpAuditEvent = pgTable(
     denialReason: text('denial_reason'),
     inputHash: text('input_hash'),
     responseClass: text('response_class'),
+    // Filled only for tools that change something, so the organization's activity log can list
+    // them. Copied at the time, so they outlive the person, client and connection.
+    actorName: text('actor_name'),
+    clientName: text('client_name'),
+    connectionName: text('connection_name'),
+    queueName: text('queue_name'),
+    targetId: text('target_id'),
   },
   (table) => [
     index('mcp_audit_event_correlation_idx').on(table.correlationId),
     index('mcp_audit_event_principal_idx').on(table.principalType, table.principalId),
     index('mcp_audit_event_tool_idx').on(table.toolName),
+    index('mcp_audit_event_org_change_idx')
+      .on(table.organizationId, table.id)
+      .where(sql`${table.actorName} IS NOT NULL`),
   ]
 )

@@ -16,6 +16,7 @@ subscription and never contact Stripe.
 | Enabled Redis connections | 1 | 5 | 15 | From 30 |
 | Members (including pending invitations) | 1 | 10 | 50 | From 100 |
 | Read-only [viewer role](/documentation/workflows/team-and-invitations#viewers) | — | — | Included | Included |
+| [Activity log](/documentation/workflows/activity-log) with CSV export | — | — | Included | Included |
 | Queues on included connections | All | All | All | Agreed envelope |
 | Bulk recovery (retry or promote many jobs at once) | — | Included | Included | Included |
 | Read-only MCP | Included | Included | Included | Included |
@@ -99,6 +100,8 @@ Billing never pauses your queues, deletes jobs, purges Redis, or changes schedul
   includes them. Buttons and commands in Slack explain that the plan no longer includes the Slack app.
 - People with the viewer role stay viewers when the plan no longer includes it. Only giving the role to
   someone else needs an upgrade.
+- The activity log is hidden when the plan no longer includes it, and keeps recording. After an upgrade
+  it shows the last 90 days again, including the time in between.
 - Alert rules on a paused connection are paused with it and do not count toward the rule limit. They
   can still be viewed and deleted.
 - A banner in the app tells members when resources are paused or an adjustment window is open, and
@@ -110,3 +113,5 @@ Plan history windows apply to the Redis health samples Durabull stores, not to j
 which follow your own Redis and BullMQ retention. After a downgrade the visible window shortens
 immediately; samples already collected are kept for a seven-day recovery period before being pruned
 to the new window. Upgrading cannot recreate samples that were already pruned.
+
+The activity log does not use this window: entries are kept for 90 days on every plan.

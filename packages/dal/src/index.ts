@@ -7,6 +7,7 @@ export {
   isOwnerRole,
   MEMBER_ROLE_NAMES,
 } from '@durabull/utils/roles'
+export { uuidv7 } from '@durabull/utils/uuid'
 // Re-export drizzle-orm utilities to ensure consistent versions across the monorepo
 export { and, eq, or, sql } from 'drizzle-orm'
 
@@ -38,6 +39,18 @@ export type {
   Theme,
   UserSettings,
 } from './db/schemas'
+export {
+  type ActivityDetail,
+  type ActivityOutcome,
+  type ActivitySource,
+  activityOutcomes,
+  activitySources,
+  organizationActivity,
+} from './db/schemas/activity/schema'
+export type {
+  NewOrganizationActivity,
+  OrganizationActivity,
+} from './db/schemas/activity/types'
 export { alertCheckCursor } from './db/schemas/alert-check-cursor/schema'
 export type { AlertCheckCursor, NewAlertCheckCursor } from './db/schemas/alert-check-cursor/types'
 export {
@@ -235,6 +248,11 @@ export {
   maskSecretPreview,
 } from './db/secret-encryption'
 export { verifySecretEncryptionKeyParity } from './db/secret-encryption-parity'
+export {
+  type ActivityEntry,
+  type ActivityFilter,
+  activityRepository,
+} from './repositories/activity'
 export {
   alertCheckCursorRepository,
   type QuietObservation,

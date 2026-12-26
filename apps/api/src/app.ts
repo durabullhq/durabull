@@ -7,6 +7,8 @@ import { cors } from 'hono/cors'
 import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
 
+import { authActivityRecorder } from './activity/auth-activity'
+import { activityRecorder } from './activity/middleware'
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
 import { toBillingHttpError } from './billing/errors'
 import { getAuth } from './lib/auth'
@@ -30,6 +32,7 @@ import {
   telemetryCollectRateLimiter,
 } from './middleware/rate-limit'
 import { readOnlyRoleGuard } from './middleware/read-only-guard'
+import activityRoutes from './routes/activity'
 import alertDestinationsRoutes from './routes/alert-destinations'
 import alertWebhookDestinationsRoutes from './routes/alert-webhook-destinations'
 import alertsRoutes from './routes/alerts'
@@ -232,6 +235,7 @@ const apiRoutes = new Hono()
   .route('/slack', slackEventsRoutes)
   .route('/integrations/slack', slackIntegrationRoutes)
   .route('/service-accounts', serviceAccountsRoutes)
+  .route('/activity', activityRoutes)
   // User settings
   .route('/user-settings', userSettingsRoutes)
   .route('/alerts/destinations', alertDestinationsRoutes)
@@ -397,6 +401,9 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     })
   )
 
+  // After the body limit, because it reads the body.
+  app.use('/api/auth/organization/*', authActivityRecorder)
+
   app.use('/api/telemetry/collect', telemetryCollectRateLimiter)
   app.use(
     '/api/telemetry/collect',
@@ -437,6 +444,9 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     // Slack-signed requests (events, slash commands, interactions); no session.
     .route('/slack', slackEventsRoutes)
 
+  // Around the session and role checks, so refused changes are recorded too.
+  api.use('*', activityRecorder)
+
   // Apply session middleware to routes that need it
   api.use('/session', sessionMiddleware)
   api.use('/app/config', sessionMiddleware)
@@ -451,6 +461,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   })
   api.use('/service-accounts/*', sessionMiddleware)
   api.use('/integrations/*', sessionMiddleware)
+  api.use('/activity/*', sessionMiddleware)
   // Connection middleware includes session handling - no need for both
   api.use('/c/:connectionId/*', connectionMiddleware)
   // Needs the session set above, and must stay before the routes it protects.
@@ -472,6 +483,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     .route('/team', teamRoutes)
     .route('/billing', billingRoutes)
     .route('/service-accounts', serviceAccountsRoutes)
+    .route('/activity', activityRoutes)
     .route('/user-settings', userSettingsRoutes)
     .route('/mcp', mcpOAuthRoutes)
     .route('/alerts/destinations', alertDestinationsRoutes)

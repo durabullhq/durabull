@@ -120,6 +120,8 @@ const envSchema = z.object({
   DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS: optionalInt,
   DURABULL_REDIS_HEALTH_HISTORY_ENABLED: optionalBoolean,
   DURABULL_REDIS_HEALTH_RETENTION_DAYS: optionalInt,
+  /** How long the organization activity log is kept. Defaults to 90 days, at most 730. */
+  DURABULL_ACTIVITY_RETENTION_DAYS: optionalInt,
   DURABULL_WEBHOOK_ALLOW_HTTP: optionalBoolean,
   LINEAR_OAUTH_CLIENT_ID: optionalString,
   LINEAR_OAUTH_CLIENT_SECRET: optionalString,

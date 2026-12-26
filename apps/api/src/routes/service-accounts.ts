@@ -10,6 +10,7 @@ import {
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   rebalanceCapacity,
@@ -92,6 +93,7 @@ const app = new Hono()
       expiresAt: expiresAt(body.expiresInDays),
       createdByUserId: user.id,
     })
+    describeActivity(c, { targetId: created.id, targetName: body.name })
     // The token is shown exactly once. Like every OAuth access token it is
     // stored for bearer lookup; the secret record keeps a scrypt hash and the
     // last four characters for display and audit.
@@ -103,6 +105,8 @@ const app = new Hono()
     const user = c.get('user')!
     await requireFeature(organizationId, 'automation.service_accounts')
     const { id } = c.req.param()
+    const existing = await serviceAccountRepository.findInOrganization(organizationId, id)
+    describeActivity(c, { targetName: existing?.name })
     const result = await serviceAccountRepository.rotateToken({
       organizationId,
       id,
@@ -120,6 +124,13 @@ const app = new Hono()
     const { disabled } = c.req.valid('json')
     const existing = await serviceAccountRepository.findInOrganization(organizationId, id)
     if (!existing) return c.json({ error: 'Service account not found' }, 404)
+    describeActivity(c, {
+      targetName: existing.name,
+      detail: {
+        from: existing.disabled ? 'disabled' : 'enabled',
+        to: disabled ? 'disabled' : 'enabled',
+      },
+    })
     if (!disabled && existing.disabled) {
       await requireFeature(organizationId, 'automation.service_accounts')
       await assertCapacity(organizationId, 'service_accounts.enabled')
@@ -131,7 +142,10 @@ const app = new Hono()
 
   .delete('/:id', adminOnly, async (c) => {
     const organizationId = c.get('organizationId')!
-    const deleted = await serviceAccountRepository.delete(organizationId, c.req.param('id'))
+    const id = c.req.param('id')
+    const existing = await serviceAccountRepository.findInOrganization(organizationId, id)
+    describeActivity(c, { targetName: existing?.name })
+    const deleted = await serviceAccountRepository.delete(organizationId, id)
     if (!deleted) return c.json({ error: 'Service account not found' }, 404)
     await rebalanceCapacity(organizationId)
     return c.json({ success: true })

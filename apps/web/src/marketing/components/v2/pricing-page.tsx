@@ -87,6 +87,7 @@ function planHighlights(plan: CloudPlan): string[] {
     plan.limits.serviceAccounts > 0
       ? `${prefix}${countOf(plan.limits.serviceAccounts, 'service account')}`
       : 'No service accounts',
+    ...(plan.features.activityLog ? ['Activity log of who changed what'] : []),
     plan.support,
   ]
 }
@@ -213,6 +214,10 @@ const MATRIX: Array<{ label: string; value: (plan: CloudPlan) => string | boolea
   { label: 'Enabled Redis connections', value: (p) => planLimit(p, p.limits.connections) },
   { label: 'Members (incl. pending invitations)', value: (p) => planLimit(p, p.limits.members) },
   { label: 'Read-only viewer role', value: (p) => p.features.viewerRole },
+  {
+    label: 'Activity log: who changed what, with CSV export',
+    value: (p) => p.features.activityLog,
+  },
   { label: 'Queues on included connections', value: () => 'All' },
   { label: 'Fees per job, retry or MCP call', value: () => 'None' },
   { label: 'Inspect jobs, logs, queues and workers', value: () => true },

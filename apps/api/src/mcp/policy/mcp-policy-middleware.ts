@@ -2,7 +2,11 @@ import { buildWwwAuthenticateChallenge } from '@durabull/mcp/auth'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { READ_ONLY_ROLE_BODY } from '../../middleware/read-only-guard'
-import { hashMcpToolInput, writeMcpAuditEventNonBlocking } from '../audit/mcp-audit'
+import {
+  describeMcpChange,
+  hashMcpToolInput,
+  writeMcpAuditEventNonBlocking,
+} from '../audit/mcp-audit'
 import { getMcpAuthConfig } from '../auth/mcp-auth-config'
 import type { McpSession } from '../auth/mcp-session-middleware'
 import { resolveConnectionForPrincipal } from '../connections/resolve-connection'
@@ -181,6 +185,10 @@ export function createMcpPolicyMiddleware(appBaseUrl?: string) {
         denialReason: decision.denialReason,
         inputHash,
         responseClass: 'policy_denied',
+        change: describeMcpChange(toolCall.toolName, toolCall.arguments, {
+          clientId: session.clientId,
+          organizationId: null,
+        }),
       })
 
       return jsonRpcErrorResponse(
@@ -238,6 +246,10 @@ export function createMcpPolicyMiddleware(appBaseUrl?: string) {
         denialReason: billing.denialReason,
         inputHash,
         responseClass: 'policy_denied',
+        change: describeMcpChange(toolCall.toolName, toolCall.arguments, {
+          clientId: session.clientId,
+          organizationId: c.get('mcpResolvedConnection')?.organizationId ?? null,
+        }),
       })
       return jsonRpcErrorResponse(
         c,

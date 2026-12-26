@@ -3,6 +3,8 @@
  * This file exists to avoid circular dependencies in the relations definition.
  */
 
+// Activity log schema tables
+export { organizationActivity } from './activity/schema'
 // Alert schema tables
 export { alertCheckCursor } from './alert-check-cursor/schema'
 export { alertDelivery } from './alert-delivery/schema'
