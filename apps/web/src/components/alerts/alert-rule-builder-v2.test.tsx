@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps, ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertRuleBuilder } from '@/components/alerts/alert-rule-builder-v2'
-import type { AlertRuleRecord } from '@/hooks/use-alerts'
+import type { EditableAlertRule } from '@/hooks/use-alerts'
 
 const { toastSuccessMock, toastWarningMock, toastErrorMock, useAlertDestinationsMock } = vi.hoisted(
   () => ({
@@ -49,7 +49,7 @@ vi.mock('@/hooks/use-alerts', () => ({
   useLinearMetadata: () => ({ data: undefined, isLoading: false }),
 }))
 
-function createRule(overrides: Partial<AlertRuleRecord> = {}): AlertRuleRecord {
+function createRule(overrides: Partial<EditableAlertRule> = {}): EditableAlertRule {
   return {
     id: 'rule-1',
     organizationId: 'org-1',
@@ -107,6 +107,17 @@ describe('AlertRuleBuilder', () => {
       '≥ 25 new failures within 5 min'
     )
     expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('all queues')
+  })
+
+  it('says what the rules need that can stay silent for good', async () => {
+    const user = userEvent.setup()
+    renderBuilder({ initialTemplateKey: undefined })
+    await user.click(screen.getByTestId('alert-rule-type-workers_missing'))
+    expect(screen.getByText('CLIENT LIST').closest('p')).toHaveTextContent(
+      /INFO.*at most 2,000 clients.*run a live test after saving.*Backlog rule/
+    )
+    await user.click(screen.getByTestId('alert-rule-type-schedule_missed'))
+    expect(screen.getByText(/BullMQ before 5\.45/)).toBeInTheDocument()
   })
 
   it('builds a workers rule that also fires without waiting jobs', async () => {

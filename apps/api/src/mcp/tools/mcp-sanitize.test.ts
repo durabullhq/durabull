@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-import { sanitizeMcpOutput } from './mcp-sanitize'
+import { sanitizeAlertEventContext, sanitizeMcpOutput } from './mcp-sanitize'
 
 describe('mcp-sanitize api helpers', () => {
   it('sanitizes alert event summaries without leaking redis URLs', () => {
@@ -10,5 +10,17 @@ describe('mcp-sanitize api helpers', () => {
 
     expect(JSON.stringify(value)).not.toContain('redis://')
     expect(redactionCount).toBeGreaterThan(0)
+  })
+
+  it('leaves out what the monitor remembers about its own messages', () => {
+    const announcement = {
+      at: 1,
+      until: 1,
+      recent: [['nightly', 1]],
+      extra: { since: 1, count: 0 },
+    }
+    expect(sanitizeAlertEventContext({ missedSchedules: 1, announcement })).toEqual({
+      missedSchedules: 1,
+    })
   })
 })

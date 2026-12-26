@@ -218,6 +218,8 @@ function resolutionDescription(
       return 'Resolved automatically: the condition cleared'
     case 'rule_changed':
       return 'Resolved because the alert rule changed'
+    case 'replaced':
+      return 'Replaced by a newer incident: another scheduled job missed its run'
     default:
       return view.resolvedByName
         ? `Resolved by *${slackInline(view.resolvedByName, 80)}*`

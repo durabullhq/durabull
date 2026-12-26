@@ -289,6 +289,11 @@ async function collectLinearIssueRefs(event: AlertEvent): Promise<LinearIssueRef
       expectedClaimedAt: delivery.claimedAt,
     })
   }
+  // Deliveries that are not due yet will never be sent either. If the message was to announce
+  // other incidents too, those must not wait for that.
+  if ((event.context as Record<string, unknown> | null)?.alsoFiredFor) {
+    await alertEventRepository.releaseAnnouncedWith(event.id)
+  }
 
   const deliveries = await alertDeliveryRepository.listByEvent(event.id)
   for (const delivery of deliveries) {
@@ -416,9 +421,11 @@ function buildResolutionComment({
         ? 'Durabull auto-resolved this incident because the alert condition is no longer met.'
         : reason.kind === 'rule_changed'
           ? 'Durabull resolved this incident because its alert rule was disabled, edited, or deleted.'
-          : reason.kind === 'legacy'
-            ? 'This incident was previously resolved in Durabull; its original resolution reason was not recorded.'
-            : 'This incident was marked resolved by an operator in Durabull.'
+          : reason.kind === 'replaced'
+            ? 'Another scheduled job missed its run. A newer incident in Durabull covers all of them.'
+            : reason.kind === 'legacy'
+              ? 'This incident was previously resolved in Durabull; its original resolution reason was not recorded.'
+              : 'This incident was marked resolved by an operator in Durabull.'
 
   const lines = [
     '✅ **Incident resolved in Durabull**',

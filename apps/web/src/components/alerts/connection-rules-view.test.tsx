@@ -303,6 +303,39 @@ describe('ConnectionRulesView', () => {
     expect(screen.getByText('Muted')).toBeInTheDocument()
   })
 
+  it('shows that a rule cannot be checked, and why', () => {
+    const cannotCheck = 'Workers cannot be checked: too many clients.'
+    useConnectionAlertRulesMock.mockReturnValue({
+      isLoading: false,
+      data: {
+        rules: [
+          buildRule({ type: 'workers_missing', config: { missingMinutes: 5 }, cannotCheck }),
+          buildRule({ id: 'rule-2', type: 'workers_missing', state: 'snoozed', cannotCheck }),
+          buildRule({ id: 'rule-3' }),
+        ],
+      },
+    })
+    render(<ConnectionRulesView orgSlug="acme" connectionId="conn-1" />)
+    expect(screen.getAllByLabelText(`Cannot be checked. ${cannotCheck}`)).toHaveLength(1)
+  })
+
+  it('does not offer to edit or copy a rule of an unknown type', async () => {
+    const user = userEvent.setup()
+    useConnectionAlertRulesMock.mockReturnValue({
+      isLoading: false,
+      data: { rules: [buildRule({ type: 'unknown', config: { limit: 3 } })] },
+    })
+    render(<ConnectionRulesView orgSlug="acme" connectionId="conn-1" />)
+    expect(screen.getByLabelText('Unknown Type')).toBeInTheDocument()
+    expect(screen.queryByText(/new failures/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Duplicate' })).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('alert-rule-row'))
+    expect(navigateMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Mute' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled()
+  })
+
   it('snoozes a rule from the row snooze menu', async () => {
     const user = userEvent.setup()
 

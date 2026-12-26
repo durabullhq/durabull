@@ -38,7 +38,9 @@ import { confirmWithEvents, createScanBudget, readQueueSnapshot } from '../lib/a
 import { createWorkerNames, readQueueSignals } from '../lib/alert-signal-sample'
 import {
   backlogConfigSchema,
+  isWorkerListProblem,
   scheduleMissedConfigSchema,
+  WORKER_LIST_PROBLEMS,
   workersMissingConfigSchema,
 } from '../lib/alert-signals'
 import {
@@ -290,8 +292,20 @@ const app = new Hono()
       organizationId
     )
 
+    // The monitor stores this on every poll. It holds for the whole connection.
+    const listProblem = rules.some((rule) => rule.type === 'workers_missing' && rule.enabled)
+      ? await alertCheckCursorRepository.findWorkerListProblem(
+          connectionId,
+          new Date(Date.now() - 24 * 60 * 60_000)
+        )
+      : null
+    const cannotCheck = isWorkerListProblem(listProblem) ? WORKER_LIST_PROBLEMS[listProblem] : null
+
     return c.json({
-      rules: rules.map((rule) => serializeAlertRule(rule, suspendedRules.has(rule.id))),
+      rules: rules.map((rule) => ({
+        ...serializeAlertRule(rule, suspendedRules.has(rule.id)),
+        cannotCheck: rule.type === 'workers_missing' && rule.enabled ? cannotCheck : null,
+      })),
       destinations: destinations.map((destination) => ({
         id: destination.id,
         name: destination.name,

@@ -50,8 +50,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type {
   AlertDestinationRecord,
   AlertRuleMutationInput,
-  AlertRuleRecord,
   AlertTestResult,
+  EditableAlertRule,
 } from '@/hooks/use-alerts'
 import { useAlertDestinations, useLinearMetadata, useTestWebhook } from '@/hooks/use-alerts'
 import { useEntitlement } from '@/hooks/use-entitlement'
@@ -68,9 +68,9 @@ interface AlertRuleBuilderProps {
   connectionName?: string | null
   availableQueues: string[]
   /** Existing rule when editing. */
-  rule?: AlertRuleRecord | null
+  rule?: EditableAlertRule | null
   /** Create mode: rule to duplicate (`?from=` search param, resolved by the route). */
-  duplicateFrom?: AlertRuleRecord | null
+  duplicateFrom?: EditableAlertRule | null
   /** Create mode: template key to preselect (`?template=` search param). */
   initialTemplateKey?: string
   onSave: (inputs: AlertRuleMutationInput[]) => Promise<void>
@@ -141,6 +141,19 @@ function suggestRuleName(draft: AlertRuleDraft): string {
     default:
       return `${queuePart}: alert`
   }
+}
+
+function ConditionNote({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <p
+      className={cn(
+        'rounded-md border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground',
+        className
+      )}
+    >
+      {children}
+    </p>
+  )
 }
 
 export function AlertRuleBuilder({
@@ -606,6 +619,12 @@ export function AlertRuleBuilder({
                     Keep &quot;If jobs wait&quot; when your workers scale down to zero.
                   </p>
                 </div>
+                <ConditionNote className="sm:col-span-3">
+                  Needs a Redis user that may run <code>INFO</code> and <code>CLIENT LIST</code>,
+                  and a server with at most 2,000 clients. Otherwise this rule never fires: run a
+                  live test after saving, or use a Backlog rule instead. Queues in which nothing has
+                  happened since the rule was created are left out.
+                </ConditionNote>
               </div>
             ) : null}
 
@@ -646,14 +665,18 @@ export function AlertRuleBuilder({
                   onBlur={() => markTouched('scheduleMissedGraceMinutes')}
                   helper="How late a run of a job scheduler may start before you hear about it."
                 />
+                <ConditionNote className="sm:col-span-2">
+                  With BullMQ before 5.45, a schedule that has lost its next run looks like one that
+                  ended, so this rule does not report it.
+                </ConditionNote>
               </div>
             ) : null}
 
             {draft.type === 'job_failed' ? (
-              <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+              <ConditionNote>
                 Every failed job opens exactly one deduplicated Linear issue. Tune the per-poll
                 issue cap under Advanced.
-              </p>
+              </ConditionNote>
             ) : null}
 
             {draft.type === 'redis_health' ? (

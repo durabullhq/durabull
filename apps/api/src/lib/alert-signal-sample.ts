@@ -3,18 +3,18 @@ import type { Queue } from 'bullmq'
 import type { OverdueSchedule, QueueSignals, SignalPlan, WorkerListProblem } from './alert-signals'
 
 /**
- * `CLIENT LIST` returns every client of the server, about 450 bytes each. This keeps the reply
- * below 2.5 MB.
+ * `CLIENT LIST` returns every client of the server, about 460 bytes each, and Redis does nothing else
+ * meanwhile. This keeps the reply below 1 MB and the pause to a few milliseconds.
  */
-export const MAX_LISTED_CLIENTS = 5_000
+export const MAX_LISTED_CLIENTS = 2_000
 /** Schedules that have ended stay in the past for good, so there can be many of them. */
 const MAX_SCHEDULES_CHECKED = 500
-const MAX_SCHEDULES_RETURNED = 20
 const MAX_SCHEDULE_ID_LENGTH = 100
 
 /**
  * One call per queue and poll. Everything is O(1) or O(log n), apart from the schedules that are
- * due in the past, of which it looks at 500 at most: none on a healthy queue.
+ * due in the past, of which it looks at the newest 500 at most: none on a healthy queue. The newest
+ * come first, so that old ones that never run again cannot hide a run that was missed just now.
  *
  * A schedule's score in the `repeat` set is when it is due next. BullMQ moves it on when a worker
  * starts the run. So a score in the past means that the run still waits, that the schedule has
@@ -35,15 +35,23 @@ if ARGV[3] == '1' then
   end
 end
 
+-- Set when a worker starts the first job of a period, and gone when the period is over.
+local limitedUntil = 0
+if ARGV[3] == '1' then
+  local left = rcall('PTTL', KEYS[6])
+  if left > 0 then
+    limitedUntil = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000) + left
+  end
+end
+
 local overdue, checked, unclear = {}, 0, 0
 if ARGV[4] ~= '' then
   local limit = tonumber(ARGV[5])
   local grace = tonumber(ARGV[4])
-  local entries = rcall('ZRANGEBYSCORE', KEYS[4], '(0', string.format('%.0f', at - grace),
+  local entries = rcall('ZREVRANGEBYSCORE', KEYS[4], string.format('%.0f', at - grace), '(0',
     'WITHSCORES', 'LIMIT', 0, limit)
   checked = #entries / 2
   for i = 1, #entries, 2 do
-    if #overdue >= tonumber(ARGV[6]) * 4 then break end
     local id = entries[i]
     local due = tonumber(entries[i + 1])
     local dueText = string.format('%.0f', due)
@@ -59,7 +67,7 @@ if ARGV[4] ~= '' then
       end
     end
     if waits then
-      overdue[#overdue + 1] = id
+      overdue[#overdue + 1] = string.sub(id, 1, 200)
       overdue[#overdue + 1] = due
       overdue[#overdue + 1] = 0
       overdue[#overdue + 1] = due
@@ -76,7 +84,7 @@ if ARGV[4] ~= '' then
       elseif not s[2] and not endsAt and recurs then
         local lateSince = math.max(due, started or 0)
         if at - lateSince >= grace then
-          overdue[#overdue + 1] = id
+          overdue[#overdue + 1] = string.sub(id, 1, 200)
           overdue[#overdue + 1] = due
           overdue[#overdue + 1] = 1
           overdue[#overdue + 1] = lateSince
@@ -85,7 +93,7 @@ if ARGV[4] ~= '' then
     end
   end
 end
-return {at, paused, working, tonumber(rcall('GET', KEYS[5]) or '0'), checked, unclear, overdue}
+return {at, paused, working, tonumber(rcall('GET', KEYS[5]) or '0'), limitedUntil, checked, unclear, overdue}
 `
 
 type SignalsReply = [
@@ -93,6 +101,7 @@ type SignalsReply = [
   paused: number,
   working: number,
   added: number,
+  limitedUntil: number,
   checked: number,
   unclear: number,
   overdue: Array<string | number>,
@@ -166,25 +175,25 @@ export async function readQueueSignals(
   try {
     const client = (await queue.client) as unknown as SignalsClient
     if (!client.durabullQueueSignals) {
-      client.defineCommand('durabullQueueSignals', { numberOfKeys: 5, lua: QUEUE_SIGNALS_SCRIPT })
+      client.defineCommand('durabullQueueSignals', { numberOfKeys: 6, lua: QUEUE_SIGNALS_SCRIPT })
     }
     const wantsWorkers = plan.workers.length > 0
-    const { meta, delayed, active, repeat, id } = queue.keys
+    const { meta, delayed, active, repeat, id, limiter } = queue.keys
     const reply = await client.durabullQueueSignals?.(
       meta ?? '',
       delayed ?? '',
       active ?? '',
       repeat ?? '',
       id ?? '',
+      limiter ?? '',
       Date.now(),
       queue.keys[''] ?? '',
       wantsWorkers ? '1' : '0',
       plan.graceMinutes === null ? '' : plan.graceMinutes * 60_000,
-      MAX_SCHEDULES_CHECKED,
-      MAX_SCHEDULES_RETURNED
+      MAX_SCHEDULES_CHECKED
     )
     if (!reply) return null
-    const [at, paused, working, added, checked, unclear, flat]: SignalsReply = reply
+    const [at, paused, working, added, limitedUntil, checked, unclear, flat]: SignalsReply = reply
     const waiting = paused === 1 ? 0 : waitingJobs
     // The list is the largest reply by far, so it is left out while its content does not matter.
     const needsNames =
@@ -198,6 +207,7 @@ export async function readQueueSignals(
       waiting,
       working: working === 1,
       added,
+      limitedUntil,
       workers:
         names === null
           ? null

@@ -13,6 +13,7 @@ import {
   evaluateBacklog,
   evaluateScheduleMissed,
   evaluateWorkersMissing,
+  type MissedRuns,
   planSignals,
   type QueueSignals,
   scheduleMissedConfigSchema,
@@ -31,6 +32,8 @@ export interface AlertEvaluation {
   available?: boolean
   summary: string
   context: Record<string, unknown>
+  /** Set by missed schedules, for `planAnnouncement`. Not stored. */
+  missed?: MissedRuns
 }
 
 export interface QueueSnapshot {

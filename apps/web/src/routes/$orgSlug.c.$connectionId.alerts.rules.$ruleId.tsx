@@ -1,9 +1,11 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
+import { UnknownRuleTypeNotice } from '@/components/alerts/alert-primitives'
 import {
   AlertRuleBuilder,
   AlertRuleBuilderSkeleton,
 } from '@/components/alerts/alert-rule-builder-v2'
+import { isEditableRule } from '@/components/alerts/alert-rule-form'
 import { useConnection } from '@/components/connection-provider'
 import { Button } from '@/components/ui/button'
 import {
@@ -63,6 +65,8 @@ export function EditAlertRuleRoute() {
       </div>
     )
   }
+
+  if (!isEditableRule(rule)) return <UnknownRuleTypeNotice />
 
   return (
     <AlertRuleBuilder

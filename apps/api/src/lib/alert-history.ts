@@ -31,6 +31,8 @@ const MAX_SCAN_AGE_MS = 15 * MINUTE_MS
  * that a window of W minutes always takes W polls and not sometimes one more.
  */
 const HALF_MINUTE_MS = MINUTE_MS / 2
+/** With polls less than a minute apart, buckets start at 1/16 minute, so short windows are exact. */
+const FINEST_WIDTH = 1 / 16
 const MAX_STORED_BUCKETS = 400
 
 /** Jobs that finished in about the minute (or longer, for old buckets) up to `at`, in ms. */
@@ -71,7 +73,13 @@ export interface QueueHistory {
   source?: string
   /** Only kept for the rules in `alert-signals.ts`. */
   signals?: SignalHistory
+  /** Only set if the queue is polled more than once a minute. */
+  pollIntervalMs?: number
 }
+
+/** By how much a job may be outside a window and still count, or inside and not. */
+const toleranceOf = (history: Pick<QueueHistory, 'pollIntervalMs'>): number =>
+  Math.min(HALF_MINUTE_MS, (history.pollIntervalMs ?? MINUTE_MS) / 2)
 
 export interface HistoryPlan {
   /** Longest failure window of the queue's rules, 0 if there is none. */
@@ -114,23 +122,29 @@ function addTo(buckets: FinishedBucket[], at: number, failed: number, completed:
 }
 
 /** Minutes, in powers of two, so that a bucket never has to be split when it grows. */
-function bucketWidth(ageMs: number): number {
-  let width = 1
+function bucketWidth(ageMs: number, finest: number): number {
+  let width = finest
   while (width * 2 <= ageMs / MINUTE_MS / 10) width *= 2
   return width
 }
 
-function compact(buckets: FinishedBucket[], now: number, windowMinutes: number) {
+function compact(
+  buckets: FinishedBucket[],
+  now: number,
+  windowMinutes: number,
+  pollIntervalMs?: number
+) {
+  const finest = pollIntervalMs ? FINEST_WIDTH : 1
   const kept: FinishedBucket[] = []
   // Newest first: a bucket joins the next newer one while both fit the width of its age.
   for (const bucket of [...buckets].reverse()) {
     if (bucket.at <= now - windowMinutes * MINUTE_MS) continue
     if (bucket.failed === 0 && bucket.completed === 0) continue
     const newer = kept.at(-1)
-    const width = newer ? bucketWidth(now - newer.at) : 1
+    const width = newer ? bucketWidth(now - newer.at, finest) : finest
     const slot = (at: number) => Math.floor(at / (width * MINUTE_MS))
     // Two polls a minute apart can fall into the same minute of the clock. They stay apart.
-    const near = newer && (width > 1 || newer.at - bucket.at < HALF_MINUTE_MS)
+    const near = newer && (finest < 1 || width > 1 || newer.at - bucket.at < HALF_MINUTE_MS)
     if (newer && near && slot(newer.at) === slot(bucket.at)) {
       newer.failed += bucket.failed
       newer.completed += bucket.completed
@@ -189,6 +203,7 @@ export function advanceHistory(options: {
   const watchedFrom = before ? before.lastCheckedAt.getTime() : now
   const windowStart = now - plan.failureMinutes * MINUTE_MS
   const pollIntervalMs = options.pollIntervalMs ?? 0
+  const fastPolls = pollIntervalMs > 0 && pollIntervalMs < MINUTE_MS ? { pollIntervalMs } : {}
   const hadMetrics = previous && previous.metricCounts.failed + previous.metricCounts.completed > 0
   let buckets: FinishedBucket[] = []
   let gap: QueueHistory['gap'] = null
@@ -211,7 +226,7 @@ export function advanceHistory(options: {
       }
     }
     if (!inGap) addTo(buckets, toSecond(now), failed, completed)
-    buckets = compact(buckets, now, plan.failureMinutes)
+    buckets = compact(buckets, now, plan.failureMinutes, fastPolls.pollIntervalMs)
   }
 
   const maxGapMs = Math.max(MIN_WORK_GAP_MS, 2.5 * (options.pollIntervalMs ?? 0))
@@ -242,6 +257,7 @@ export function advanceHistory(options: {
           }),
         }
       : {}),
+    ...fastPolls,
   }
 }
 
@@ -280,14 +296,15 @@ export function applyEventScan(
   if (scan.counted && plan.failureMinutes > 0) {
     // Polls that the stream covers are replaced: adding the two up would count jobs twice. The
     // oldest may reach back further than the stream was read, so it keeps the larger number.
-    const covered = scan.from + Math.min(HALF_MINUTE_MS, (now - scan.from) / 2)
+    const tolerance = toleranceOf(history)
+    const covered = scan.from + Math.min(tolerance, (now - scan.from) / 2)
     const replaced = buckets.filter((bucket) => bucket.at > covered)
     buckets = buckets.filter((bucket) => bucket.at <= covered).map((bucket) => ({ ...bucket }))
     let found = scan.buckets
     const oldest = replaced[0]
     if (oldest) {
-      const same = countUntil(found, oldest.at + HALF_MINUTE_MS)
-      found = found.filter((bucket) => bucket.at > oldest.at + HALF_MINUTE_MS)
+      const same = countUntil(found, oldest.at + tolerance)
+      found = found.filter((bucket) => bucket.at > oldest.at + tolerance)
       addTo(
         buckets,
         oldest.at,
@@ -297,7 +314,7 @@ export function applyEventScan(
     }
     for (const bucket of found) addTo(buckets, bucket.at, bucket.failed, bucket.completed)
     if (!plan.countCompletions) for (const bucket of buckets) bucket.completed = 0
-    buckets = compact(buckets, now, plan.failureMinutes)
+    buckets = compact(buckets, now, plan.failureMinutes, history.pollIntervalMs)
     failuresFrom = Math.min(failuresFrom, scan.from)
 
     if (gap && gap.to > scan.from) {
@@ -356,18 +373,19 @@ export function countInWindow(
   windowMinutes: number
 ): { failed: number; completed: number; failedAtMost: number; partial: boolean } {
   const start = now - windowMinutes * MINUTE_MS
+  const tolerance = toleranceOf(history)
   let failed = 0
   let completed = 0
   for (const bucket of history.buckets) {
-    if (bucket.at <= start + HALF_MINUTE_MS) continue
+    if (bucket.at <= start + tolerance) continue
     failed += bucket.failed
     completed += bucket.completed
   }
   const { gap } = history
-  if (!gap || gap.to <= start + HALF_MINUTE_MS) {
+  if (!gap || gap.to <= start + tolerance) {
     return { failed, completed, failedAtMost: failed, partial: false }
   }
-  const contained = gap.from >= start - HALF_MINUTE_MS
+  const contained = gap.from >= start - tolerance
   if (contained) {
     failed += gap.failed
     completed += gap.completed
@@ -412,6 +430,7 @@ export function serializeHistory(history: QueueHistory): Record<string, unknown>
       : {}),
     ...(history.source ? { h: history.source } : {}),
     ...(history.signals ? { q: serializeSignals(history.signals) } : {}),
+    ...(history.pollIntervalMs ? { p: history.pollIntervalMs } : {}),
   }
 }
 
@@ -474,6 +493,7 @@ export function restoreHistory(value: unknown): QueueHistory | null {
       : null,
     ...(typeof stored.h === 'string' ? { source: stored.h } : {}),
     ...(signals ? { signals } : {}),
+    ...(typeof stored.p === 'number' && stored.p > 0 ? { pollIntervalMs: stored.p } : {}),
   }
 }
 
