@@ -125,12 +125,26 @@ export async function dispatchAlertNotification(
   ruleName: string,
   options?: Pick<ProcessAlertDeliveriesOptions, 'background'>
 ): Promise<void> {
-  const deliveries = await Promise.all(
+  await alertDeliveryRepository.enqueueMany(await buildDeliveryInputs(channels, event))
+  await processAlertDeliveries(event, connection, ruleName, options)
+}
+
+export function buildDeliveryInputs(
+  channels: NotificationChannel[],
+  event: Pick<AlertEvent, 'id' | 'organizationId'>
+) {
+  return Promise.all(
     channels.map((channel) => buildDeliveryInput(channel, event.id, event.organizationId))
   )
+}
 
-  await alertDeliveryRepository.enqueueMany(deliveries)
-  await processAlertDeliveries(event, connection, ruleName, options)
+/** What tells the deliveries of an incident apart, as in `findActiveFiringScopes`. */
+export function deliveryKey(channel: NotificationChannel): string {
+  return `${channel.type}:${
+    'destinationId' in channel
+      ? getSavedWebhookDeliveryTarget(channel.destinationId)
+      : getDeliveryTarget(channel)
+  }`
 }
 
 async function buildDeliveryInput(

@@ -244,6 +244,30 @@ describe('AlertEventsTable', () => {
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
   })
 
+  it('does not claim a delivery for incidents announced with another one', async () => {
+    const user = userEvent.setup()
+    renderTable(
+      <AlertEventsTable
+        orgSlug="acme"
+        events={[
+          createEvent({
+            notificationSentAt: '2026-03-24T10:01:00.000Z',
+            context: { announcedWith: 'event-2' },
+          }),
+        ]}
+        emptyTitle="No incidents"
+        emptyCopy="Everything is quiet."
+      />
+    )
+
+    expect(screen.getByText('Announced with another incident')).toBeInTheDocument()
+    expect(screen.queryByText('Delivered')).not.toBeInTheDocument()
+
+    await openRowActionsMenu(user)
+    await user.click(screen.getByRole('menuitem', { name: 'View details' }))
+    expect(await screen.findByText(/announced in the message of another incident/i)).toBeVisible()
+  })
+
   it('does not open details when activating the fired-time tooltip trigger', async () => {
     const user = userEvent.setup()
 

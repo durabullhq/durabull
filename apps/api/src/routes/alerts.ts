@@ -29,9 +29,12 @@ import {
   type CursorState,
   evaluateRedisHealthRule,
   evaluateRule,
+  planHistory,
   type QueueSnapshot,
 } from '../lib/alert-evaluator'
+import { advanceHistory, historySource, restoreHistory } from '../lib/alert-history'
 import { processAlertDeliveries } from '../lib/alert-notifier'
+import { confirmWithEvents, createScanBudget, readQueueSnapshot } from '../lib/alert-queue-sample'
 import {
   mergeWebhookSecretsOnUpdate,
   resolveWebhookTestSecret,
@@ -52,6 +55,7 @@ import {
   redisHealthConfigSchema,
   restoreRedisHealthSnapshot,
 } from '../lib/redis-health'
+import { getRedisHealthSampleIntervalMs } from '../lib/redis-health-history'
 import {
   findActiveSlackInstallation,
   queueSlackMessageSync,
@@ -490,44 +494,50 @@ const app = new Hono()
           connectionPrefix,
           redisOptions
         )
-        const [jobCountsRaw, failedMetricsRaw, completedMetricsRaw] = await Promise.all([
-          queue.getJobCounts('failed', 'waiting', 'active', 'completed'),
-          queue.getMetrics('failed', 0, 60),
-          queue.getMetrics('completed', 0, 60),
-        ])
-
-        snapshot = {
-          queueName,
-          connectionName,
-          jobCounts: {
-            failed: jobCountsRaw.failed ?? 0,
-            waiting: jobCountsRaw.waiting ?? 0,
-            active: jobCountsRaw.active ?? 0,
-            completed: jobCountsRaw.completed ?? 0,
-          },
-          failedMetrics: {
-            count: failedMetricsRaw.meta.count,
-            dataPoints: failedMetricsRaw.data,
-          },
-          completedMetrics: {
-            count: completedMetricsRaw.meta.count,
-            dataPoints: completedMetricsRaw.data,
-          },
-        }
-
         const cursorRow = await alertCheckCursorRepository.findByConnectionQueue(
           connectionId,
           queueName
         )
-        const cursor: CursorState | null = cursorRow
-          ? {
-              lastCheckedAt: cursorRow.lastCheckedAt,
-              lastFailedCount: cursorRow.lastFailedCount,
-              lastCompletedCount: cursorRow.lastCompletedCount,
-            }
-          : null
+        const stored = restoreHistory(
+          (cursorRow?.lastMetricsSnapshot as { history?: unknown } | null | undefined)?.history
+        )
+        const source = historySource({ url: connectionUrl, prefix: connectionPrefix })
+        // What was seen in another Redis says nothing about this one.
+        const sameRedis = !stored?.source || stored.source === source
+        const previous = sameRedis ? stored : null
+        const cursor: CursorState | null =
+          cursorRow && sameRedis
+            ? {
+                lastCheckedAt: cursorRow.lastCheckedAt,
+                lastFailedCount: cursorRow.lastFailedCount,
+                lastCompletedCount: cursorRow.lastCompletedCount,
+              }
+            : null
 
-        evaluation = evaluateRule(rule, snapshot, cursor)
+        const plan = planHistory([rule])
+        const sampled = await readQueueSnapshot(queue, queueName, connectionName, {
+          plan,
+          newestFailure: previous?.newestFailure ?? null,
+        })
+        const capturedAt = new Date()
+        snapshot = sampled
+        const history = advanceHistory({
+          previous,
+          cursor,
+          snapshot: sampled,
+          capturedAt,
+          plan,
+          pollIntervalMs: getRedisHealthSampleIntervalMs(),
+        })
+        const confirmed = await confirmWithEvents(
+          queue,
+          { ...sampled, history },
+          [rule],
+          capturedAt,
+          plan,
+          createScanBudget()
+        )
+        evaluation = evaluateRule(rule, confirmed, cursor, capturedAt)
       }
 
       const notificationChannels = Array.isArray(rule.notificationChannels)

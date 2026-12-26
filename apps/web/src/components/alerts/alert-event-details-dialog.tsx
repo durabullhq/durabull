@@ -151,8 +151,9 @@ function AlertEventDetails({ event }: { event: AlertEventRecord }) {
         </h4>
         {event.deliveries.length === 0 ? (
           <p className="rounded-lg border border-dashed bg-muted/40 p-3 text-sm text-muted-foreground">
-            No notification channels were configured when this alert fired, so nothing was
-            delivered.
+            {event.context?.announcedWith
+              ? 'This incident was announced in the message of another incident of the same rule. The delivery attempts are listed there.'
+              : 'No notification channels were configured when this alert fired, so nothing was delivered.'}
           </p>
         ) : (
           <ul className="space-y-2">

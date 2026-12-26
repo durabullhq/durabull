@@ -361,8 +361,9 @@ These paths are relative to `/api/c/:connectionId`:
 | `POST` | `/alerts/webhooks/test` | Send a test to a custom webhook |
 
 Snooze requests use `{ "minutes": N }` with `1`–`10080` minutes. Rules support job failures,
-queue thresholds, failure rates, stalled queues, and Redis health conditions. See
-[Redis Health Alerts](/documentation/workflows/redis-health-alerts) and the integration guides.
+queue thresholds, failure rates, stalled queues, and Redis health conditions. The `evaluation` of a
+rule test has `available: false` while the condition cannot be decided yet. See
+[Queue Alerts](/documentation/workflows/queue-alerts), [Redis Health Alerts](/documentation/workflows/redis-health-alerts) and the integration guides.
 
 ### Redis Keys
 

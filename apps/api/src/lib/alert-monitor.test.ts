@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -826,7 +826,11 @@ describe('alert monitor', () => {
         completed: queueName === 'email-send' ? 100 : 25,
       })),
       getMetrics: mock(async (metric: string) => ({
-        meta: { count: metric === 'failed' ? (queueName === 'email-send' ? 8 : 0) : 100 },
+        meta: {
+          count: metric === 'failed' ? (queueName === 'email-send' ? 8 : 0) : 100,
+          prevTS: Date.now(),
+          prevCount: metric === 'failed' ? (queueName === 'email-send' ? 8 : 0) : 100,
+        },
         data: metric === 'failed' ? [8] : [100],
       })),
     }))
@@ -1661,12 +1665,23 @@ describe('alert monitor', () => {
         lastMetricsSnapshot: { evaluationApplied: true },
       })
 
+      // The failures stay in the window, so the incident does too, until they are too old.
       await poll()
-      expect((await listRuleEvents(rule.id)).map((event) => event.status)).toEqual(['resolved'])
-      await poll()
+      expect((await listRuleEvents(rule.id)).map((event) => event.status)).toEqual(['firing'])
+      try {
+        for (let minute = 1; minute <= 7; minute += 1) {
+          setSystemTime(Date.now() + 60_000)
+          await poll()
+        }
+        expect((await listRuleEvents(rule.id)).map((event) => event.status)).toEqual(['resolved'])
+        await poll()
+      } finally {
+        setSystemTime()
+      }
       expect((await cursor('email-send'))?.lastMetricsSnapshot).toEqual({
         kind: 'queue',
         evaluationApplied: true,
+        history: { v: 2, f: expect.any(Number), h: expect.any(String) },
       })
     })
 
