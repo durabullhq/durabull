@@ -144,7 +144,8 @@ function HistoryChart({
   if (showEarlier) {
     config.earlier = {
       label: `${compared.label}, ${offsetDays} days earlier`,
-      color: 'var(--color-muted-foreground)',
+      // The strongest ink: far from every series in lightness, not only in hue, in both themes.
+      color: 'var(--color-foreground)',
     }
   }
 

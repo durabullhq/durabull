@@ -139,10 +139,18 @@ function readQueueRow(row: QueueHistoryPointRow, knownSince: number | null): Sto
   }
 }
 
+/** Redis did not let the sampler read any queue. The row's zeros mean nothing. */
+function isRefused(row: QueueHistoryTotalsRow): boolean {
+  return row.queueCount > 0 && row.sampledQueues === 0
+}
+
 function readTotalsRow(row: QueueHistoryTotalsRow): StoredRow {
   const count = (jobs: number | null, seconds: number) =>
     jobs === null || seconds === 0 ? null : { jobs, seconds }
   const capturedAt = row.capturedAt.getTime()
+  if (isRefused(row)) {
+    return { capturedAt, observation: null, gaps: NO_GAPS, uncountedQueues: 0 }
+  }
   return {
     capturedAt,
     gaps: {
@@ -351,7 +359,7 @@ export async function getQueueHistory(options: QueueHistoryOptions) {
 
   const sampledBuckets = series.filter((point) => point.sampleCount > 0).length
   const uncountedQueues = rows.reduce((most, row) => Math.max(most, row.uncountedQueues), 0)
-  const sampledThrough = latest?.sampledThrough ?? null
+  const sampledThrough = latest?.sampledThrough || null
   return {
     collectionEnabled: isQueueHistoryEnabled(),
     sampleIntervalMinutes: QUEUE_HISTORY_SAMPLE_MINUTES,
@@ -363,6 +371,8 @@ export async function getQueueHistory(options: QueueHistoryOptions) {
       queueCount: latest?.queueCount ?? 0,
       sampledQueues: latest?.sampledQueues ?? 0,
       sampledThrough,
+      /** False when the Redis user of the connection may not read the queues. */
+      readable: latest === null || !isRefused(latest),
       /** False for a queue that is not in the sampled part. */
       included:
         queueName === undefined ||

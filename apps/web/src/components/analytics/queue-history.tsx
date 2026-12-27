@@ -29,6 +29,9 @@ const SECTION_TITLE = 'Queue history'
 /** Past this many missed samples the newest one no longer describes the present. */
 const STALE_AFTER_SAMPLES = 3
 
+const NO_ACCESS =
+  'The Redis user of this connection is not allowed to read them. It needs the read commands, EVAL and EVALSHA for the keys of your queues.'
+
 const formatRate = (value: number) => `${formatQueueCount(value)}/min`
 
 const SUMMARY_METRICS: {
@@ -144,6 +147,7 @@ export function QueueHistoryView({
 function FreshnessBadge({ data }: { data: QueueHistoryResponse }) {
   if (!data.collectionEnabled) return <Badge variant="neutral">Collection off</Badge>
   if (data.latestSampleAt === null) return <Badge variant="neutral">Collecting</Badge>
+  if (!data.coverage.readable) return <Badge variant="warning">No access</Badge>
   const ageMs = Date.now() - Date.parse(data.latestSampleAt)
   // A sample carries the time its interval began, so a healthy one is up to two intervals old.
   return ageMs > (STALE_AFTER_SAMPLES + 1) * data.sampleIntervalMinutes * 60_000 ? (
@@ -234,7 +238,13 @@ function HistoryNotes({
         </Note>
       ) : null}
       {hasHistory ? <CountsNote data={data} scope={scope} /> : null}
-      {scope === 'connection' && coverage.sampledQueues < coverage.queueCount ? (
+      {hasHistory && !coverage.readable ? (
+        <Note testId="queue-history-no-access" title="New samples are missing.">
+          {NO_ACCESS}
+        </Note>
+      ) : scope === 'connection' &&
+        coverage.readable &&
+        coverage.sampledQueues < coverage.queueCount ? (
         <Note
           title={`${formatNumber(coverage.sampledQueues)} of ${formatNumber(coverage.queueCount)} queues are recorded.`}
         >
@@ -358,6 +368,9 @@ function NoHistory({
   if (!collectionEnabled) {
     title = 'Queue history is turned off'
     description = 'Set DURABULL_QUEUE_HISTORY_ENABLED to true on this deployment to record it.'
+  } else if (!coverage.readable) {
+    title = 'Durabull may not read these queues'
+    description = NO_ACCESS
   } else if (!coverage.included) {
     title = 'This queue is not recorded'
     description = `The connection has ${formatNumber(coverage.queueCount)} queues. Durabull records the first ${formatNumber(coverage.sampledQueues)} in name order.`

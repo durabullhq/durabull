@@ -331,6 +331,52 @@ describe('queue history', () => {
       error.mockRestore()
     })
 
+    it('says that nothing may be read instead of staying empty', async () => {
+      await discover(['mail'])
+      const queues: Counters = { 'bull:mail:': counters({ wait: 4, id: 10 }) }
+      let refusal: string | null = null
+      const { redis } = fakeRedis({ queues, fail: () => (refusal ? new Error(refusal) : null) })
+      const error = spyOn(console, 'error').mockImplementation(() => {})
+      const refusals = [
+        "NOPERM User app has no permissions to run the 'evalsha' command",
+        "ERR unknown command 'evalsha', with args beginning with:",
+        "NOPERM No permissions to access a key used as argument 'bull:mail:'",
+      ]
+      for (const [index, message] of refusals.entries()) {
+        refusal = message
+        setSystemTime(new Date(NOW + index * 5 * MINUTE))
+        await sampleQueueHistory({ connection, redis })
+        for (const queueName of ['mail', undefined]) {
+          const history = await read({ queueName })
+          expect(history.latestSampleAt).not.toBeNull()
+          expect(history.coverage).toMatchObject({ readable: false, included: true })
+          expect(history.range.sampledBuckets).toBe(0)
+        }
+      }
+      // The script runs, but every read in it is refused.
+      refusal = null
+      queues['bull:mail:'] = ''
+      setSystemTime(new Date(NOW + 15 * MINUTE))
+      await sampleQueueHistory({ connection, redis })
+      expect((await read()).coverage.readable).toBe(false)
+      expect((await read()).range.sampledBuckets).toBe(0)
+
+      queues['bull:mail:'] = counters({ wait: 4, id: 10 })
+      setSystemTime(new Date(NOW + 20 * MINUTE))
+      await sampleQueueHistory({ connection, redis })
+      const history = await read()
+      expect(history.coverage.readable).toBe(true)
+      expect(history.range.sampledBuckets).toBe(1)
+
+      // The same holds for the hourly rows.
+      setSystemTime(new Date(NOW + 60 * MINUTE))
+      await maintainQueueHistory(14)
+      const hours = await read({ queueName: 'mail', requestedMinutes: 2_880 })
+      const known = hours.series.filter((point) => point.waiting !== null)
+      expect(known.map((point) => point.waiting)).toEqual([4])
+      error.mockRestore()
+    })
+
     it('does not take a queue it may not read for an empty one', async () => {
       await discover(['mail', 'secret'])
       const queues: Counters = { 'bull:mail:': counters({ id: 10 }) }

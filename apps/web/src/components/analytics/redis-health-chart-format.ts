@@ -1,4 +1,8 @@
-const MULTI_DAY_RANGE_MS = 24 * 60 * 60 * 1000
+/**
+ * From here on the axis shows dates. Well above a day, because a 24-hour range comes out a little
+ * longer: a live one grows by seconds, and whole buckets at both ends add up to two hours.
+ */
+const MULTI_DAY_RANGE_MS = 36 * 60 * 60 * 1000
 
 export function formatRedisHealthChartTick(value: number, rangeDurationMs: number) {
   if (rangeDurationMs >= MULTI_DAY_RANGE_MS) {
