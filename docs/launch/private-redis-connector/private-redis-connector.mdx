@@ -110,7 +110,8 @@ update of Durabull it is connected to the old and the new version for a moment. 
   state, so it reaches the limit first, at about 16,000 jobs of 1.5 KB.
 - Pages with more than 1 MB of job data are read one at a time for all connectors of the server. Yours may
   wait for up to 80 seconds while others load, and then says that many large pages are loading. While it
-  waits, other pages of the same connection wait as well. Fewer jobs per page avoid it.
+  waits, other pages of the same connection wait as well. Alert rules are still checked, and your other
+  connections still load pages of up to 256 KB at once. Fewer jobs per page avoid the wait.
 - While others wait, a large page needs at least 2 Mbit/s from your network to Durabull. A slower one is
   stopped with a message.
 

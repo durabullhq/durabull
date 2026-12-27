@@ -27,7 +27,8 @@ Do these in order. Each step depends on the one before.
       `.env.example`. In the same pull request, remove `DURABULL_PUBLIC_CATALOG` from
       `apps/storybook`, and this folder. The app links to the page, so it has to be live before the next step.
 - [ ] The attack series of `docs/adr/0003-private-redis-connector.md` ran on the released code in a container
-      with 0.5 CPU and 512 MB, and none of the runs was killed.
+      with 0.5 CPU and 512 MB, including stalled replies next to honest traffic, and none of the runs was
+      killed.
 - [ ] **One organization.** The owner names it. `DURABULL_CONNECTOR_ENABLED=<organization id>` is set in the
       Render dashboard (`tooling/unified-app/RENDER.md`). Only it sees the connector and only its connectors
       are let in; the server checks both. The id is in the `organization` table and has 32 characters. A

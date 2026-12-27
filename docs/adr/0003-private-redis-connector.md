@@ -98,8 +98,8 @@ sockets against the database, which also covers paths without a hook, such as de
 | Frame | 32 KiB payload |
 | Unsent data | 8 MiB per stream, 8 MiB per socket, 32 MiB per process for both together. A write counts at least 512 bytes |
 | One Redis reply | 16 MiB, counting 128 bytes of overhead per element, 1 KiB per error and at least 512 bytes per frame |
-| Replies in progress or unread | 24 MiB per stream, 32 MiB per process |
-| Replies without a turn | 1 MiB per organization, 4 MiB for all together. An organization may always hold 256 KiB |
+| Replies in progress or unread | 24 MiB per stream, 32 MiB per process. Counts what is allocated, and what waits in the windows |
+| Replies without a turn | Every stream may always hold 256 KiB. Beyond that 768 KiB per organization and 4 MiB for all together, so one reply of 1 MiB |
 | Larger replies | one at a time in the process, see "Why large replies take turns" |
 | Rate while others wait for that reply | 2 Mbit/s, and at most 3 s behind |
 | Waiting for a turn | 80 s, then the page says so. Cloudflare ends a request after 100 s |
@@ -133,9 +133,10 @@ availability of the shared container.
 | Compromised Durabull floods the customer's Redis with connections | 16 per socket, counted until each is really closed |
 | Replies cut into tiny frames | Every frame has a minimum charge and counts towards a limit per organization. The parser only sees whole lines and strings, see below |
 | One organization fills the shared limits, for example with replies that never end | It is the one that loses a stream, not another organization, and it waits before the next. A reply also has a time limit |
-| A few organizations hold replies that never end, so that honest large pages do not fit | They lose the turn after 3 s without data and are last in the line for 80 s. Pages up to 1 MiB need no turn |
+| A few organizations hold replies that never end, so that honest large pages do not fit | They lose the turn after 3 s without data and are last in the line for 80 s. Pages up to 1 MiB need no turn, and those up to 256 KiB never wait for others |
 | One sends a large reply at just over 2 Mbit/s | It can keep the turn for up to 100 s, and a large page that waits for 80 s fails with a message. The next turn is somebody else's |
-| About sixty or more organizations do that at once | Large pages of everybody can fail. Small ones still load. Only organizations on the list can do it during the trial |
+| Many organizations send large replies that never end | Each delays large pages by about 3 s. With 20 of them a page of 10 MB waited up to 65 s, with 28 up to 84 s. From about 25 on, large pages of everybody can fail. Small ones still load. Only organizations on the list can do it during the trial |
+| A connector announces 16 MB and sends one byte, on many streams | A buffer grows with what arrives, and all of it counts |
 | Compromised Durabull floods the connector with pings | It answers none while congested and closes a socket that does not take its data |
 | Slow Redis or connector | Credit per stream, bounded queues, stall timeout |
 | Half-open sockets | 60 s idle timeout on the server, 90 s on the connector |
@@ -169,8 +170,11 @@ types are refused by their first byte.
 redis-parser joins a string that arrives in pieces in one pool for the whole process, three times the size
 of the string, and every piece cut from that pool keeps all of it in memory. Tiny strings that were cut in
 two pinned hundreds of megabytes this way and killed the server. The tunnel therefore joins split strings
-and lines itself, in a buffer of exactly their size, and hands on only whole ones, so the pool is never used
-for a connector. This needs no patch of a dependency. Direct connections still go through the parser as
+and lines itself and hands on only whole ones, so the pool is never used for a connector. The buffer grows with what
+arrives, four times at most and not past the next limit, because the size is only what the sender says. With a
+buffer of the announced size, 96 stalled replies of 16 MB counted as 1.5 GB of live memory for the engine. It
+then collected garbage so late that normal traffic took 170 to 370 MB more. Now it takes 20 to 50 MB,
+against about 20 without the stalled replies. This needs no patch of a dependency. Direct connections still go through the parser as
 before, with that weakness: there it takes a hostile Redis that a customer connected by address.
 
 ### Why replies are paced
@@ -199,27 +203,59 @@ Whoever has the turn has to keep going, but only while somebody else has waited 
 This replaced two rules: "the oldest large reply goes first" and "a share of the rate for each organization".
 The share could go far into debt after one large page and then made its small pages wait during a flood.
 
+**What a waiting page does not hold up.** At first an organization could hold 1 MiB in all without a turn. A
+large page that waited used that up, so a page of 20 KB on another connection of the same organization waited
+too, up to 36 s, or 33 s because of a turn of somebody else. And 17 organizations with 250 KB
+that never ended filled the room for all, below the size from which a slow reply is cut. Now every stream may
+hold 256 KiB, like its window, and only the part beyond that counts. All that can fill the shared room is
+therefore also large enough to be cut.
+
+This relaxes a bound: 8,000 streams with 256 KiB would be 2 GB. The hard stop is the limit for the process, which
+did not change. Replies, buffers and windows together stay at 32 MiB, and above that the organization that uses
+the most loses a stream. While a buffer grows, the old and the new one exist for a moment before that check, so
+the most there can be is 32 MiB plus one reply of 16 MiB. The old buffer counts towards the rate, as garbage.
+
+**Alert checks have a client of their own** for connections through a connector. Replies on one client arrive in
+order, so a page that waited for its turn also held up the checks behind it until they timed out after 30 s. The
+cost is one more stream per connection with queue rules. Direct connections still share one client.
+
 Replies now add up only for commands written in the same turn of the event loop, which is how a pipeline and
 the jobs of one page are sent. Before, two people who opened large pages of one connection at the same time
 reached the limit of one page together. ioredis reads one reply after another, so the second still waits for
 the first, and so do smaller pages of that connection.
 
-The success of an honest customer over 60 s, with simulated uplinks and the real session code:
+The success of an honest customer over 60 s, with simulated uplinks and the real session code. "Before" is the
+version that ended large replies:
 
 | Scenario | Before | Now |
 | --- | --- | --- |
 | 14 MB at 3 Mbit/s while four organizations hold unfinished 9 MB | 0 of 2 | 1 of 1, 46 s including the wait |
-| 10 MB at 20 Mbit/s while ten hold 2.5 MB | 8 of 11 | 5 of 5, median 6.9 s, longest 24 s |
-| Three honest customers, 14 MB at 10 Mbit/s each | 8 of 13 | 5 of 5, longest 31 s |
+| 10 MB at 20 Mbit/s while ten hold 2.5 MB | 8 of 11 | 4 of 4, median 6.9 s, longest 33 s |
+| Three honest customers, 14 MB at 10 Mbit/s each | 8 of 13 | 5 of 5, longest 32 s |
 | Two people on one connection, 13 MB each | 7 of 21 | 28 of 28 |
-| 200 KB pages while ten hold 2.5 MB | 243 of 243 | 246 of 246, median 0.04 s |
-| 10 MB while a hundred hold 2.5 MB | 0 of 9 | 0 of 12 |
-| 200 KB while a hundred hold 2.5 MB | 122 of 122, longest 2.5 s | 245 of 245, longest 0.08 s |
-| 200 KB while a hundred send one byte per frame, over real sockets, 25 s | 84 of 84, longest 2.8 s | 227 of 227, longest 0.01 s |
+| 200 KB pages while ten hold 2.5 MB | 243 of 243 | 245 of 245, median 0.04 s |
+| 10 MB while a hundred hold 2.5 MB | 0 of 9 | 0 of 7 |
+| 200 KB while a hundred hold 2.5 MB | 122 of 122, longest 2.5 s | 232 of 232, longest 0.4 s |
+| 200 KB while a hundred send one byte per frame, over real sockets, 25 s | 84 of 84, longest 2.8 s | 223 of 223, longest 0.02 s |
+
+And what the first version of the turns got wrong:
+
+| Scenario | First version | Now |
+| --- | --- | --- |
+| 20 KB while a large page of the same organization waits | 9 loaded, longest 36 s | 186 loaded, longest 0.01 s |
+| The same behind the turn of another organization | 23 loaded, longest 33 s | 186 loaded, longest 0.01 s |
+| 300 KB while 17 organizations hold 250 KB that never end | 3 loaded, longest 53 s | 154 loaded, longest 0.13 s |
+| 20 KB while 20 organizations hold 2.5 MB on 4 streams each and an own large page waits, 100 s | longest 61 s | longest 0.01 s |
+| Memory above the start: 96 replies announce 16 MB and stall, three customers load 4 MB pages | 167 MB | 30 MB |
+| Memory above the start: 3,200 streams hold 250 KB | 540 to 590 MB | 260 to 290 MB |
+
+The memory figures come from a Mac without a limit, with the engine told that it has 512 MB. The last one would
+not fit next to the 300 MB of the application. It takes 400 organizations with 8 streams each.
 
 ### Measured under attack
 
-**These figures are from before large replies took turns. The series has to be repeated for the current code.**
+**These figures are from before large replies took turns. The series has to be repeated for the current code,
+with five more patterns: stalled replies, announced or held, next to honest traffic. The 31 below did not have that.**
 
 The gateway ran in a container with 0.5 CPU and 512 MB that already used 300 MB, 31 patterns, five runs of
 20 seconds each. None of the 155 runs was killed. The highest total in them was 460 MB. A single run just
