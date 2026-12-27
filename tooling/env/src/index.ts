@@ -79,6 +79,10 @@ const envSchema = z.object({
   REDIS_URL: optionalString,
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: emailFromSchema,
+  /** Send the weekly summary to owners and admins. Off unless set to true. */
+  DURABULL_WEEKLY_EMAIL_ENABLED: optionalBoolean,
+  /** Most summaries sent per week, so that the rest of the email quota is left to alerts. */
+  DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK: optionalNonNegativeInt,
   GOOGLE_OAUTH_CLIENT_ID: optionalString,
   GOOGLE_OAUTH_CLIENT_SECRET: optionalString,
   GITHUB_OAUTH_CLIENT_ID: optionalString,

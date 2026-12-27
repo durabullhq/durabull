@@ -146,6 +146,8 @@ and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (defaul
 | `GET` | `/api/team/members` | List organization members |
 | `GET` | `/api/invitations/:id` | Public invitation preview |
 | `GET`, `PUT` | `/api/user-settings` | Read or update the signed-in user's theme |
+| `GET`, `PUT` | `/api/user-settings/weekly-email` | Read or change whether the signed-in user gets the [weekly summary](/documentation/workflows/weekly-summary) (`{"subscribed": false}`) |
+| `GET`, `POST` | `/api/email/unsubscribe` | Public page behind the signed link in the weekly summary. Only `POST` unsubscribes |
 | `GET` | `/api/alerts/events` | List alert events across the organization |
 | `GET` | `/api/alerts/summary` | Organization alert summary |
 | `POST` | `/api/alerts/events/:eventId/resolve` | Resolve an event |

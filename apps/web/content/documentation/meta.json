@@ -22,6 +22,7 @@
     "---Using Durabull---",
     "workflows/queues-dashboard",
     "workflows/queue-history",
+    "workflows/weekly-summary",
     "workflows/bullmq-native-metrics",
     "workflows/redis-health-alerts",
     "workflows/queue-operations",

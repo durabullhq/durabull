@@ -1,7 +1,8 @@
+import { type Theme, userSettingsRepository, weeklyEmailRepository } from '@durabull/dal'
 import { zValidator } from '@hono/zod-validator'
-import { userSettingsRepository, type Theme } from '@durabull/dal'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { isWeeklyEmailEnabled } from '../lib/weekly-email'
 
 const themeSchema = z.enum(['light', 'dark', 'system'])
 
@@ -51,6 +52,27 @@ const userSettingsRoutes = new Hono()
     }
 
     return c.json(settings)
+  })
+
+  .get('/weekly-email', async (c) => {
+    const user = c.get('user')
+    if (!user) return c.json({ error: 'Unauthorized' }, 401)
+    return c.json({
+      /** Whether this server sends the summary at all. */
+      enabled: isWeeklyEmailEnabled(),
+      subscribed: !(await weeklyEmailRepository.isOptedOut(user.id)),
+      /** It only goes to addresses that are known to belong to the person. */
+      emailVerified: user.emailVerified === true,
+    })
+  })
+
+  .put('/weekly-email', zValidator('json', z.object({ subscribed: z.boolean() })), async (c) => {
+    const user = c.get('user')
+    if (!user) return c.json({ error: 'Unauthorized' }, 401)
+    const { subscribed } = c.req.valid('json')
+    if (subscribed) await weeklyEmailRepository.optIn(user.id)
+    else await weeklyEmailRepository.optOut(user.id)
+    return c.json({ subscribed })
   })
 
 export default userSettingsRoutes
