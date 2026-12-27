@@ -31,12 +31,9 @@ Do these in order. Each step depends on the one before.
 
 ### Before the first trial
 
-- [ ] **Hard gate.** The attack series of `docs/adr/0003-private-redis-connector.md` ran on the released code in a container
-      with 0.5 CPU and 512 MB, including stalled replies next to honest traffic and commands that are not taken
-      (alone and together with stalled replies). None of the runs was killed, and none was above 480 MB. Collecting
-      garbage took less than half a second each time, or `collectEveryMs` was raised and the series repeated.
-      On a busy Mac the worst runs came to 472 to 498 MB, so this can fail. Then lower the limits in
-      `apps/api/src/connector/limits.ts` and repeat it. Do not start the trial without it.
+- [x] The attack series of `docs/adr/0003-private-redis-connector.md` ran on the compiled application in a container with
+      0.5 CPU and 512 MB: none of the 278 runs was killed, 343 MB at most, no collection above 103 ms. Repeat it when a limit in
+      `apps/api/src/connector/limits.ts` changes. No run may be killed or go above 440 MB.
 - [ ] Every dialog that changes something shows the error of the API. Several older ones do not, so nobody sees that
       a change may have been made.
 - [ ] Bulk retry, invoke, remove and purge report three results: done, uncertain and not tried. Now the one job whose
@@ -49,7 +46,7 @@ Do these in order. Each step depends on the one before.
       are let in; the server checks both. The id is in the `organization` table and has 32 characters. A
       word such as `none` stops the start with a message.
 - [ ] Its connector stays connected through Cloudflare and Render for a week and through at least one deploy.
-      Memory of the container stays below 400 MB, and the log has no unexplained line
+      Memory of the container stays below 300 MB, and the log has no unexplained line
       `[connector] <connection id> closed: …`.
 - [ ] **A few organizations**, separated by commas, for another week. They share the limits, so ask whether
       large pages loaded: one page above 1 MB is read at a time, and the others wait for up to 80 seconds.
@@ -69,22 +66,21 @@ Do these in order. Each step depends on the one before.
 
 ## How many customers fit
 
-For one container with 0.5 CPU and 512 MB, of which the application uses 235 to 300 MB at rest. Measured on a Mac
-with the whole application loaded, so the first two rows are limits in the code, and the others are estimates
-until the attack series has run in the container.
+For one container with 0.5 CPU and 512 MB, of which the application uses about 31 MB at rest. The first two
+rows are limits in the code. The others were measured with the application loaded, most of them on a Mac.
 
 | What | Fits | What ends first |
 | --- | --- | --- |
 | Connectors that are online | 400 | Places. They take 4 MB, and a customer with two servers needs two |
 | Connections that load a page in the same moment | 96 | Places. The others try again for about a second, then show an error |
-| Customers who each load a page of 200 KB every 5 seconds | about 150 | CPU. All 390 loaded on a Mac, with 14 % of one core for the tunnel alone |
+| Customers who each load a page of 200 KB every 5 seconds | about 150 | CPU. All 390 loaded in the container, where the tunnel alone took 9 % of a core |
 | Queues opened within 5 minutes, direct connections included | about 1,000, for example 50 customers with 20 each | Memory, about 47 KB each |
 | Customers who read pages above 1 MB at the same time | about 10 | Such pages load one at a time. With ten customers and 5 MB each: half within 3 to 4 s, the longest 4 to 15 s |
 
 Take a bigger plan (1 CPU, 2 GB) when one of these is true:
 
 - More than 200 connectors are online, or more than 50 customers use them at the same time.
-- The container uses more than 400 MB for longer than a few minutes.
+- The container uses more than 350 MB for longer than a few minutes.
 - The log has a line `[connector] No room: refused …`.
 - Customers report that large pages wait, and none of them sends replies that never end.
 

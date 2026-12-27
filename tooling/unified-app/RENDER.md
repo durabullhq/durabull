@@ -117,11 +117,11 @@ app shows a command that downloads the connector, which is not published yet.
 - During a deploy a connector connects to both releases, so the jobs of the old one keep their
   tunnel. The old release tells connectors to leave when it gets `SIGTERM`.
 - An idle connector costs about 10 KB of memory. At most 400 are accepted and 96 connections to Redis are open
-  through them at a time, which is what 512 MB can carry. All data in transit is limited to 8 MB of commands
+  through them at a time, which 512 MB carry even under attack. All data in transit is limited to 8 MB of commands
   and 24 MB of replies, which take several times as much memory. Replies are read at 32 MB per second for all
-  connectors together, and those above 1 MB one at a time. Under attack the container could reach 472 to 498 MB,
-  estimated from runs on a Mac. So do not switch this on before the attack series passed in a container, see
-  "Before the first trial" in `docs/launch/private-redis-connector/README.md`.
+  connectors together, and those above 1 MB one at a time. Under attack the container reached 343 MB,
+  from 31 MB at rest. Before switching this on, see "Before the first trial" in
+  `docs/launch/private-redis-connector/README.md`.
 - A line `[redis] <method> <route> (<connection id>): Error: Connection is closed.` with a stack is usually a Redis
   that went away. If it repeats for a Redis that is up, look at the stack: Durabull may use a client it has closed.
 - The log line `[connector] No room: refused …`, at most one a minute, means that this server is too small. How

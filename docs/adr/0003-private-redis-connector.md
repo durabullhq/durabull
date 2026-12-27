@@ -218,7 +218,8 @@ that never ended filled the room for all, below the size from which a slow reply
 hold 256 KiB, like its window, and only the part beyond that counts. All that can fill the shared room is
 therefore also large enough to be cut.
 
-This relaxes a bound, but 96 streams with 256 KiB are 24 MiB, the limit for the process. Replies, buffers and windows together stay at 24 MiB, and above that the organization that uses
+This relaxes a bound, but 96 streams with 256 KiB are 24 MiB, the limit for the process. Replies, buffers and
+windows together stay at 24 MiB, and above that the organization that uses
 the most loses a stream. While a buffer grows, the old and the new one exist for a moment before that check, so
 the most there can be is 24 MiB plus one reply of 16 MiB. The old buffer counts towards the rate, as garbage.
 
@@ -303,10 +304,10 @@ In the last two rows "without" means without counting these two cases.
   not cause a collection.
 - **400 sockets.** They are cheap, so this is not about memory. The runs above had up to 400 of
   them, and more has only been tested without traffic.
-- **The sum.** The application takes 235 to 300 MB at rest. The figures above are from the author's runs. The last review
-  measured more on a busy Mac: 184 MB for the first row, and 198 MB together with waiting jobs. So the worst
-  case is between 472 and 498 of 512 MB, which is too close to call it safe. **The container series is a hard gate:** if a
-  run is killed or goes above 480 MB, the limits have to be lowered before anybody uses this.
+- **The sum.** The compiled application takes 31 MB at rest in its container, and 343 MB in the worst run, see
+  "Measured under attack". Earlier versions of this document said 235 to 300 MB at rest and up to 498 MB under attack.
+  Those came from the application run from its sources, with a whole PostgreSQL inside the process. Production has
+  neither. For the same reason the table above shows what the limits change, and not what production uses.
 - **What large writes can block.** About 4 MB of commands without an answer fit on one connection: of five jobs of 900 KB
   added at once, one was refused, with a message that blames the connector. The 8 MiB for the process are full when 8
   or 9 organizations each have one such job without an answer. Then large writes of others are ended as well.
@@ -335,29 +336,42 @@ How many customers fit, and when a bigger server is needed, is in
 
 ### Measured under attack
 
-**These figures are from before large replies took turns and before there was a limit on streams. The 300 MB were
-inert, which makes the engine collect sooner than it does in the application. The series has to be repeated for the
-current code, with sixteen more patterns: five with stalled replies next to honest traffic, and eleven with the whole
-application loaded, of these three with commands that are not taken or not answered. It also has to record how long
-collecting takes.**
+The application as it is released: compiled ahead of time, with PostgreSQL in another container, and with 0.5 CPU and
+512 MB. The harness is compiled with it, because it asks for the pages itself. The released executable rests at the
+same 31 MB. What counts is memory that the system cannot take back (`anon`, `shmem` and `kernel` in `memory.stat`),
+read every 20 ms. 60 patterns, three to five runs each, 274 runs of 20 to 90 seconds.
 
-The gateway ran in a container with 0.5 CPU and 512 MB that already used 300 MB, 31 patterns, five runs of
-20 seconds each. None of the 155 runs was killed. The highest total in them was 460 MB. A single run just
-before them reached 476 MB with the same code.
+**None of these runs was killed or reached the limit of the container.** Collecting garbage took 82 ms at most, and
+the event loop was late by 120 ms at most.
 
-| Pattern | Memory above the 300 MB, lowest and highest run |
+| Pattern | Highest memory in all, lowest and highest run |
 | --- | --- |
-| Values of 1 to 16 MB, one after another, 1 to 40 connectors with up to 8 streams | 125 to 160 MB, once 176 MB |
-| Replies that never end: strings, integers, errors, nested and empty arrays | 54 to 149 MB |
-| Tiny errors and integers in replies that end | 85 to 138 MB |
-| Tiny strings cut in two (killed the server before) | 126 to 135 MB |
-| One byte per frame, 40 connectors | 17 to 95 MB |
-| Frames of 1 KiB, 20 connectors; 40 connectors that reconnect all the time | 117 to 141 MB |
-| Replies over 16 MiB, refused by their header | 17 to 18 MB |
+| At rest | 30 to 35 MB |
+| 20 customers, no attack | 40 to 42 MB |
+| 390 customers, each a page of 200 KB every 5 s | 71 to 72 MB |
+| 96 customers, one page after another | 130 to 138 MB |
+| 3,040 stalled streams and 64 organizations with jobs that are not taken, 90 s | 232 to 304 MB |
+| The same, 20 s | 207 to 251 MB |
+| Jobs of 0.9 MB that are not taken | 169 to 228 MB |
+| Such jobs that are taken and never answered | 148 to 184 MB |
+| 3,040 streams stalled at 250 KB, 20 and 90 s | 127 to 165 MB |
+| Values of 1 to 16 MB, one after another | 109 to 151 MB |
+| Large jobs answered before they were taken | 114 to 126 MB |
+| 16 MB announced on 800 streams, next to pages of 4 MB | 91 to 100 MB |
+| Two replies in one piece, the second a large array | 80 to 83 MB |
+| One byte per frame | 36 to 87 MB |
+| Arrays, errors and nested replies | 39 to 60 MB |
 
-The event loop was late by more than 100 ms in 6 of the runs, by 209 ms at most. The 300 MB were filled
-artificially, so this does not show what the whole application adds while it serves pages. Each run is short;
-a leak over days would not show.
+- **Longer runs:** the worst pattern reached 343 MB in 10 minutes, the highest of all, and 298 MB in another run
+  of 30 minutes. After 30 minutes, with the attack over and garbage collected, resident memory was back at 88 to
+  99 MB, from 84 at the start, so nothing leaks. In the same time 96 busy customers loaded 201,239 pages without
+  one failure.
+- **What to plan with:** the rest, the worst increase and 15 % on top are about 394 of 512 MB. Memory for queues that
+  are open comes on top, about 47 KB each.
+- **What it does not show:** a leak over days, and a machine that shares its CPU with others.
+- **Honest customers next to 380 attackers** still lose attempts when all places are taken: of 20 customers who loaded a
+  page every 2 s, 70 to 173 pages loaded in 20 s, and 19 to 425 attempts were refused. In one of five runs a single
+  customer got no page at all in 20 s.
 
 Flooding a connector with pings (5 GB in 15 s) left it at 69 MB. Before, it grew to 1.9 GB in 6 s.
 
