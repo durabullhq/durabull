@@ -103,6 +103,7 @@ export function createConnectionMiddleware(auth?: Auth) {
       // Set session info in context
       const sessionWithOrg = session.session as SessionWithOrg
       const active = await resolveActiveOrganization(
+        c,
         session.user.id,
         sessionWithOrg.activeOrganizationId ?? null
       )

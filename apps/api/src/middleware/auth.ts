@@ -2,9 +2,11 @@ import type { Auth } from '@durabull/auth'
 import { billingRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
 import type { Session, User } from 'better-auth/types'
+import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { isMemberSuspended } from '../billing/entitlements'
 import { getAuthlessContext, isAuthlessMode } from '../lib/authless'
+import { rememberOrgRole } from './org-role'
 
 // Extended session type that includes organization plugin fields
 interface SessionWithOrg extends Session {
@@ -50,6 +52,7 @@ type OrganizationRefusal = typeof MEMBER_SUSPENDED_BODY | typeof NOT_A_MEMBER_BO
  * the organization is withheld rather than trusting a stale session.
  */
 export async function resolveActiveOrganization(
+  c: Context,
   userId: string,
   organizationId: string | null
 ): Promise<{ organizationId: string | null; refusal: OrganizationRefusal | null }> {
@@ -60,6 +63,7 @@ export async function resolveActiveOrganization(
   ])
   if (!membership) return { organizationId: null, refusal: NOT_A_MEMBER_BODY }
   if (suspended) return { organizationId: null, refusal: MEMBER_SUSPENDED_BODY }
+  rememberOrgRole(c, organizationId, userId, membership.role)
   return { organizationId, refusal: null }
 }
 
@@ -122,7 +126,7 @@ export function createSessionMiddleware(auth?: Auth) {
     }
     c.set('user', session.user)
     c.set('session', sessionWithOrg)
-    const active = await resolveActiveOrganization(session.user.id, organizationId)
+    const active = await resolveActiveOrganization(c, session.user.id, organizationId)
     c.set('organizationRefusal', active.refusal)
     c.set('organizationId', active.organizationId)
     c.set('organization', null)
@@ -174,6 +178,7 @@ export function createRequireAuthMiddleware(auth?: Auth) {
     c.set('user', session.user)
     c.set('session', sessionWithOrg)
     const active = await resolveActiveOrganization(
+      c,
       session.user.id,
       sessionWithOrg.activeOrganizationId ?? null
     )

@@ -369,6 +369,10 @@ describe('SlackIntegrationCard', () => {
     })
     render(<SlackIntegrationCard orgSlug="acme" />)
     expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Ask an owner or admin to add a Slack destination.')
+    ).toBeInTheDocument()
+    expect(screen.queryByLabelText('Channel')).not.toBeInTheDocument()
     expect(screen.getByLabelText(/Allow actions from Slack/)).toBeDisabled()
     expect(screen.getByLabelText(/Preview Durabull links/)).toBeDisabled()
   })

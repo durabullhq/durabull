@@ -51,6 +51,11 @@ let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
   billingScenario = value
 }
+let canManageOrganization = true
+/** False previews the page as a member who is neither owner nor admin. */
+export function setCanManageOrganization(value: boolean) {
+  canManageOrganization = value
+}
 function inDays(days: number): string {
   return new Date(Date.now() + days * 86_400_000).toISOString()
 }
@@ -243,6 +248,7 @@ function readFixture(path: string, url: URL): unknown {
     }
   if (path === '/connections')
     return {
+      canManage: canManageOrganization,
       connections:
         state === 'empty-connections'
           ? []
@@ -289,10 +295,18 @@ function readFixture(path: string, url: URL): unknown {
       firingCount: 2,
       acknowledgedCount: 0,
     }
-  if (path.endsWith('/alerts/destinations')) return { destinations: list(destinations) }
+  if (path.endsWith('/alerts/destinations'))
+    return { destinations: list(destinations), canManage: canManageOrganization }
   if (path.startsWith('/integrations/slack')) return slackFixtureResponse(path)
   if (path.includes('/integrations/linear'))
-    return { integration: null, teams: [], projects: [], states: [], priorities: [] }
+    return {
+      integration: null,
+      canManage: canManageOrganization,
+      teams: [],
+      projects: [],
+      states: [],
+      priorities: [],
+    }
   if (path.endsWith('/alerts/events'))
     return { events: list([event]), total: state === 'empty' ? 0 : 1, hasMore: false }
   if (path.endsWith('/alerts/rules')) return { rules: list([rule]) }

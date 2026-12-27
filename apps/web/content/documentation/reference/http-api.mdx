@@ -139,6 +139,10 @@ When `DURABULL_ENV_CONNECTIONS=true`, create/update/delete routes return `403`. 
 still available. Connection payloads support `name`, `url`, `environment`, `isDefault`, `prefix`,
 and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (default `bull`).
 
+Creating, updating, deleting and testing connections requires the owner or admin role. Other members
+receive `403` with `"code": "org_admin_required"`. `GET /api/connections` returns `canManage`, which
+tells whether the caller has that role. `GET /api/connections/:id` returns `url: null` to members.
+
 ### Organization resources
 
 | Method | Path | Purpose |
@@ -159,6 +163,8 @@ and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (defaul
 | `PATCH`, `DELETE` | `/api/alerts/webhook-destinations/:destinationId` | Update or delete a saved webhook |
 | `POST` | `/api/alerts/webhook-destinations/:destinationId/test` | Send a test webhook |
 
+Creating, updating and deleting destinations and saved webhooks requires the owner or admin role.
+
 Organization event lists accept `offset`, `limit` (maximum `100`), `status`, `acknowledged`, and
 optional `connectionId`. Member/invitation mutations are provided by the Better Auth organization
 endpoints under `/api/auth`, rather than `/api/team`.
@@ -172,6 +178,8 @@ endpoints under `/api/auth`, rather than `/api/team`.
 | `GET` | `/api/alerts/integrations/linear/callback` | OAuth callback |
 | `POST` | `/api/alerts/integrations/linear/test` | Validate the connected integration |
 | `GET` | `/api/alerts/integrations/linear/metadata` | Fetch teams and routing metadata |
+
+Connecting, configuring and disconnecting Linear requires the owner or admin role.
 
 See [Linear Integration](/documentation/integrations/linear) for configuration and delivery behavior.
 
@@ -408,7 +416,8 @@ Common status patterns:
 
 - `400`: validation/input mismatch
 - `401`: unauthenticated
-- `403`: forbidden (org scope, env connection mode restrictions)
+- `403`: forbidden (org scope, env connection mode restrictions, or `org_admin_required` when the
+  action needs the owner or admin role)
 - `404`: missing connection/resource
 - `409`: state conflict or partial operation failure
 - `429`: rate limited

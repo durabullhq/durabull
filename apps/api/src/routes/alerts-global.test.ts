@@ -6,6 +6,7 @@ import {
   alertDeliveryRepository,
   alertEventRepository,
   alertRuleRepository,
+  billingRepository,
   closeDb,
   decryptSecret,
   getDb,
@@ -18,6 +19,7 @@ import {
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { Hono } from 'hono'
+import { setBillingConfigForTests } from '../billing/config'
 
 const TEST_ORG_ID = 'alert-global-org'
 const FIRST_CONNECTION_ID = '66666666-6666-4666-8666-666666666666'
@@ -693,6 +695,49 @@ describe('global alerts routes', () => {
     expect(firstResponse.status).toBe(302)
     expect(replayResponse.status).toBe(400)
     expect(exchangeLinearOauthCodeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not store tokens for someone who lost access while Linear asked for consent', async () => {
+    const app = await createGlobalAlertsRouteApp()
+    const db = await getDb()
+    const losses: Array<[string, string, () => Promise<unknown>]> = [
+      [
+        'paused',
+        'is paused',
+        () =>
+          billingRepository.suspend(
+            TEST_ORG_ID,
+            [{ kind: 'member', resourceId: 'member-1' }],
+            'test'
+          ),
+      ],
+      ['demoted', 'owners and admins', () => db.update(member).set({ role: 'member' })],
+      ['removed', 'no longer', () => db.delete(member)],
+    ]
+    for (const [state, reason, loseAccess] of losses) {
+      await linearOauthStateRepository.create({
+        organizationId: TEST_ORG_ID,
+        userId: 'user-1',
+        state,
+        redirectUri: LINEAR_CALLBACK_URL,
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      await loseAccess()
+      if (state === 'paused') setBillingConfigForTests({ enabled: true })
+      const response = await app.request(
+        `/integrations/linear/callback?code=linear-code&state=${state}`
+      )
+      if (state === 'paused') {
+        setBillingConfigForTests(null)
+        await billingRepository.unsuspend(TEST_ORG_ID)
+      }
+      expect(response.status).toBe(302)
+      const location = new URL(response.headers.get('location') ?? '')
+      expect(location.searchParams.get('linear')).toBe('error')
+      expect(location.searchParams.get('message')).toContain(reason)
+    }
+    expect(exchangeLinearOauthCodeMock).not.toHaveBeenCalled()
+    expect(await linearIntegrationRepository.findByOrganization(TEST_ORG_ID)).toBeNull()
   })
 
   it('rejects expired OAuth state records', async () => {

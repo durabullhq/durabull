@@ -72,6 +72,7 @@ const SETTLED_ERROR_CODES = new Set([
   'plan_limit_reached',
   'plan_limit_unspecified',
   'billing_owner_required',
+  'org_admin_required',
 ])
 
 export function isSettledError(error: unknown): boolean {
