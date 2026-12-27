@@ -15,6 +15,7 @@ import {
 } from '@durabull/dal'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import {
   assertCapacity,
@@ -35,7 +36,12 @@ import {
 } from '../lib/alert-evaluator'
 import { advanceHistory, historySource, restoreHistory } from '../lib/alert-history'
 import { processAlertDeliveries } from '../lib/alert-notifier'
-import { confirmWithEvents, createScanBudget, readQueueSnapshot } from '../lib/alert-queue-sample'
+import {
+  confirmWithEvents,
+  createScanBudget,
+  describeRefusal,
+  readQueueSnapshot,
+} from '../lib/alert-queue-sample'
 import {
   mergeWebhookSecretsOnUpdate,
   resolveWebhookTestSecret,
@@ -73,6 +79,16 @@ const alertTypeSchema = z.enum([
 const queueFilterModeSchema = z.enum(['include', 'exclude'])
 const alertEventStatusSchema = z.enum(['firing', 'resolved', 'suppressed'])
 const REDIS_LIVE_TEST_TIMEOUT_MS = 20_000
+
+/** A Redis user without the right to run scripts cannot even count jobs. */
+function explainRefusal(error: unknown): never {
+  const refusal = describeRefusal(error)
+  if (!refusal) throw error
+  throw new HTTPException(400, {
+    res: Response.json({ error: `Durabull cannot check this queue. ${refusal}` }, { status: 400 }),
+  })
+}
+
 const emailNotificationChannelSchema = z.object({
   type: z.literal('email'),
   target: z.string().email(),
@@ -513,7 +529,7 @@ const app = new Hono()
         const sampled = await readQueueSnapshot(queue, queueName, connectionName, {
           plan,
           newestFailure: previous?.newestFailure ?? null,
-        })
+        }).catch(explainRefusal)
         const capturedAt = new Date()
         snapshot = sampled
         const history = advanceHistory({

@@ -73,8 +73,14 @@ job counts. Those counts miss jobs that are gone again before the next poll. Con
 - Failure rate rules watch a busy queue. Without metrics, completed jobs are counted from the event
   stream, which holds about 10,000 events (roughly 2,500 jobs) by default.
 
-`maxDataPoints` counts minutes and has to cover the longest window of your rules: at least 120 for a
-two-hour window. With less, a rule may be unavailable more often.
+`maxDataPoints` counts minutes and has to cover the longest window of your rules, up to 60: Durabull
+reads the last hour of metrics. With less, a rule may be unavailable more often. More than 60 does not
+help longer windows. They need Durabull to have watched the queue for that long, or an event stream
+that covers them.
+
+If you turn the metrics of a busy queue off and it removes its completed jobs at once, a failure rate
+rule can, rarely, fire by mistake for up to the length of its window, because the jobs that finish from
+then on are missing from the count.
 
 With metrics, rules also know the last hour from before they were created.
 
