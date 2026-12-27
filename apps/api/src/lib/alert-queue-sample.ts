@@ -1,6 +1,6 @@
 import type { AlertRule } from '@durabull/dal'
 import type { Queue } from 'bullmq'
-import { type QueueSnapshot, windowToConfirm } from './alert-evaluator'
+import { METRICS_READ_MINUTES, type QueueSnapshot, windowToConfirm } from './alert-evaluator'
 import {
   applyEventScan,
   type EventScan,
@@ -13,7 +13,6 @@ import {
   toSecond,
 } from './alert-history'
 
-const METRICS_WINDOW_MINUTES = 60
 /**
  * What one script call may read, so that it never keeps Redis busy for long. Entries hold return
  * values, so their size counts as well.
@@ -31,9 +30,13 @@ const SCAN_CALLS_PER_POLL = 200
  */
 const SCAN_QUEUE_EVENTS_SCRIPT = `
 local rcall = redis.call
-local time = rcall('TIME')
 local skew = tonumber(ARGV[2])
-  or tonumber(ARGV[1]) - (tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
+if not skew then
+  -- A Redis user may lack the right to TIME. Then both clocks are taken to agree.
+  local time = redis.pcall('TIME')
+  skew = time.err and 0
+    or tonumber(ARGV[1]) - (tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
+end
 local startAt = tonumber(ARGV[3])
 local cursor = ARGV[4]
 local limit = tonumber(ARGV[5])
@@ -165,6 +168,7 @@ export interface ScanBudget {
 export const createScanBudget = (): ScanBudget => ({ calls: SCAN_CALLS_PER_POLL })
 
 type CountClient = {
+  time?(): Promise<Array<string | number>>
   zcount(key: string, min: string, max: string): Promise<number>
   zrevrange(key: string, start: number, stop: number, scores: 'WITHSCORES'): Promise<string[]>
 }
@@ -179,11 +183,14 @@ export async function readQueueSnapshot(
   connectionName: string,
   watch?: { plan: HistoryPlan; newestFailure: number | null }
 ): Promise<QueueSnapshot> {
+  // Asked for first, so that it is answered before the totals are read.
+  const client = watch && ((await queue.client) as unknown as CountClient | undefined)
   const readAt = Date.now()
-  const [jobCounts, failed, completed] = await Promise.all([
+  const [redisReadAt, jobCounts, failed, completed] = await Promise.all([
+    readRedisTime(client),
     queue.getJobCounts('failed', 'waiting', 'active', 'completed', 'prioritized', 'delayed'),
-    queue.getMetrics('failed', 0, METRICS_WINDOW_MINUTES),
-    queue.getMetrics('completed', 0, METRICS_WINDOW_MINUTES),
+    queue.getMetrics('failed', 0, METRICS_READ_MINUTES),
+    queue.getMetrics('completed', 0, METRICS_READ_MINUTES),
   ])
   const series = ({ meta, data }: typeof failed) => ({
     count: meta.count,
@@ -211,7 +218,23 @@ export async function readQueueSnapshot(
     failedMetrics: series(failed),
     completedMetrics: series(completed),
     readAt,
+    ...(redisReadAt === undefined ? {} : { redisReadAt }),
     ...(newFailures ? { newFailures } : {}),
+  }
+}
+
+/**
+ * How far the clock of Redis is from ours is only known up to the time that a call takes. So where
+ * the totals were read is remembered in its own clock. Read from an estimate, the events of two
+ * polls would overlap, or leave some out.
+ */
+async function readRedisTime(client: CountClient | undefined): Promise<number | undefined> {
+  try {
+    const [seconds, micros] = (await client?.time?.()) ?? []
+    const time = Number(seconds) * 1_000 + Math.floor(Number(micros) / 1_000)
+    return Number.isFinite(time) ? time : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -284,6 +307,11 @@ export async function confirmWithEvents(
     if (rule.type !== 'queue_stalled') countAll = true
   }
   if (windowMinutes === 0) return snapshot
+  if (plan.failureMinutes > 0 && history.scan?.open) {
+    // Only a scan that counts from there settles what the last one left open.
+    windowMinutes = Math.max(windowMinutes, (now - history.scan.until) / MINUTE_MS)
+    countAll = true
+  }
 
   // At least all of the last poll, or nobody could tell which of its jobs are in a shorter window.
   const wanted = now - Math.max(windowMinutes * MINUTE_MS, longestPoll(history.pollIntervalMs))
@@ -303,18 +331,30 @@ export async function confirmWithEvents(
     const gapEnd = history.gap?.to ?? now
     const slotsEnd = gapEnd + Math.ceil((now - gapEnd) / slotMs) * slotMs
     const continued = Boolean(continues)
-    const boundaries = scanBoundaries(history, from, continued)
+    const { redisReadAt } = snapshot
+    const skew = redisReadAt === undefined ? '' : until - redisReadAt
+    // What the last scan knew in the clock of Redis, as this poll translates it.
+    const lastReadTo = continues ? history.scan?.readTo : undefined
+    const shift = skew === '' || lastReadTo === undefined ? 0 : lastReadTo + skew - from
+    const [first, ...others] = scanBoundaries(history, from, continued)
+    const boundaries = first === undefined ? [] : [first + (continued ? shift : 0), ...others]
     const read = await scanEvents(
       queue,
-      from,
+      from + shift,
       until,
       slotsEnd,
       countAll,
       budget,
       slotMs,
-      boundaries
+      boundaries,
+      skew
     )
-    const scan = read && { ...read, continued }
+    if (read && first !== undefined && read.early.until === boundaries[0]) read.early.until = first
+    const scan = read && {
+      ...read,
+      continued,
+      ...(redisReadAt === undefined ? {} : { readTo: redisReadAt }),
+    }
     return scan ? { ...snapshot, history: applyEventScan(history, scan, now, plan) } : snapshot
   } catch (error) {
     // For example a Redis user without access to streams. The other rules must go on.
@@ -322,8 +362,29 @@ export async function confirmWithEvents(
       `[alert-monitor] Could not read the events of ${snapshot.queueName}:`,
       error instanceof Error ? error.message : 'unknown error'
     )
-    return snapshot
+    return { ...snapshot, eventsError: describeRedisError(error) }
   }
+}
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : '')
+
+/** For users to read, or null. The message of Redis itself can hold the name of its user. */
+export function describeRefusal(error: unknown): string | null {
+  const message = messageOf(error)
+  const command = /run the '([\w|]+)' command/.exec(message)?.[1]
+  if (command) return `The Redis user is not allowed to run ${command.toUpperCase()}.`
+  if (/NOPERM|ACL failure|can't run this command/.test(message)) {
+    return 'The Redis user lacks a permission.'
+  }
+  return null
+}
+
+export function describeRedisError(error: unknown): string {
+  const code = /^[A-Z]{3,}\b/.exec(messageOf(error))?.[0]
+  return (
+    describeRefusal(error) ??
+    (code ? `Redis answered with the error ${code}.` : 'The request to Redis failed.')
+  )
 }
 
 async function scanEvents(
@@ -335,7 +396,9 @@ async function scanEvents(
   countAll: boolean,
   budget: ScanBudget,
   slotMs: number,
-  boundaries: number[]
+  boundaries: number[],
+  /** How far our clock is ahead of the one of Redis. The first call has to estimate it if empty. */
+  skew: number | ''
 ): Promise<Omit<EventScan, 'continued'> | null> {
   const client = (await queue.client) as unknown as ScanClient
   if (!client.durabullScanQueueEvents) {
@@ -348,7 +411,7 @@ async function scanEvents(
   const buckets: FinishedBucket[] = []
   let newest = 0
   let oldest = 0
-  let skew: number | '' = ''
+  let knownSkew = skew
   let cursor = '+'
   let held = false
   let early = { until: 0, failed: 0, completed: 0 }
@@ -360,7 +423,7 @@ async function scanEvents(
       meta ?? '',
       limiter ?? '',
       Date.now(),
-      skew,
+      knownSkew,
       startAt,
       cursor,
       SCAN_ENTRIES_PER_CALL,
@@ -397,7 +460,7 @@ async function scanEvents(
     }
     late.failed += lateFailed
     late.completed += lateCompleted
-    skew = replySkew
+    knownSkew = replySkew
     cursor = nextCursor
     held = replyHeld === 1
     newest ||= replyNewest

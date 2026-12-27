@@ -30,7 +30,14 @@ import {
   redisConnectionRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
-import type { AlertEvaluation } from './alert-evaluator'
+import type { AlertEvaluation, QueueSnapshot } from './alert-evaluator'
+import {
+  evaluateBacklog,
+  evaluateScheduleMissed,
+  evaluateWorkersMissing,
+  type QueueSignals,
+  type SignalHistory,
+} from './alert-signals'
 import * as redisModule from './redis'
 import { RULE_TYPE_LABELS } from './slack/format'
 
@@ -456,7 +463,7 @@ describe('rules about work that does not get done', () => {
         },
         null
       )
-      expect(evaluation).toMatchObject({ triggered: false, available: false })
+      expect(evaluation).toMatchObject({ triggered: false, available: false, needsSetup: true })
       expect(evaluation.summary).toContain(reason)
       server.listError = null
       await run(1)
@@ -1228,5 +1235,97 @@ describe('rules about work that does not get done', () => {
     expect(server.commands).toEqual({ info: 0, list: 0, signals: 5 })
     const stored = (await cursor())?.lastMetricsSnapshot as { history: { q: unknown } }
     expect(JSON.stringify(stored.history.q).length).toBeLessThan(100)
+  })
+
+  describe('says when waiting cannot help', () => {
+    const at = START + 60 * MINUTE
+    const base = { paused: false, waiting: 1, working: false, added: 0, limitedUntil: 0 }
+    const history: SignalHistory = {
+      conditions: {},
+      named: 0,
+      inUse: true,
+      added: 0,
+      waiting: 1,
+      limitedUntil: 0,
+      hidden: false,
+      shown: false,
+      listed: null,
+    }
+    const evaluate = (
+      type: AlertRule['type'],
+      signals: Partial<QueueSignals>,
+      known: Partial<SignalHistory> = {}
+    ) => {
+      const snapshot = {
+        queueName: 'orders',
+        signals: { ...base, at, workers: null, schedules: null, ...signals },
+        history: { signals: { ...history, ...known } },
+      } as unknown as QueueSnapshot
+      return type === 'workers_missing'
+        ? evaluateWorkersMissing(
+            { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: false },
+            snapshot,
+            at
+          )
+        : evaluateScheduleMissed({ graceMinutes: 5 }, snapshot, at)
+    }
+
+    it.each([
+      ['forbidden', true],
+      ['unsupported', true],
+      ['too_many', true],
+      ['failed', undefined],
+    ] as const)('if the list of workers is %s', (problem, needsSetup) => {
+      const evaluation = evaluate('workers_missing', { workers: { problem } })
+      expect(evaluation.available).toBe(false)
+      expect(evaluation.needsSetup).toBe(needsSetup)
+    })
+
+    it('if workers never show their name', () => {
+      const workers = { count: 0 }
+      expect(evaluate('workers_missing', { workers, working: true }).needsSetup).toBe(true)
+      // They did a moment ago, so this may be over soon.
+      const recent = evaluate('workers_missing', { workers, working: true }, { named: 1 })
+      expect(recent.available).toBe(false)
+      expect(recent.needsSetup).toBeUndefined()
+      const idle = evaluate('workers_missing', { workers, waiting: 0 })
+      expect(idle.summary).toStartWith('No job waits and no worker shows the name')
+      expect(idle.needsSetup).toBeUndefined()
+    })
+
+    it.each([
+      ['refuses a command', 'The Redis user is not allowed to run ZCOUNT.', true],
+      ['does not answer', 'The request to Redis failed.', undefined],
+    ])('if Redis %s', (_, reason, needsSetup) => {
+      const snapshot = {
+        queueName: 'orders',
+        signals: null,
+        signalsError: { reason, isRefused: needsSetup === true },
+      } as unknown as QueueSnapshot
+      for (const evaluation of [
+        evaluateWorkersMissing(
+          { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+          snapshot,
+          at
+        ),
+        evaluateBacklog({ minWaiting: 1, backlogMinutes: 5 }, snapshot, at),
+        evaluateScheduleMissed({ graceMinutes: 5 }, snapshot, at),
+      ]) {
+        expect(evaluation).toMatchObject({ triggered: false, available: false })
+        expect(evaluation.summary).toBe(
+          `Durabull could not read what this rule needs from Redis. ${reason}`
+        )
+        expect(evaluation.needsSetup).toBe(needsSetup)
+      }
+    })
+
+    it('if too many finished schedules are in the way', () => {
+      const conditions = { run: { since: START, known: true } }
+      const schedules = { overdue: [], truncated: true, unclear: 0 }
+      expect(evaluate('schedule_missed', { schedules }, { conditions })).toMatchObject({
+        available: false,
+        needsSetup: true,
+      })
+    })
   })
 })

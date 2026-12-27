@@ -223,7 +223,7 @@ describe('alerts routes', () => {
             info: async () => {
               throw denied
             },
-            durabullQueueSignals: async () => [Date.now(), 0, 0, 9, 0, 0, 0, []],
+            durabullQueueSignals: async () => [Date.now(), 0, 0, 9, 0, 0, 0, [], 3],
           }),
         }
       },
@@ -252,6 +252,7 @@ describe('alerts routes', () => {
         evaluation: {
           triggered: false,
           available: false,
+          needsSetup: true,
           summary: expect.stringContaining('may not run CLIENT LIST'),
         },
       })
@@ -823,6 +824,35 @@ describe('alerts routes', () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({
       error: 'No queue available to test this rule yet',
+    })
+  })
+
+  it('says in the live test which command Redis refuses, but not to whom', async () => {
+    mock.module('../lib/redis', () => ({
+      ...realRedisModule,
+      getQueue: async () => ({
+        getJobCounts: async () => {
+          throw new Error("NOPERM User acme-ops has no permissions to run the 'evalsha' command")
+        },
+        getMetrics: async () => ({ meta: { count: 0 }, data: [] }),
+      }),
+    }))
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      queueName: 'email-send',
+      name: 'Refused',
+      type: 'queue_stalled',
+      config: { stalledMinutes: 5 },
+      cooldownMinutes: 30,
+    })
+
+    const app = await createAlertsRouteApp()
+    const response = await app.request(`/rules/${rule.id}/test`, { method: 'POST' })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: 'Durabull cannot check this queue. The Redis user is not allowed to run EVALSHA.',
     })
   })
 

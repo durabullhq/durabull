@@ -447,4 +447,25 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByText(summary)).toBeInTheDocument()
     expect(screen.getByText('Unavailable')).toBeInTheDocument()
   })
+
+  it.each([
+    ['queue_stalled', { stalledMinutes: 5 }, 'This queue needs events or metrics'],
+    ['workers_missing', { missingMinutes: 5 }, 'This rule cannot check this queue'],
+    ['backlog', { minWaiting: 5, backlogMinutes: 5 }, 'This rule cannot check this queue'],
+    ['schedule_missed', { graceMinutes: 5 }, 'This rule cannot check this queue'],
+  ] as const)('does not suggest to wait if %s needs another setup', async (type, config, title) => {
+    const user = userEvent.setup()
+    const summary = 'What has to be changed.'
+    const onTest = vi.fn().mockResolvedValue({
+      evaluation: { triggered: false, available: false, needsSetup: true, summary, context: {} },
+      snapshot: { queueName: 'email-send', connectionName: 'Primary Redis' },
+    })
+    renderBuilder({ mode: 'edit', rule: { ...createRule(), type, config }, onTest })
+
+    await user.click(screen.getByRole('button', { name: 'Run live test' }))
+
+    await waitFor(() =>
+      expect(toastWarningMock).toHaveBeenCalledWith(title, { description: summary })
+    )
+  })
 })

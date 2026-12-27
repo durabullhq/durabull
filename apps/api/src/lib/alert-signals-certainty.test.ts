@@ -167,7 +167,7 @@ async function run(seed: number) {
     listFails = failures && chance(0.15)
     seen = null
     const follow = open?.announcement.follow ?? []
-    const signals = await readQueueSignals(queue, plan.signals, createWorkerNames(), {
+    const { signals } = await readQueueSignals(queue, plan.signals, createWorkerNames(), {
       follow,
       followsAll: follow.length > 0 && open?.announcement.followsSome !== true,
     })

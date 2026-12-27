@@ -13,6 +13,7 @@ import {
 } from './alert-evaluator'
 import { advanceHistory, type QueueHistory } from './alert-history'
 import type { RedisHealthSnapshot } from './redis-health'
+import { SimulatedQueue } from './simulated-queue'
 
 function createSnapshot(overrides: Partial<QueueSnapshot> = {}): QueueSnapshot {
   return {
@@ -111,6 +112,73 @@ describe('jobs of the minute in which the window begins', () => {
       triggered: false,
       available: true,
       scan: null,
+    })
+  })
+})
+
+describe('a queue that keeps only its last failed jobs', () => {
+  // It is full, so its total did not move, whatever failed since the last poll.
+  const capturedAt = new Date('2026-03-02T12:00:20.000Z')
+  const now = capturedAt.getTime()
+  const threshold = {
+    id: 'threshold',
+    type: 'failure_threshold',
+    config: { count: 2, windowMinutes: 1 },
+  } as unknown as AlertRule
+  const none = { count: 0, dataPoints: [] }
+  const snapshot = createSnapshot({
+    jobCounts: { failed: 5, waiting: 0, active: 0, completed: 0 },
+    failedMetrics: none,
+    completedMetrics: none,
+    newFailures: { count: 0, newest: now - 1_000 },
+  })
+  const cursor = {
+    lastCheckedAt: new Date(now - MINUTE),
+    lastFailedCount: 5,
+    lastCompletedCount: 0,
+  }
+  const judge = (previous: QueueHistory | null) => {
+    const history = advanceHistory({
+      previous,
+      cursor,
+      snapshot,
+      capturedAt,
+      plan: planHistory([threshold]),
+    })
+    return evaluateRule(threshold, { ...snapshot, history }, cursor, capturedAt).available
+  }
+
+  it('is not called healthy before its newest failure is known', () => {
+    // The cursor of an earlier release, and of a queue that had no failure rule yet.
+    expect(judge(null)).toBe(false)
+    const other = { ...watched(now - MINUTE, now - MINUTE, null), newestFailure: null }
+    expect(judge(other)).toBe(false)
+    expect(judge({ ...other, newestFailure: now - 1_000 })).toBe(true)
+  })
+})
+
+describe('metrics that hold fewer minutes than the window', () => {
+  it('do not date the jobs from before a long silence', () => {
+    const capturedAt = new Date('2026-03-02T12:00:20.000Z')
+    const now = capturedAt.getTime()
+    const queue = new SimulatedQueue({ metrics: true, removeOnFail: true, maxDataPoints: 60 })
+    queue.finish('failed', now - 300 * MINUTE, 31)
+    queue.finish('failed', now - 1_000)
+    const { count, data, prevTS, prevCount } = queue.metrics.failed
+    expect(data).toHaveLength(60)
+    const threshold = {
+      id: 'threshold',
+      type: 'failure_threshold',
+      config: { count: 10, windowMinutes: 120 },
+    } as unknown as AlertRule
+    const snapshot = createSnapshot({
+      jobCounts: { failed: 0, waiting: 0, active: 0, completed: 0 },
+      failedMetrics: { count, dataPoints: data, prevTS, prevCount },
+      completedMetrics: { count: 0, dataPoints: [] },
+    })
+    expect(evaluateRule(threshold, snapshot, null, capturedAt)).toMatchObject({
+      triggered: false,
+      context: { failuresInWindow: 1 },
     })
   })
 })
@@ -412,7 +480,7 @@ describe('alert evaluator', () => {
   it('skips failure rate alerts below the minimum sample threshold', () => {
     const evaluation = evaluateFailureRate(
       { rate: 0.05, windowMinutes: 3, minSample: 500 },
-      createSnapshot({ failedMetrics: metrics([5, 5]), completedMetrics: metrics([10, 10]) })
+      createSnapshot({ failedMetrics: metrics([5, 5, 0]), completedMetrics: metrics([10, 10, 0]) })
     )
 
     expect(evaluation.triggered).toBe(false)
@@ -461,6 +529,88 @@ describe('alert evaluator', () => {
     expect(evaluate(9, 10)).toMatchObject({ triggered: false, available: true })
     expect(evaluate(12, 9)).toMatchObject({ triggered: false, available: false })
     expect(evaluate(12, null)).toMatchObject({ triggered: false, available: false })
+  })
+
+  it('says what to do if waiting would never help', () => {
+    const now = new Date()
+    const at = now.getTime()
+    const none: QueueSnapshot['completedMetrics'] = { count: 0, dataPoints: [] }
+    const read = watched(at - 20 * MINUTE, at, 0)
+    const queue = (
+      empty: boolean,
+      completedMetrics = none,
+      buckets: QueueHistory['buckets'] = []
+    ) =>
+      createSnapshot({
+        jobCounts: { failed: 42, waiting: 8, active: 2, completed: 0 },
+        failedMetrics: none,
+        completedMetrics,
+        history: { ...read, buckets, scan: read.scan && { ...read.scan, empty } },
+      })
+    const stalled = (snapshot: QueueSnapshot) =>
+      evaluateQueueStalled({ stalledMinutes: 10 }, snapshot, null, now)
+    const rate = (snapshot: QueueSnapshot) =>
+      evaluateFailureRate({ rate: 0.2, windowMinutes: 15, minSample: 5 }, snapshot, null, now)
+    const failures = [{ at: at - MINUTE, failed: 10, completed: 0 }]
+
+    for (const evaluation of [stalled(queue(true)), rate(queue(true, none, failures))]) {
+      expect(evaluation).toMatchObject({ triggered: false, available: false, needsSetup: true })
+      expect(evaluation.summary).toContain('keeps no events and its workers collect no metrics')
+      expect(evaluation.summary).toContain('Turn on metrics on every worker')
+    }
+    // Here more events may come, or the metrics may fill up.
+    for (const evaluation of [
+      stalled(queue(false)),
+      rate(queue(false, none, failures)),
+      rate(queue(true, metrics([1, 1], at), failures)),
+    ]) {
+      expect(evaluation).toMatchObject({ triggered: false, available: false })
+      expect(evaluation.needsSetup).toBeUndefined()
+    }
+    expect(rate(queue(true, metrics([1, 1], at), failures)).summary).toContain(
+      'set metrics.maxDataPoints to at least 15'
+    )
+    // Only the last hour of metrics is read, so keeping more of them would not help.
+    const { summary } = evaluateFailureRate(
+      { rate: 0.2, windowMinutes: 240, minSample: 5 },
+      queue(false, metrics(Array(61).fill(1), at), [
+        { at: at - MINUTE, failed: 100, completed: 0 },
+      ]),
+      null,
+      now
+    )
+    expect(summary).toContain('once it has watched the queue for 240 minutes')
+    expect(summary).not.toContain('maxDataPoints')
+  })
+
+  it('says why the events could not be read', () => {
+    const now = new Date('2026-03-02T08:00:00.000Z')
+    const at = now.getTime()
+    const eventsError = 'The Redis user is not allowed to run XREVRANGE.'
+    const snapshot = createSnapshot({
+      jobCounts: { failed: 42, waiting: 8, active: 2, completed: 0 },
+      eventsError,
+      history: {
+        failuresFrom: at - 60 * MINUTE,
+        completionsFrom: null,
+        buckets: [{ at: at - MINUTE, failed: 10, completed: 0 }],
+        gap: { from: at - 30 * MINUTE, to: at - 5 * MINUTE, failed: 0, completed: 0, lossy: true },
+        metricCounts: { failed: 0, completed: 0 },
+        newestFailure: null,
+        work: { since: at - 20 * MINUTE, known: true },
+        scan: null,
+      },
+    })
+    for (const evaluation of [
+      evaluateQueueStalled({ stalledMinutes: 10 }, snapshot, null, now),
+      evaluateFailureRate({ rate: 0.2, windowMinutes: 15, minSample: 5 }, snapshot, null, now),
+      evaluateFailureThreshold({ count: 20, windowMinutes: 15 }, snapshot, null, now),
+    ]) {
+      expect(evaluation).toMatchObject({ triggered: false, available: false })
+      expect(evaluation.summary).toContain(
+        `could not be read, so nobody can be sure. ${eventsError}`
+      )
+    }
   })
 
   it('does not take the first look at a queue for a stall', () => {

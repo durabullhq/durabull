@@ -52,9 +52,11 @@ async function confirmed(
     planHistory(rules),
     { calls }
   )
+  lastError = result.eventsError
   return result.history
 }
 
+let lastError: string | undefined
 const confirm = async (...args: Parameters<typeof confirmed>) => (await confirmed(...args))?.scan
 
 const nothingFinished = () =>
@@ -104,11 +106,23 @@ describe('confirming with events', () => {
   it('leaves the rule undecided when Redis refuses the script', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const refuse = async () => {
-        throw new Error('NOPERM')
+      const answers: Array<[string, string]> = [
+        ['NOPERM', 'The Redis user lacks a permission.'],
+        [
+          "NOPERM User acme has no permissions to run the 'evalsha' command",
+          'The Redis user is not allowed to run EVALSHA.',
+        ],
+        ['OOM command not allowed', 'Redis answered with the error OOM.'],
+        ['Connection is closed: redis://acme:pw@host', 'The request to Redis failed.'],
+      ]
+      for (const [message, reason] of answers) {
+        const refuse = async () => {
+          throw new Error(message)
+        }
+        expect(await confirm(null, refuse)).toBeNull()
+        expect(lastError).toBe(reason)
       }
-      expect(await confirm(null, refuse)).toBeNull()
-      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledTimes(answers.length)
     } finally {
       warn.mockRestore()
     }

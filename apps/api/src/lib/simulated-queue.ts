@@ -10,6 +10,8 @@ export interface SimulatedQueueOptions {
   /** `removeOnFail: { count }`. */
   keepFailed?: number
   maxEvents?: number
+  /** `metrics: { maxDataPoints }`. */
+  maxDataPoints?: number
 }
 
 export class SimulatedQueue {
@@ -57,7 +59,7 @@ export class SimulatedQueue {
         this.failures.push(at)
         this.kept.failed = Math.min(this.kept.failed, this.options.keepFailed ?? Infinity)
       }
-      if (this.options.metrics) collect(this.metrics[kind], at)
+      if (this.options.metrics) collect(this.metrics[kind], at, this.options.maxDataPoints)
     }
   }
 
@@ -80,6 +82,10 @@ export class SimulatedQueue {
 
   /** The reply of the script in alert-queue-sample.ts, which is tested against a real Redis. */
   client = Promise.resolve({
+    time: async () => {
+      const now = Date.now()
+      return [String(Math.floor(now / 1_000)), String((now % 1_000) * 1_000)]
+    },
     defineCommand: () => {},
     zcount: async (key: string, min: string, max: string) => {
       const scores =
@@ -94,6 +100,9 @@ export class SimulatedQueue {
         .flatMap((at) => ['job', String(at)]),
     durabullScanQueueEvents: async (...args: Array<string | number>) => {
       this.scans += 1
+      // The clock of Redis is this one. How far ours is from it is only known up to the time that a
+      // call takes, which differs from call to call.
+      const skew = args[4] === '' ? Number(args[3]) - Date.now() : Number(args[4])
       const startAt = Number(args[5])
       const countAll = args[8] === '1'
       const until = Number(args[9])
@@ -103,10 +112,11 @@ export class SimulatedQueue {
       let early: [number, number, number] = [0, 0, 0]
       const late: [number, number] = [0, 0]
       const held = this.paused || this.limited ? 1 : 0
-      if (held && !countAll) return [0, 1, 1, '', 0, 0, 0, [], 0, 0, 0, 0, 0]
+      if (held && !countAll) return [skew, 1, 1, '', 0, 0, 0, [], 0, 0, 0, 0, 0]
       const counts = new Map<number, [number, number]>()
       let newest = 0
-      for (const { at, event } of [...this.events].reverse()) {
+      for (const { at: ms, event } of [...this.events].reverse()) {
+        const at = ms + skew
         if (at < startAt) break
         if (event !== 'completed' && event !== 'failed') continue
         newest ||= at
@@ -124,15 +134,15 @@ export class SimulatedQueue {
         counts.set(minute, entry)
       }
       const head = this.events[0]?.at
-      const reaches = head !== undefined && head <= startAt
+      const reaches = head !== undefined && head + skew <= startAt
       return [
-        0,
+        skew,
         held,
         1,
         '',
         reaches ? 1 : 0,
         newest,
-        reaches ? 0 : (head ?? 0),
+        reaches || head === undefined ? 0 : head + skew,
         [...counts].flatMap(([minute, [failed, completed]]) => [minute, failed, completed]),
         ...early,
         ...late,
@@ -145,17 +155,22 @@ function emptyMetrics() {
   return { count: 0, prevTS: 0, prevCount: 0, data: [] as number[] }
 }
 
-/** BullMQ's collectMetrics.lua. */
-function collect(meta: ReturnType<typeof emptyMetrics>, at: number) {
+/**
+ * BullMQ's collectMetrics.lua. After a silence longer than the list, the jobs from before it become
+ * the oldest point of a full list, whenever they finished.
+ */
+function collect(meta: ReturnType<typeof emptyMetrics>, at: number, maxDataPoints = 20_160) {
   meta.count += 1
   const count = meta.count - 1
   if (!meta.prevTS) {
     meta.prevTS = at
     return
   }
-  const points = Math.floor(at / MINUTE) - Math.floor(meta.prevTS / MINUTE)
+  const minutes = Math.floor(at / MINUTE) - Math.floor(meta.prevTS / MINUTE)
+  const points = Math.min(minutes, maxDataPoints)
   if (points <= 0) return
   meta.data.unshift(...Array(points - 1).fill(0), count - meta.prevCount)
+  meta.data.splice(maxDataPoints)
   meta.prevCount = count
   meta.prevTS = at
 }

@@ -11,6 +11,7 @@ import { zValidator } from '@hono/zod-validator'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import { requireDeliveryFeature } from '../billing/entitlements'
+import { withAnnouncers } from '../lib/alert-announcements'
 import { sanitizeAlertDeliveryForClient } from '../lib/alert-webhook-channels'
 import { withVisibleActor } from '../lib/authless'
 import {
@@ -90,7 +91,9 @@ const app = new Hono()
         acknowledged: acknowledged === undefined ? undefined : acknowledged === 'true',
         connectionId,
       })
-      return c.json({ events: await attachDeliveries(events) })
+      return c.json({
+        events: await withAnnouncers(await attachDeliveries(events), organizationId),
+      })
     }
   )
   .get('/summary', async (c) => {

@@ -345,6 +345,25 @@ export const alertEventRepository = {
     return rows[0] ?? null
   },
 
+  /** What to call these incidents where others refer to them. */
+  async findNames(
+    ids: string[],
+    organizationId: string
+  ): Promise<Array<{ id: string; connectionId: string; queueName: string; ruleName: string }>> {
+    if (ids.length === 0) return []
+    const db = await getDb()
+    return db
+      .select({
+        id: alertEvent.id,
+        connectionId: alertEvent.connectionId,
+        queueName: alertEvent.queueName,
+        ruleName: alertRule.name,
+      })
+      .from(alertEvent)
+      .innerJoin(alertRule, eq(alertEvent.alertRuleId, alertRule.id))
+      .where(and(inArray(alertEvent.id, ids), eq(alertEvent.organizationId, organizationId)))
+  },
+
   async findActiveFiring(alertRuleId: string, queueName: string): Promise<AlertEvent | null> {
     const db = await getDb()
     const rows = await db

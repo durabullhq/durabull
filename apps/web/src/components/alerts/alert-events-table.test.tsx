@@ -260,8 +260,11 @@ describe('AlertEventsTable', () => {
       />
     )
 
-    expect(screen.getByText('Announced with another incident')).toBeInTheDocument()
+    const label = screen.getByText('Announced together')
+    expect(label).toHaveClass('whitespace-nowrap')
     expect(screen.queryByText('Delivered')).not.toBeInTheDocument()
+    await user.hover(label)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Announced with another incident')
 
     await openRowActionsMenu(user)
     await user.click(screen.getByRole('menuitem', { name: 'View details' }))

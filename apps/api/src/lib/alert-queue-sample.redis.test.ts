@@ -8,8 +8,21 @@ import type { AlertRule } from '@durabull/dal'
 import { Queue, Worker, type WorkerOptions } from 'bullmq'
 import { Redis } from 'ioredis'
 import { evaluateRule, planHistory, type QueueSnapshot } from './alert-evaluator'
-import { countInWindow, MINUTE_MS, type QueueHistory, toSecond } from './alert-history'
-import { confirmWithEvents, createScanBudget, readQueueSnapshot } from './alert-queue-sample'
+import {
+  advanceHistory,
+  countInWindow,
+  MINUTE_MS,
+  type QueueHistory,
+  restoreHistory,
+  serializeHistory,
+  toSecond,
+} from './alert-history'
+import {
+  confirmWithEvents,
+  createScanBudget,
+  describeRefusal,
+  readQueueSnapshot,
+} from './alert-queue-sample'
 
 const url = process.env.DURABULL_TEST_REDIS_URL
 
@@ -17,6 +30,9 @@ const rule = (type: AlertRule['type'], config: Record<string, number>) =>
   ({ id: 'rule', type, config }) as unknown as AlertRule
 const stalled = rule('queue_stalled', { stalledMinutes: 15 })
 const rate = rule('failure_rate', { rate: 0.2, windowMinutes: 15, minSample: 10 })
+
+const BULLMQ_PERMISSIONS =
+  '+@read +@write +@blocking +@transaction +@scripting +@connection +@pubsub +info'.split(' ')
 
 describe.skipIf(!url)('alert checks against a real Redis', () => {
   let redis: Redis
@@ -31,6 +47,26 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     await queue.close()
     redis.disconnect()
   })
+
+  const ownQueue = () => queue
+
+  /** The same queue, for a Redis user with only these permissions. */
+  async function asUser(permissions: string[], run: (limited: Queue) => Promise<void>) {
+    const name = `limited-${randomUUID()}`
+    await redis.call('ACL', 'SETUSER', name, 'on', '>secret', '~*', '&*', '-@all', ...permissions)
+    const address = new URL(url ?? '')
+    address.username = name
+    address.password = 'secret'
+    const connection = new Redis(address.href, { maxRetriesPerRequest: null })
+    const limited = new Queue(queue.name, { connection })
+    try {
+      await run(limited)
+    } finally {
+      await limited.close()
+      connection.disconnect()
+      await redis.call('ACL', 'DELUSER', name)
+    }
+  }
 
   /** Adds an event as if it had happened that long ago. Has to come before any real one. */
   const pastEvent = (minutesAgo: number, event: string) =>
@@ -65,7 +101,7 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
   }
 
   /** The totals have not moved for `since` minutes, as the monitor would remember it. */
-  async function check(rules: AlertRule[], since = 20, failed = 0) {
+  async function check(rules: AlertRule[], since = 20, failed = 0, queue = ownQueue()) {
     const sampled = await readQueueSnapshot(queue, queue.name, 'Redis', {
       plan: planHistory(rules),
       newestFailure: null,
@@ -143,6 +179,38 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     expect(snapshot.history?.scan).toMatchObject({ trimmed: true })
   })
 
+  it('fires for a Redis user who may do all that BullMQ needs, but not TIME', async () => {
+    await pastEvent(30, 'added')
+    await pastEvent(20, 'completed')
+    await queue.add('waits', {})
+    await asUser(BULLMQ_PERMISSIONS, async (limited) => {
+      const { results, snapshot } = await check([stalled], 20, 0, limited)
+      expect(snapshot.redisReadAt).toBeUndefined()
+      expect(results[0]).toMatchObject({ triggered: true, available: true })
+    })
+    await queue.drain()
+    await work(30, { removeOnComplete: { count: 0 } }, 2)
+    await asUser(BULLMQ_PERMISSIONS, async (limited) => {
+      const { results } = await check([rate], 0, 15, limited)
+      expect(results[0]).toMatchObject({ triggered: true, context: { rate: 0.5 } })
+    })
+  })
+
+  it('says which command the Redis user may not run', async () => {
+    await pastEvent(30, 'added')
+    await queue.add('waits', {})
+    await asUser(['+@all', '-xrevrange'], async (limited) => {
+      const { results } = await check([stalled], 20, 0, limited)
+      expect(results[0]).toMatchObject({ triggered: false, available: false })
+      expect(results[0]?.summary).toContain('The Redis user is not allowed to run XREVRANGE.')
+      expect(results[0]?.summary).not.toContain('limited-')
+    })
+    await asUser(['+@all', '-@scripting'], async (limited) => {
+      const refused = await check([stalled], 20, 0, limited).catch(describeRefusal)
+      expect(refused).toMatch(/^The Redis user is not allowed to run EVAL(SHA)?\.$/)
+    })
+  })
+
   it('leaves paused and rate limited queues alone', async () => {
     await pastEvent(30, 'added')
     await queue.add('waits', {})
@@ -181,6 +249,8 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
       )
     }
     await pipeline.exec()
+    // Events of the millisecond in which the totals are read are left to the next poll.
+    await Bun.sleep(50)
     const { calls, count } = await check([rate], 0, 60)
     expect(calls).toBeLessThanOrEqual(10)
     expect(count?.completed).toBe(2_475)
@@ -214,6 +284,25 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     expect((await read(second.newFailures?.newest ?? 0)).newFailures?.count).toBe(0)
   })
 
+  it('does not take jobs from before a long silence for recent ones', async () => {
+    const metrics = { maxDataPoints: 60 }
+    await work(31, { metrics }, 1)
+    // As if that had been five hours ago.
+    const key = queue.toKey('metrics:failed')
+    const last = Number(await redis.hget(key, 'prevTS'))
+    await redis.hset(key, 'prevTS', last - 300 * MINUTE_MS)
+    await work(1, { metrics }, 1)
+    const threshold = rule('failure_threshold', { count: 10, windowMinutes: 120 })
+    const plan = planHistory([threshold])
+    const snapshot = await readQueueSnapshot(queue, queue.name, 'Redis', {
+      plan,
+      newestFailure: null,
+    })
+    expect(snapshot.failedMetrics.dataPoints).toHaveLength(60)
+    expect(snapshot.failedMetrics.dataPoints.at(-1)).toBeGreaterThanOrEqual(31)
+    expect(evaluateRule(threshold, snapshot, null)).toMatchObject({ triggered: false })
+  })
+
   it('leaves events after the totals to the next poll', async () => {
     await pastEvent(30, 'added')
     const plan = planHistory([rate])
@@ -244,6 +333,99 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     expect(confirmed.history?.buckets).toEqual([{ at: earlier, failed: 20, completed: 0 }])
     expect(confirmed.history?.scan?.open).toEqual({ failed: 5, completed: 0 })
   })
+
+  async function pollWhileWriting(reader: Queue) {
+    await pastEvent(30, 'added')
+    const plan = planHistory([rate])
+    const writer = redis.duplicate()
+    let written = 0
+    let writing = true
+    const write = async () => {
+      while (writing) {
+        const pipeline = writer.pipeline()
+        for (let index = 0; index < 10; index += 1) {
+          pipeline.xadd(queue.keys.events ?? '', '*', 'event', 'completed')
+        }
+        await pipeline.exec()
+        written += 10
+        await Bun.sleep(1)
+      }
+    }
+    // The time between the reading of our clock and that of Redis differs from call to call.
+    let latency = 0
+    const slowClient = new Proxy(await reader.client, {
+      get(target, name) {
+        const value = Reflect.get(target, name)
+        if (typeof value !== 'function') return value
+        if (name !== 'durabullScanQueueEvents') return value.bind(target)
+        return async (...args: unknown[]) => {
+          await Bun.sleep(latency)
+          return value.apply(target, args)
+        }
+      },
+    })
+    const slowQueue = { keys: reader.keys, client: Promise.resolve(slowClient) }
+    const started = Date.now()
+    let history: QueueHistory | null = {
+      failuresFrom: started - 60 * MINUTE_MS,
+      completionsFrom: null,
+      buckets: [{ at: toSecond(started - 5 * MINUTE_MS), failed: 5_000, completed: 0 }],
+      gap: null,
+      metricCounts: { failed: 0, completed: 0 },
+      newestFailure: null,
+      work: null,
+      scan: null,
+    }
+    let lastCheckedAt = new Date(started - 1_000)
+    const poll = async (delay: number) => {
+      latency = delay
+      const sampled = await readQueueSnapshot(reader, reader.name, 'Redis', {
+        plan,
+        newestFailure: null,
+      })
+      const capturedAt = new Date()
+      const advanced = advanceHistory({
+        previous: restoreHistory(JSON.parse(JSON.stringify(history && serializeHistory(history)))),
+        cursor: { lastFailedCount: 0, lastCompletedCount: 0, lastCheckedAt },
+        snapshot: sampled,
+        capturedAt,
+        plan,
+      })
+      const confirmed = await confirmWithEvents(
+        slowQueue as unknown as Parameters<typeof confirmWithEvents>[0],
+        { ...sampled, history: advanced },
+        [rate],
+        capturedAt,
+        plan,
+        createScanBudget()
+      )
+      history = confirmed.history ?? null
+      lastCheckedAt = capturedAt
+      expect(history?.scan?.to).toBe(capturedAt.getTime())
+    }
+    const done = write()
+    for (const delay of [0, 40, 0, 0, 40, 0, 20, 5]) {
+      await Bun.sleep(30)
+      await poll(delay)
+    }
+    writing = false
+    await done
+    writer.disconnect()
+    await Bun.sleep(50)
+    await poll(0)
+    expect(written).toBeGreaterThan(500)
+    const counted = (history as QueueHistory | null)?.buckets.reduce(
+      (total, bucket) => total + bucket.completed,
+      0
+    )
+    expect(counted).toBe(written)
+  }
+
+  it('counts every event once over consecutive polls, however long each call takes', () =>
+    pollWhileWriting(queue))
+
+  it('counts them once without TIME too, if both clocks agree', () =>
+    asUser(BULLMQ_PERMISSIONS, pollWhileWriting))
 
   it('tells the jobs of earlier polls apart, across several calls', async () => {
     await pastEvent(30, 'added')

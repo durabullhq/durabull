@@ -769,11 +769,11 @@ async function processConnection(
         const open = replayableRules.flatMap(
           (rule) => lastAnnouncements.get(`${rule.id}:${queueName}`) ?? []
         )
-        const signals = await readQueueSignals(queue, plan.signals, workerNames, {
+        const read = await readQueueSignals(queue, plan.signals, workerNames, {
           follow: open.flatMap(followedSchedules),
           followsAll: open.length > 0 && open.every(followsAllSchedules),
         })
-        sampled = { ...sampled, signals }
+        sampled = { ...sampled, ...read }
       }
       // Counter deltas must use the time the values were actually observed,
       // not the start of a potentially slow Redis round trip.

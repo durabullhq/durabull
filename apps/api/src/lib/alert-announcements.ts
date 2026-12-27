@@ -89,3 +89,25 @@ function describeTogether(
     context: { alsoFiredFor: others.length, alsoFiredQueues: named, ...context },
   }
 }
+
+/**
+ * Adds the names of the incident whose message announced an event, for people to follow. Null if
+ * that incident has been deleted.
+ */
+export async function withAnnouncers<T extends { context: unknown }>(
+  events: T[],
+  organizationId: string
+) {
+  const announcerOf = (event: T) => {
+    const id = (event.context as Record<string, unknown> | null)?.announcedWith
+    return typeof id === 'string' ? id : null
+  }
+  const ids = new Set(events.flatMap((event) => announcerOf(event) ?? []))
+  const names = await alertEventRepository.findNames([...ids], organizationId)
+  return events.map((event) => {
+    const id = announcerOf(event)
+    return id === null
+      ? event
+      : { ...event, announcedWith: names.find((name) => name.id === id) ?? null }
+  })
+}

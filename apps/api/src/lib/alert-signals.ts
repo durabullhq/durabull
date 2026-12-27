@@ -89,6 +89,14 @@ export interface QueueSignals {
   } | null
 }
 
+/** Why the signals could not be read. */
+export interface SignalsError {
+  /** For users to read. */
+  reason: string
+  /** The Redis user lacks a permission, so waiting does not help. */
+  isRefused: boolean
+}
+
 /** What the queue's rules need to have read and remembered. */
 export interface SignalPlan {
   workers: WorkersMissingConfig[]
@@ -279,6 +287,14 @@ function unavailable(summary: string, context: Record<string, unknown>): AlertEv
   return { triggered: false, available: false, summary, context }
 }
 
+function unread(
+  error: SignalsError | undefined,
+  context: Record<string, unknown>
+): AlertEvaluation {
+  const evaluation = unavailable(error ? `${NOT_READ} ${error.reason}` : NOT_READ, context)
+  return error?.isRefused ? { ...evaluation, needsSetup: true } : evaluation
+}
+
 function formatDuration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / MINUTE_MS))
   if (total < 120) return `${total} min`
@@ -321,45 +337,55 @@ function judge(
 /** workers_missing: "fewer than N workers have been connected for M minutes". */
 export function evaluateWorkersMissing(
   config: WorkersMissingConfig,
-  { queueName, signals, history }: QueueSnapshot,
+  { queueName, signals, signalsError, history }: QueueSnapshot,
   now: number
 ): AlertEvaluation {
-  const workers = signals?.workers
+  if (!signals) return unread(signalsError, { workers: null, waiting: null, ...config })
+  const { workers } = signals
   const count = workers && 'count' in workers ? workers.count : null
-  const waiting = signals?.waiting ?? null
-  const undecided = !signals
-    ? NOT_READ
-    : workers && 'problem' in workers
+  const { waiting } = signals
+  const undecided =
+    workers && 'problem' in workers
       ? WORKER_LIST_PROBLEMS[workers.problem]
       : !history?.signals?.inUse
         ? 'This queue seems to be unused: nothing has happened in it since the rule started. The rule starts when a job arrives or a worker does something.'
         : signals.limitedUntil > 0 && !signals.working
           ? 'The queue is rate limited, and no worker shows the name of this queue, so a worker that waits cannot be told from a missing one.'
-          : 'Jobs are being processed, but no worker shows the name of this queue, so workers cannot be counted.'
+          : signals.waiting === 0 && !signals.working
+            ? 'No job waits and no worker shows the name of this queue, so idle workers cannot be told from missing ones.'
+            : 'Jobs are being processed, but no worker shows the name of this queue, so workers cannot be counted.'
   const evaluation = judge(
     history?.signals?.conditions[workersKey(config)],
     config.missingMinutes,
     now,
     {
       fires: (since) =>
-        `${queueName} has had ${count === 0 ? 'no worker' : `fewer than ${plural(config.minWorkers, 'worker')}`} for ${since} (${count === 0 ? '' : `${count} connected, `}${plural(waiting ?? 0, 'job')} waiting, threshold: ${config.missingMinutes} min)`,
+        `${queueName} has had ${count === 0 ? 'no worker' : `fewer than ${plural(config.minWorkers, 'worker')}`} for ${since} (${count === 0 ? '' : `${count} connected, `}${plural(waiting, 'job')} waiting, threshold: ${config.missingMinutes} min)`,
       undecided,
     },
     { workers: count, waiting, ...config }
   )
-  // Nothing waits, so the rule is content. A live test still tells that it could not fire.
-  return !evaluation.triggered && workers && 'problem' in workers
-    ? { ...evaluation, summary: undecided }
+  if (evaluation.triggered || !workers) return evaluation
+  if ('problem' in workers) {
+    const needsSetup = evaluation.available === false && workers.problem !== 'failed'
+    // Nothing waits, so the rule is content. A live test still tells that it could not fire.
+    return { ...evaluation, summary: undecided, ...(needsSetup ? { needsSetup } : {}) }
+  }
+  // Someone works here who has not shown a name for a long time, or never did.
+  const isNameless = count === 0 && signals.working && history?.signals?.named === 0
+  return evaluation.available === false && isNameless
+    ? { ...evaluation, needsSetup: true }
     : evaluation
 }
 
 /** backlog: "at least N jobs have been waiting for M minutes". */
 export function evaluateBacklog(
   config: BacklogConfig,
-  { queueName, signals, history }: QueueSnapshot,
+  { queueName, signals, signalsError, history }: QueueSnapshot,
   now: number
 ): AlertEvaluation {
-  const waiting = signals?.waiting ?? null
+  if (!signals) return unread(signalsError, { waiting: null, ...config })
+  const { waiting } = signals
   return judge(
     history?.signals?.conditions[backlogKey(config)],
     config.backlogMinutes,
@@ -367,7 +393,7 @@ export function evaluateBacklog(
     {
       fires: (since) =>
         `${queueName} has had at least ${plural(config.minWaiting, 'job')} waiting for ${since} (${waiting} now, threshold: ${config.backlogMinutes} min)`,
-      undecided: signals ? NOT_WATCHED_YET : NOT_READ,
+      undecided: NOT_WATCHED_YET,
     },
     { waiting, ...config }
   )
@@ -380,12 +406,13 @@ export function evaluateBacklog(
  */
 export function evaluateScheduleMissed(
   config: ScheduleMissedConfig,
-  { queueName, signals, history }: QueueSnapshot,
+  { queueName, signals, signalsError, history }: QueueSnapshot,
   now: number
 ): AlertEvaluation {
   const base = { graceMinutes: config.graceMinutes }
+  if (!signals) return unread(signalsError, base)
   const running = history?.signals?.conditions[RUNNING]
-  if (!signals?.schedules || !running || running.lastSeen !== undefined) {
+  if (!signals.schedules || !running || running.lastSeen !== undefined) {
     return unavailable(NOT_READ, base)
   }
   const { schedules } = signals
@@ -435,10 +462,9 @@ export function evaluateScheduleMissed(
     )
   }
   if (schedules.truncated) {
-    return unavailable(
-      'This queue has more finished schedules than Durabull checks at once. Remove those that no longer run.',
-      context
-    )
+    const summary =
+      'This queue has more finished schedules than Durabull checks at once. Remove those that no longer run.'
+    return { ...unavailable(summary, context), needsSetup: true }
   }
   return {
     triggered: false,
