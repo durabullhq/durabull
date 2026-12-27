@@ -9,7 +9,7 @@ import { setTestEntitlement } from '@/test/entitlement'
 
 const { trackEventMock, toastMock, state } = vi.hoisted(() => ({
   trackEventMock: vi.fn(),
-  toastMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toastMock: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
   state: {} as {
     connection: Record<string, unknown>
     connectionContext: Record<string, unknown>
@@ -201,11 +201,8 @@ describe('SuggestedAlerts', () => {
     server.hasSchedules = true
     show()
     expect(await confirmButton()).toHaveTextContent('Turn on 4 alerts')
-    expect(
-      screen.getByText(
-        /scheduled job in any queue has not started .* ended through a limit or end date/
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByText(/scheduled job in any queue has not started/)).toBeInTheDocument()
+    expect(screen.getByText(/ended through a limit or end date are not/)).toBeInTheDocument()
   })
 
   it('says so when it is not known whether the connection has schedules', async () => {
@@ -231,7 +228,7 @@ describe('SuggestedAlerts', () => {
 
     server.mostWaiting = 4000
     show({}, queryClient)
-    expect(await screen.findByText(/^8,000 or more jobs/)).toBeInTheDocument()
+    expect(await screen.findByText(/^Any queue has had 8,000 or more/)).toBeInTheDocument()
   })
 
   it('names a permission that Redis refused', async () => {
@@ -443,6 +440,8 @@ describe('SuggestedAlerts', () => {
       expect(choose.closest('.order-last')).toBeNull()
       await user.click(choose)
       expect(screen.queryByRole('dialog')).toBeNull()
+      // Not only in a tooltip, which a touch screen never shows.
+      expect(toastMock.info).toHaveBeenCalledWith(expect.stringContaining('discovery is done'))
 
       update({ ready: true, discovering: false })
       await user.click(screen.getByRole('button', { name: 'Choose alerts' }))

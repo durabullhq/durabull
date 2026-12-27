@@ -47,6 +47,7 @@ import { cn } from '@/lib/utils'
 const TITLE = 'Suggested alerts'
 const INTRO =
   'This connection has no alert rules yet. Turn on the ones you want; you can change them later.'
+const WAITS_FOR_DISCOVERY = 'You can choose alerts when discovery is done.'
 
 interface SuggestedAlertsProps {
   orgSlug: string
@@ -277,10 +278,12 @@ function SuggestedAlertsBanner({
           size="xs"
           // Not `disabled`: that would drop the keyboard focus whenever discovery runs again.
           aria-disabled={discovering}
-          title={discovering ? 'Available when discovery is done' : undefined}
+          title={discovering ? WAITS_FOR_DISCOVERY : undefined}
           className="aria-disabled:opacity-50"
           onClick={() => {
-            if (!discovering) onOpen()
+            // The title above does not show on touch screens.
+            if (discovering) toast.info(WAITS_FOR_DISCOVERY)
+            else onOpen()
           }}
         >
           Choose alerts
