@@ -80,7 +80,15 @@ class SimulatedQueue {
   unreadable = false
   unclear = 0
   limitedUntil = 0
-  schedules: Array<{ id: string; dueAt: number; stopped?: boolean; ended?: boolean }> = []
+  schedules: Array<{
+    id: string
+    dueAt: number
+    stopped?: boolean
+    ended?: boolean
+    /** Its last run was removed, so only what the incident remembers shows that it stopped. */
+    lastRunIsGone?: boolean
+  }> = []
+  deleted = false
   readonly opts = { prefix: 'bull' }
   readonly keys = { '': 'p:', meta: 'm', delayed: 'd', events: 'e', limiter: 'l' }
 
@@ -101,6 +109,7 @@ class SimulatedQueue {
 
   client = Promise.resolve({
     defineCommand: () => {},
+    exists: async () => (this.deleted ? 0 : 1),
     info: () => this.server.info(),
     client: () => this.server.client(),
     zcount: async () => this.dueDelayed,
@@ -115,9 +124,16 @@ class SimulatedQueue {
       const limit = Number(args[10])
       const seen = past.slice(0, limit)
       if (seen.length === limit) {
-        seen.push(...past.slice(limit).filter((item) => args.slice(11).includes(item.id)))
+        seen.push(
+          ...past
+            .slice(limit)
+            .filter((item) => args.slice(12, 12 + Number(args[11])).includes(item.id))
+        )
       }
-      const overdue = seen.filter((item) => !item.ended)
+      const stopped = args.slice(12 + Number(args[11]))
+      const isUnclear = (item: (typeof seen)[number]) =>
+        item.lastRunIsGone === true && !stopped.includes(`${item.dueAt}:${item.id}`)
+      const overdue = seen.filter((item) => !item.ended && !isUnclear(item))
       return [
         at,
         this.paused ? 1 : 0,
@@ -125,7 +141,7 @@ class SimulatedQueue {
         this.added,
         this.limitedUntil > at ? this.limitedUntil : 0,
         Math.min(past.length, limit),
-        this.unclear,
+        this.unclear + seen.filter(isUnclear).length,
         overdue.flatMap(({ id, dueAt, stopped }) => [id, dueAt, stopped ? 1 : 0, dueAt]),
         this.paused ? 0 : this.waiting + this.prioritized + this.dueDelayed,
       ]
@@ -806,6 +822,28 @@ describe('rules about work that does not get done', () => {
       expect(log).toEqual([])
       await run(1)
       expect(log).toHaveLength(1)
+    })
+
+    it('keeps the incident of a stopped schedule whose last run is removed', async () => {
+      const { addRule, run, log } = await setUp()
+      await addRule('schedules', 'schedule_missed', { graceMinutes: 5 })
+      const broken = { id: 'broken', dueAt: START, stopped: true, lastRunIsGone: false }
+      const other = { ...broken, id: 'other', lastRunIsGone: true }
+      queue.schedules = [other]
+      await run(20)
+      expect(log).toEqual([])
+      queue.schedules.push(broken)
+      await run(1)
+      expect(log).toHaveLength(1)
+      broken.lastRunIsGone = true
+      await run(30)
+      expect(log).toHaveLength(1)
+      // It runs again, and later loses another run that nobody saw stop.
+      broken.dueAt += 24 * 60 * MINUTE
+      await run(1)
+      expect(log).toHaveLength(2)
+      await run(24 * 60)
+      expect(log).toHaveLength(2)
     })
 
     it('leaves the old schedules of an unused queue alone', async () => {

@@ -42,6 +42,7 @@ import {
   describeRefusal,
   readQueueSnapshot,
 } from '../lib/alert-queue-sample'
+import { findRefusals } from '../lib/alert-refusals'
 import { createWorkerNames, readQueueSignals } from '../lib/alert-signal-sample'
 import {
   backlogConfigSchema,
@@ -256,12 +257,17 @@ const app = new Hono()
           new Date(Date.now() - 24 * 60 * 60_000)
         )
       : null
-    const cannotCheck = isWorkerListProblem(listProblem) ? WORKER_LIST_PROBLEMS[listProblem] : null
+    const cannotList = isWorkerListProblem(listProblem) ? WORKER_LIST_PROBLEMS[listProblem] : null
+    const refusalOf = rules.some((rule) => rule.type !== 'redis_health' && rule.enabled)
+      ? await findRefusals(connectionId)
+      : () => null
 
     return c.json({
       rules: rules.map((rule) => ({
         ...serializeAlertRule(rule, suspendedRules.has(rule.id)),
-        cannotCheck: rule.type === 'workers_missing' && rule.enabled ? cannotCheck : null,
+        cannotCheck: rule.enabled
+          ? (refusalOf(rule) ?? (rule.type === 'workers_missing' ? cannotList : null))
+          : null,
       })),
       destinations: destinations.map((destination) => ({
         id: destination.id,

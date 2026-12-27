@@ -80,8 +80,12 @@ export class SimulatedQueue {
     return { meta: { count, prevTS, prevCount }, data: data.slice(start, end + 1), count }
   }
 
+  /** Deleted from Redis with everything in it. */
+  deleted = false
+
   /** The reply of the script in alert-queue-sample.ts, which is tested against a real Redis. */
   client = Promise.resolve({
+    exists: async () => (this.deleted ? 0 : 1),
     time: async () => {
       const now = Date.now()
       return [String(Math.floor(now / 1_000)), String((now % 1_000) * 1_000)]

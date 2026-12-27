@@ -84,7 +84,7 @@ export interface QueueSignals {
     omitted?: number
     /** There were more schedules in the past than one poll looks at. */
     truncated: boolean
-    /** Made by an old BullMQ version, so that a finished one looks like a broken one. */
+    /** Without a next run, and nobody can tell whether they have ended or are broken. */
     unclear: number
   } | null
 }
@@ -473,7 +473,7 @@ export function evaluateScheduleMissed(
     available: true,
     summary:
       schedules.unclear > 0
-        ? `${plural(schedules.unclear, 'schedule')} of an old BullMQ version may have ended or stopped, and cannot be checked.`
+        ? `${plural(schedules.unclear, 'schedule')} without a next run may have ended or stopped. Durabull cannot tell, so this rule does not alert on ${schedules.unclear === 1 ? 'it' : 'them'}.`
         : '',
     context,
   }
@@ -486,7 +486,7 @@ export interface MissedRuns {
   /** With those that were left out of a stored sample. */
   total: number
   /** Newest first. */
-  late: Array<Pick<OverdueSchedule, 'id' | 'lateSince' | 'altered'>>
+  late: OverdueSchedule[]
 }
 
 /** What an incident about missed schedules has told, kept in its context. */
@@ -500,6 +500,11 @@ export interface Announcement {
    * ended that a poll does not get to them. Without this, the incident could never end.
    */
   follow: string[]
+  /**
+   * Those in `follow` that have no next run, as `dueAt:id`. Only their last run shows that they have
+   * not simply ended, and BullMQ may remove it while the incident is open.
+   */
+  stopped?: string[]
   /** Not all late schedules are in `follow`, so its recovery does not mean that all is well. */
   followsSome?: boolean
   /** Extra messages since `since`, see MAX_EXTRA_ANNOUNCEMENTS. */
@@ -511,6 +516,7 @@ const announcementSchema: z.ZodType<Announcement> = z.object({
   until: z.number(),
   recent: z.array(z.tuple([z.number(), z.string()])),
   follow: z.array(z.string()),
+  stopped: z.array(z.string()).optional(),
   followsSome: z.boolean().optional(),
   extra: z.object({ since: z.number(), count: z.number() }),
 })
@@ -546,10 +552,11 @@ export function planAnnouncement(
     now - previous.at >= MIN_EXTRA_GAP_MS &&
     extra.count < MAX_EXTRA_ANNOUNCEMENTS &&
     [...later].some((hash) => !known.has(hash))
-  const follow = missed.late
-    .filter((item) => !item.altered)
-    .slice(0, MAX_FOLLOWED_SCHEDULES)
-    .map((item) => item.id)
+  const followed = missed.late.filter((item) => !item.altered).slice(0, MAX_FOLLOWED_SCHEDULES)
+  const follow = followed.map((item) => item.id)
+  const stopped = followed
+    .filter((item) => item.state === 'stopped')
+    .map((item) => `${item.dueAt}:${item.id}`)
   return {
     isNews,
     announcement: {
@@ -557,6 +564,7 @@ export function planAnnouncement(
       until: missed.until,
       recent: remember([...later], now, recent),
       follow,
+      ...(stopped.length > 0 ? { stopped } : {}),
       ...(follow.length < missed.total ? { followsSome: true } : {}),
       extra: isNews ? { ...extra, count: extra.count + 1 } : extra,
     },
