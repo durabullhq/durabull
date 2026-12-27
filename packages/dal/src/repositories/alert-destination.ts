@@ -4,6 +4,7 @@ import {
   type AlertDestinationConfig,
   type AlertDestinationType,
   alertDestination,
+  isPagerDutyRegion,
 } from '../db/schemas/alert-destination/schema'
 import type { AlertDestination } from '../db/schemas/alert-destination/types'
 import { alertRule } from '../db/schemas/alert-rule/schema'
@@ -43,7 +44,8 @@ const EMAIL_TARGET_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 function assertDestinationShape(
   type: AlertDestinationType,
   url: string | null | undefined,
-  config: AlertDestinationConfig | undefined
+  config: AlertDestinationConfig | undefined,
+  hasSecret: boolean
 ): void {
   if (type === 'webhook' && !url) {
     throw new Error('Webhook destinations require a URL.')
@@ -52,6 +54,12 @@ function assertDestinationShape(
     const target = (config as { target?: unknown } | undefined)?.target
     if (typeof target !== 'string' || !EMAIL_TARGET_PATTERN.test(target.trim())) {
       throw new Error('Email destinations require a valid target email address.')
+    }
+  }
+  if (type === 'pagerduty') {
+    if (!hasSecret) throw new Error('PagerDuty destinations require an integration key.')
+    if (!isPagerDutyRegion((config as { region?: unknown } | undefined)?.region)) {
+      throw new Error('PagerDuty destinations require a service region.')
     }
   }
 }
@@ -99,7 +107,7 @@ export const alertDestinationRepository = {
 
   async create(input: CreateAlertDestinationInput): Promise<AlertDestination> {
     const type = input.type ?? 'webhook'
-    assertDestinationShape(type, input.url, input.config)
+    assertDestinationShape(type, input.url, input.config, Boolean(input.signingSecret?.trim()))
 
     const db = await getDb()
     const [row] = await db
@@ -133,7 +141,10 @@ export const alertDestinationRepository = {
     assertDestinationShape(
       existing.type,
       input.url !== undefined ? input.url : existing.url,
-      input.config !== undefined ? input.config : existing.config
+      input.config !== undefined ? input.config : existing.config,
+      input.signingSecret !== undefined
+        ? Boolean(input.signingSecret?.trim())
+        : Boolean(existing.encryptedSigningSecret)
     )
 
     const update: Partial<AlertDestination> = { updatedAt: new Date() }

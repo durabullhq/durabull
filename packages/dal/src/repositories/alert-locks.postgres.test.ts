@@ -103,6 +103,15 @@ describe.skipIf(!postgresUrl)('alert locks on PostgreSQL', () => {
         })
     },
     'a summary is announced': async ({ announce }: Setup) => announce,
+    'pages are written': async ({ ids }: Setup) => {
+      const rows = [...ids].reverse().map((alertEventId) => ({
+        alertEventId,
+        organizationId: ORG,
+        target: 'destination:x',
+        providerMetadata: { resolvedType: 'pagerduty' },
+      }))
+      return () => alertDeliveryRepository.writePagerDutyDeliveries(rows)
+    },
   }
   const people = {
     'many incidents are resolved': ({ ids }: Setup) => alertEventRepository.resolveMany(ids, ORG),

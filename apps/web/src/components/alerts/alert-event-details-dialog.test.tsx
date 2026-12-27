@@ -257,6 +257,53 @@ describe('AlertEventDetailsDialog', () => {
     expect(screen.queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument()
   })
 
+  it('says whether the PagerDuty incident was closed', () => {
+    const pagerDuty = (id: string, providerMetadata: Record<string, unknown>) =>
+      createDelivery({
+        id,
+        channelType: 'pagerduty',
+        status: 'delivered',
+        lastError: null,
+        providerMetadata: { resolvedType: 'pagerduty', ...providerMetadata },
+      })
+    renderDialog(
+      createEvent({
+        deliveries: [
+          pagerDuty('open', { pagerDutyState: 'open' }),
+          pagerDuty('closed', { pagerDutyState: 'resolved' }),
+          pagerDuty('stuck', {
+            pagerDutyState: 'resolve_failed',
+            pagerDutyResolveError: 'PagerDuty is having problems (HTTP 500).',
+          }),
+        ],
+      })
+    )
+
+    expect(screen.getAllByText('PagerDuty')).toHaveLength(3)
+    expect(screen.getAllByText('Incident resolved in PagerDuty')).toHaveLength(1)
+    expect(screen.getByText(/may still be open.*HTTP 500/)).toBeInTheDocument()
+  })
+
+  it('shows why a page was left out, and does not call it a failure', () => {
+    renderDialog(
+      createEvent({
+        deliveries: [
+          createDelivery({
+            channelType: 'pagerduty',
+            status: 'failed',
+            lastError: 'Not paged: this job failed before this alert rule was created.',
+            providerMetadata: { resolvedType: 'pagerduty', pagerDutyState: 'left_out' },
+          }),
+        ],
+      })
+    )
+
+    expect(screen.getByText('not paged')).toBeInTheDocument()
+    expect(screen.queryByText('failed')).not.toBeInTheDocument()
+    expect(screen.getByText(/failed before this alert rule was created/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Page now' })).toBeInTheDocument()
+  })
+
   it('explains when no channels were configured', () => {
     renderDialog(createEvent({ deliveries: [] }))
 

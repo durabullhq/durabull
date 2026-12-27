@@ -115,3 +115,16 @@ test('MCP job list filters by state through the select', async ({ page }) => {
   await app.getByRole('option', { name: 'Failed' }).click()
   await expect(app.getByRole('heading', { name: 'Failed jobs' })).toBeVisible()
 })
+
+test('alert destinations keep their controls beside the description at 1280 px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(
+    '/iframe.html?id=web-screens-organization-settings-destinations--default&viewMode=story'
+  )
+  const description = await page.getByText('Where incidents are sent').boundingBox()
+  const button = await page.getByRole('button', { name: 'Add destination' }).boundingBox()
+  if (!description || !button) throw new Error('The header is not visible')
+  expect(button.y).toBeLessThan(description.y + description.height)
+})

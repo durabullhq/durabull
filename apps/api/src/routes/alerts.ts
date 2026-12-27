@@ -62,6 +62,7 @@ import {
 import { sendRateLimitedTestWebhook } from '../lib/alert-webhook-rate-limit'
 import { withVisibleActor } from '../lib/authless'
 import { getConnectionRedisOptions } from '../lib/connection-options'
+import { stampPagerDutyChannels } from '../lib/pagerduty/pages'
 import { waitForQueueDiscovery } from '../lib/queue-discovery'
 import { getQueue, getRedis } from '../lib/redis'
 import {
@@ -511,6 +512,11 @@ const app = new Hono()
       body.notificationChannels = mergeWebhookSecretsOnUpdate(
         body.notificationChannels,
         (existingRule.notificationChannels ?? []) as unknown[]
+      )
+      body.notificationChannels = await stampPagerDutyChannels(
+        body.notificationChannels,
+        (existingRule.notificationChannels ?? []) as unknown[],
+        organizationId
       )
     }
 

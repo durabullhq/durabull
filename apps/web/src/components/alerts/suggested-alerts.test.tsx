@@ -330,6 +330,7 @@ describe('SuggestedAlerts', () => {
     // Slack etc. page nobody. A webhook might, and so might a type this version does not know.
     describe.each([
       ['webhook', 'On call (Webhook)'],
+      ['pagerduty', 'On call (PagerDuty)'],
       ['some_pager', 'On call (some_pager)'],
       ['constructor', 'On call (constructor)'],
     ])('with a destination of type %s that most rules use', (type, label) => {

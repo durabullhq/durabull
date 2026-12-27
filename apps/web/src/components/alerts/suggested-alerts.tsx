@@ -357,6 +357,7 @@ const DESTINATION_TYPES: Record<AlertDestinationType, { label: string; preselect
   slack: { label: 'Slack', preselect: true },
   linear: { label: 'Linear', preselect: true },
   webhook: { label: 'Webhook', preselect: false },
+  pagerduty: { label: 'PagerDuty', preselect: false },
 }
 
 const destinationType = (type: string) =>

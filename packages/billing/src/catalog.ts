@@ -11,7 +11,7 @@
  * change, and keep existing Price IDs mapped for current subscribers.
  */
 
-export const BILLING_CATALOG_VERSION = '2026-11-12'
+export const BILLING_CATALOG_VERSION = '2026-12-26'
 
 /** Public Durabull Cloud pricing page, linked from the product, emails and docs. */
 export const CLOUD_PRICING_URL = 'https://durabull.io/pricing'
@@ -36,6 +36,7 @@ export const FEATURE_KEYS = [
   'automation.service_accounts',
   'alerts.webhook',
   'alerts.linear',
+  'alerts.pagerduty',
   'integrations.slack',
 ] as const
 export type FeatureKey = (typeof FEATURE_KEYS)[number]
@@ -191,6 +192,10 @@ export const FEATURE_LABELS: Record<FeatureKey, { name: string; outcome: string 
     name: 'Linear alerts',
     outcome: 'Open and resolve Linear issues from alert incidents.',
   },
+  'alerts.pagerduty': {
+    name: 'PagerDuty alerts',
+    outcome: 'Page your on-call engineer and close the incident when the alert resolves.',
+  },
   'integrations.slack': {
     name: 'Slack app',
     outcome:
@@ -241,6 +246,7 @@ export const DELIVERY_TYPE_FEATURES = {
   webhook: 'alerts.webhook',
   linear: 'alerts.linear',
   slack: 'integrations.slack',
+  pagerduty: 'alerts.pagerduty',
 } as const satisfies Record<string, FeatureKey>
 
 export type PaidDeliveryType = keyof typeof DELIVERY_TYPE_FEATURES

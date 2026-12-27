@@ -681,7 +681,8 @@ export function AlertRuleBuilder({
             {draft.type === 'job_failed' ? (
               <ConditionNote>
                 Every failed job opens exactly one deduplicated Linear issue. Tune the per-poll
-                issue cap under Advanced.
+                issue cap under Advanced. PagerDuty pages for up to 5 jobs per check and puts the
+                rest into one incident; jobs that failed before the rule was created do not page.
               </ConditionNote>
             ) : null}
 

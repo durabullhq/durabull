@@ -56,6 +56,7 @@ import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
 import { compactSignals, planAnnouncement, restoreQueueSignals } from './alert-signals'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
+import { isPageMissing, PagerDutyJobPages } from './pagerduty/pages'
 import {
   isQueueHistoryDue,
   isQueueHistoryEnabled,
@@ -599,7 +600,8 @@ async function processDueAlertDelivery(delivery: AlertDelivery): Promise<void> {
       claimedDeliveries: [delivery],
       background: true,
     })
-    await markLegacyNotificationSentIfComplete(event.id)
+    // Once it counts as sent, no poll looks at it again, so a page that got lost would stay lost.
+    if (!(await isPageMissing(rule, event))) await markLegacyNotificationSentIfComplete(event.id)
   } catch (error) {
     console.error('[alert-monitor] Due delivery sweep failed:', {
       deliveryId: delivery.id,
@@ -730,6 +732,7 @@ async function processConnection(
         : new Map<string, unknown>()
 
     const quietObservations: QuietObservation[] = []
+    const pagerDutyPages = new PagerDutyJobPages()
     const scanBudget = createScanBudget()
     const workerNames = createWorkerNames()
     const announcements = new AnnouncementLimit()
@@ -954,7 +957,14 @@ async function processConnection(
       // Last, so that a problem here cannot hold up the other rules.
       for (const rule of applicableRules.filter(isJobRule)) {
         const fingerprint = jobEventFingerprints.get(`${rule.id}:${queueName}`) ?? ''
-        await scanFailedJobsAndMaybeAlert(rule, queue, connection, queueName, fingerprint)
+        await scanFailedJobsAndMaybeAlert(
+          rule,
+          queue,
+          connection,
+          queueName,
+          fingerprint,
+          pagerDutyPages
+        )
       }
     }
 
@@ -962,6 +972,7 @@ async function processConnection(
       await processWithConcurrency(queueNames, MAX_CONCURRENT_QUEUES, processQueue)
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
+      await finishPagerDutyPages(pagerDutyPages, connection)
       await refusals.store(
         connectionId,
         queueNames,
@@ -1444,8 +1455,11 @@ async function scanFailedJobsAndMaybeAlert(
   connection: RedisConnection,
   queueName: string,
   /** See `findJobEventFingerprints`. Without it, every known job is checked again. */
-  fingerprint?: string
+  fingerprint?: string,
+  /** Shared by the queues of one poll. The caller finishes it. */
+  sharedPages?: PagerDutyJobPages
 ): Promise<void> {
+  const pagerDutyPages = sharedPages ?? new PagerDutyJobPages()
   const config = (rule.config ?? {}) as Record<string, unknown>
   const requestedMax =
     typeof config.maxIssuesPerPoll === 'number'
@@ -1462,6 +1476,9 @@ async function scanFailedJobsAndMaybeAlert(
     toDedupeKey,
     fingerprint,
   })
+  // Every job up to the limit is news, so there may be more behind it.
+  const mayHaveMore =
+    jobIds.length === maxIssuesPerPoll && openJobIds.includes(jobIds[jobIds.length - 1] ?? '')
   // Loading a job transfers all of its data, so only do it for jobs that need an alert.
   const jobs = await Promise.all(openJobIds.map((jobId) => queue.getJob(jobId)))
   for (const rawJob of jobs) {
@@ -1495,27 +1512,70 @@ async function scanFailedJobsAndMaybeAlert(
     // The repository checks its revision under the same lock as event creation.
     if (!result) return
     const { event, created } = result
+    const jobId = job.id
+    const settle = async () => {
+      await markLegacyNotificationSentIfComplete(event.id)
+      settleFailedJob(rule, queueName, jobId, event.id)
+    }
+    const allChannels = (rule.notificationChannels ?? []) as NotificationChannel[]
+    const pageOnCall = async () =>
+      event.status === 'firing' &&
+      !event.notificationSentAt &&
+      (await pagerDutyPages.add(rule, event, {
+        isNew: created,
+        mayHaveMore: mayHaveMore && String(jobId) === String(jobIds[jobIds.length - 1]),
+        onQueued: settle,
+      }))
 
     if (!created) {
-      await resumeAlertNotification(event, rule, connection)
-      await markLegacyNotificationSentIfComplete(event.id)
-      settleFailedJob(rule, queueName, job.id, event.id)
+      // A left-out page keeps an alert from counting as sent, but there is nothing to resume.
+      if (await isDoneExceptLeftOutPages(event.id)) {
+        settleFailedJob(rule, queueName, jobId, event.id)
+        continue
+      }
+      const isHeld = await pageOnCall()
+      const channels = await pagerDutyPages.otherChannels(rule, allChannels)
+      await resumeAlertNotification(event, { ...rule, notificationChannels: channels }, connection)
+      if (!isHeld) await settle()
       continue
     }
 
     console.log(`[alert-monitor] Job failed alert fired: ${event.summary}`)
 
-    const channels = (rule.notificationChannels ?? []) as NotificationChannel[]
-    if (channels.length === 0) continue
+    if (allChannels.length === 0) continue
 
     try {
+      const isHeld = await pageOnCall()
+      const channels = await pagerDutyPages.otherChannels(rule, allChannels)
       await dispatchAlertNotification(event, channels, connection, rule.name, { background: true })
-      await markLegacyNotificationSentIfComplete(event.id)
-      settleFailedJob(rule, queueName, job.id, event.id)
+      if (!isHeld) await settle()
     } catch (error) {
       console.error('[alert-monitor] Job failed notification dispatch failed:', error)
     }
   }
+  if (!sharedPages) await finishPagerDutyPages(pagerDutyPages, connection)
+}
+
+/** On an error, the jobs are not settled and the next poll sees them again. */
+async function finishPagerDutyPages(
+  pages: PagerDutyJobPages,
+  connection: RedisConnection
+): Promise<void> {
+  try {
+    for (const event of await pages.finish()) {
+      const rule = await alertRuleRepository.findById(event.alertRuleId, event.organizationId)
+      if (!rule) continue
+      await processAlertDeliveries(event, connection, rule.name, { background: true })
+      await markLegacyNotificationSentIfComplete(event.id)
+    }
+  } catch (error) {
+    console.error('[alert-monitor] PagerDuty summary failed:', error)
+  }
+}
+
+async function isDoneExceptLeftOutPages(eventId: string): Promise<boolean> {
+  const counts = await alertDeliveryRepository.countByStatuses(eventId)
+  return counts.leftOut > 0 && counts.pending + counts.claimed + counts.failed === 0
 }
 
 function normalizeFailedJob(rawJob: unknown): {
@@ -1556,7 +1616,8 @@ function normalizeFailedJob(rawJob: unknown): {
 async function markLegacyNotificationSentIfComplete(eventId: string): Promise<void> {
   const counts = await alertDeliveryRepository.countByStatuses(eventId)
   const total = counts.pending + counts.claimed + counts.delivered + counts.failed
-  if (total === 0 || counts.delivered === total) {
+  // An alert that reached nobody because its page was left out has not been sent.
+  if (total === 0 ? counts.leftOut === 0 : counts.delivered === total) {
     await alertEventRepository.markNotificationSent(eventId)
   }
 }
@@ -1662,8 +1723,40 @@ function getEventJobId(context: unknown): string | null {
   return typeof source.jobId === 'string' && source.jobId.length > 0 ? source.jobId : null
 }
 
+/**
+ * PagerDuty work that a release without PagerDuty support finished without doing it. Such a
+ * release only ran before this process or while it took over, so two looks are enough.
+ */
+let pagerDutyRecoveriesLeft = 2
+
+async function recoverPagerDutyWork(): Promise<void> {
+  if (pagerDutyRecoveriesLeft <= 0) return
+  pagerDutyRecoveriesLeft -= 1
+  try {
+    await alertDeliveryRepository.rearmPagerDutyResolutions()
+    if (!isAlertMonitorEnabled()) return
+    // The delivery sweep sends what is queued here.
+    const pages = new PagerDutyJobPages()
+    for (const {
+      delivery,
+      event,
+    } of await alertDeliveryRepository.findRefusedPagerDutyDeliveries()) {
+      if (event.type !== 'job_failed') {
+        await alertDeliveryRepository.resetForRetry(delivery.id, event.id)
+        continue
+      }
+      const rule = await alertRuleRepository.findById(event.alertRuleId, event.organizationId)
+      if (rule) await pages.add(rule, event, { isNew: true })
+    }
+    await pages.finish()
+  } catch (error) {
+    console.error('[alert-monitor] PagerDuty recovery failed:', error)
+  }
+}
+
 async function runCleanup(): Promise<void> {
   forgetOldScans()
+  await recoverPagerDutyWork()
   await runResolutionRecoveryCycle()
 
   try {
@@ -1746,6 +1839,11 @@ export const __alertMonitorTestUtils = {
   evaluateAndMaybeAlert,
   processAlertEvaluation,
   scanFailedJobsAndMaybeAlert,
+  createPagerDutyPages: () => new PagerDutyJobPages(),
+  finishPagerDutyPages,
+  allowPagerDutyRecovery: () => {
+    pagerDutyRecoveriesLeft = 2
+  },
   normalizeFailedJob,
   processConnection,
   processRedisHealthRules,

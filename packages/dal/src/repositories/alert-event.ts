@@ -1096,6 +1096,63 @@ export const alertEventRepository = {
     })
   },
 
+  /** Which of these alerts are still firing, in the given order. */
+  async findStillFiring(
+    ids: string[],
+    organizationId: string
+  ): Promise<Array<Pick<AlertEvent, 'id' | 'queueName' | 'summary'>>> {
+    if (ids.length === 0) return []
+    const db = await getDb()
+    const rows = await db
+      .select({ id: alertEvent.id, queueName: alertEvent.queueName, summary: alertEvent.summary })
+      .from(alertEvent)
+      .where(
+        and(
+          inArray(alertEvent.id, ids),
+          eq(alertEvent.organizationId, organizationId),
+          eq(alertEvent.status, 'firing')
+        )
+      )
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    return ids.flatMap((id) => byId.get(id) ?? [])
+  },
+
+  /**
+   * Whether an incident that the page of `carrier` stands for is still firing. After
+   * `releaseAnnouncedWith` the link is on its delivery; a release that does not know PagerDuty
+   * leaves it there as `announcedWith`.
+   */
+  async isPageStillNeeded(
+    carrier: { id: string; alertRuleId: string; organizationId: string },
+    target: string
+  ): Promise<boolean> {
+    const db = await getDb()
+    const rows = await db
+      .select({ id: alertEvent.id })
+      .from(alertEvent)
+      .where(
+        and(
+          eq(alertEvent.alertRuleId, carrier.alertRuleId),
+          eq(alertEvent.organizationId, carrier.organizationId),
+          eq(alertEvent.status, 'firing'),
+          sql`(
+            ${alertEvent.context}->>'announcedWith' = ${carrier.id}
+            OR EXISTS (
+              SELECT 1 FROM alert_delivery AS delivery
+              WHERE delivery.alert_event_id = ${alertEvent.id}
+                AND delivery.target = ${target}
+                AND ${carrier.id} IN (
+                  delivery.provider_metadata->>'pagerDutySummaryEventId',
+                  delivery.provider_metadata->>'announcedWith'
+                )
+            )
+          )`
+        )
+      )
+      .limit(1)
+    return rows.length > 0
+  },
+
   async markNotificationSent(id: string): Promise<void> {
     const db = await getDb()
     await db
@@ -1319,6 +1376,12 @@ export const alertEventRepository = {
               NOT (
                 ${alertEvent.linearResolutionSyncPending} = true
                 OR ${legacyLinearResolutionSyncPending()}
+                -- The PagerDuty incident of a summary stays open for the other alerts in it.
+                OR EXISTS (
+                  SELECT 1 FROM alert_delivery AS delivery
+                  WHERE delivery.alert_event_id = ${alertEvent.id}
+                    AND delivery.provider_metadata->>'pagerDutyState' = 'open'
+                )
               )
               OR (
                 ${alertEvent.firedAt} < ${pendingSyncCutoff}

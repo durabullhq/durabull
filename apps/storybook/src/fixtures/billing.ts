@@ -33,6 +33,7 @@ export const billingOverview = {
     'automation.service_accounts',
     'alerts.webhook',
     'alerts.linear',
+    'alerts.pagerduty',
     'integrations.slack',
   ],
   limits: teamLimits,

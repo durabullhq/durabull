@@ -316,6 +316,69 @@ describe('AlertDestinationsPage', () => {
     })
   })
 
+  it('creates a PagerDuty destination once a key is entered', async () => {
+    const user = userEvent.setup()
+    render(<AlertDestinationsPage />)
+
+    await user.click(screen.getByRole('button', { name: /Add destination/ }))
+    await user.click(await screen.findByTestId('destination-type-pagerduty'))
+    const create = screen.getByRole('button', { name: 'Create destination' })
+    expect(create).toBeDisabled()
+    expect(screen.getByText(/copy its integration key/)).toBeInTheDocument()
+
+    const key = screen.getByLabelText('Integration key')
+    expect(key).toHaveAttribute('type', 'password')
+    await user.type(key, ' a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6 ')
+    await user.selectOptions(screen.getByLabelText('Service region'), 'eu')
+    await user.click(create)
+
+    await waitFor(() =>
+      expect(createMutateAsyncMock).toHaveBeenCalledWith({
+        type: 'pagerduty',
+        name: 'PagerDuty',
+        routingKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+        config: { region: 'eu' },
+      })
+    )
+  })
+
+  it('edits a PagerDuty destination without touching its key', async () => {
+    const user = userEvent.setup()
+    useAlertDestinationsMock.mockReturnValue({
+      data: {
+        destinations: [
+          buildDestination({ type: 'pagerduty', url: undefined, config: { region: 'eu' } }),
+        ],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: refetchMock,
+    })
+    render(<AlertDestinationsPage />)
+    expect(screen.getByText('EU region · key …4242')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByLabelText('Integration key')).toHaveAttribute(
+      'placeholder',
+      'Leave blank to keep existing (…4242)'
+    )
+    expect(screen.getByLabelText('Service region')).toHaveValue('eu')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(updateMutateAsyncMock).toHaveBeenCalledWith({
+        destinationId: 'dest-1',
+        input: { name: 'On-call pipeline', enabled: true, config: { region: 'eu' } },
+      })
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Test' }))
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith('PagerDuty accepted the test', {
+        description: expect.stringContaining('On-call pipeline'),
+      })
+    )
+  })
+
   it('deletes an unused destination after confirmation', async () => {
     const user = userEvent.setup()
 

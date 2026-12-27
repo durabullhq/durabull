@@ -23,6 +23,7 @@ import { env } from '@durabull/env'
 import { hasFeature, isResourceSuspended } from '../billing/entitlements'
 import { buildAlertAppUrls } from './alert-app-urls'
 import {
+  getSavedWebhookDeliveryTarget,
   findWebhookSecretFromChannels,
   sanitizeDeliveryProviderMetadata,
   toWebhookDeliveryMetadata,
@@ -42,6 +43,8 @@ import { backgroundFence, mayContinueBackgroundWork } from './background-tasks'
 import { createLinearIssue, LinearApiError } from './linear-client'
 import { resolveLinearIssueFields } from './linear-field-resolver'
 import { getValidLinearAccessToken } from './linear-oauth'
+import { RESOLVED_BEFORE_DELIVERY, sendPagerDutyDestinationAlert } from './pagerduty/alerts'
+import { PagerDutyApiError } from './pagerduty/client'
 import { sendSlackDestinationAlert } from './slack/alerts'
 import { SlackApiError } from './slack/client'
 
@@ -52,7 +55,12 @@ class NonRetryableDeliveryError extends Error {
   }
 }
 
-const DELIVERY_LABELS = { webhook: 'Webhook', linear: 'Linear', slack: 'Slack' } as const
+const DELIVERY_LABELS = {
+  webhook: 'Webhook',
+  linear: 'Linear',
+  slack: 'Slack',
+  pagerduty: 'PagerDuty',
+} as const
 
 /**
  * Delivery-time entitlement check. A delivery queued while the organization
@@ -60,7 +68,7 @@ const DELIVERY_LABELS = { webhook: 'Webhook', linear: 'Linear', slack: 'Slack' }
  */
 async function assertDeliveryEntitled(
   organizationId: string,
-  channel: 'email' | 'webhook' | 'linear' | 'slack'
+  channel: 'email' | 'webhook' | 'linear' | 'slack' | 'pagerduty'
 ): Promise<void> {
   const feature = featureForDeliveryType(channel)
   if (!feature) return
@@ -104,7 +112,7 @@ export type NotificationChannel =
       destinationId: string
     }
   | {
-      // Generalized saved-destination reference (webhook, email, or linear).
+      // Generalized saved-destination reference (any destination type).
       // Resolved at dispatch time so destination edits apply to queued work.
       type: 'destination'
       destinationId: string
@@ -215,7 +223,7 @@ export async function processAlertDeliveries(
     await Promise.all(
       dueDeliveries.map((delivery) =>
         alertDeliveryRepository.markFailed(delivery.id, {
-          error: 'Alert incident resolved before delivery.',
+          error: RESOLVED_BEFORE_DELIVERY,
           retryable: false,
           expectedClaimedAt: requireClaimedAt(delivery),
         })
@@ -325,10 +333,6 @@ function getDeliveryTarget(
     channel.priority ?? '',
     ...(channel.labelIds ?? []),
   ].join(':')
-}
-
-function getSavedWebhookDeliveryTarget(destinationId: string): string {
-  return `destination:${destinationId}`
 }
 
 function resolveSavedWebhookDeliveryMetadata(
@@ -680,6 +684,18 @@ async function sendDestinationAlert(
       })
       break
     }
+    case 'pagerduty': {
+      await sendPagerDutyDestinationAlert({
+        delivery,
+        event,
+        destination,
+        ruleName,
+        connectionName: connection.name,
+        organizationSlug,
+        requireClaimedAt,
+      })
+      break
+    }
     case 'webhook': {
       // Webhook-type destination deliveries share the webhook expiry window.
       if (isWebhookDeliveryExpired(delivery.createdAt)) {
@@ -974,7 +990,9 @@ function classifyDeliveryFailure(
     error instanceof SlackApiError && (error.isAuthError || error.code === 'not_connected')
   const retryable =
     slackDisconnected ||
-    (error instanceof LinearApiError || error instanceof SlackApiError
+    (error instanceof LinearApiError ||
+    error instanceof SlackApiError ||
+    error instanceof PagerDutyApiError
       ? error.retryable
       : error instanceof WebhookDeliveryError
         ? error.retryable
@@ -982,7 +1000,9 @@ function classifyDeliveryFailure(
   if (!retryable) return { error: message, retryable: false }
 
   const resetAt =
-    error instanceof LinearApiError || error instanceof SlackApiError
+    error instanceof LinearApiError ||
+    error instanceof SlackApiError ||
+    error instanceof PagerDutyApiError
       ? error.rateLimitResetAt
       : null
   const backoffMs = Math.min(60 * 60 * 1000, 2 ** Math.max(0, attemptCount - 1) * 30_000)
