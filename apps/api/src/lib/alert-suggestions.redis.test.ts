@@ -65,7 +65,9 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       hasSchedules: false,
       mostWaiting: 7,
       mostFailuresLastHour: 0,
+      mostFailuresTenMinutes: 0,
       failuresEstimated: false,
+      failuresUnclear: false,
       problem: null,
     })
 
@@ -174,13 +176,16 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       ...complete,
       mostWaiting: null,
       mostFailuresLastHour: null,
+      mostFailuresTenMinutes: null,
       problem: 'The Redis user is not allowed to run ZCOUNT.',
     })
     expect(await askAs('~other:*', ...forBullMq)).toEqual({
       hasSchedules: null,
       mostWaiting: null,
       mostFailuresLastHour: null,
+      mostFailuresTenMinutes: null,
       failuresEstimated: false,
+      failuresUnclear: false,
       problem: 'The Redis user lacks a permission.',
     })
   })
@@ -232,16 +237,27 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
     await Promise.all(workers.map((worker) => worker.close()))
+    // Metrics and lists of a few seconds do not say what is normal, but how many there were.
     expect(await facts([measured])).toMatchObject({
       mostFailuresLastHour: 6,
-      failuresEstimated: false,
+      failuresUnclear: true,
     })
-    // Two are left, all of them recent: at least two in five minutes, projected to an hour.
     expect(await trimmed.getFailedCount()).toBe(2)
     expect(await facts([trimmed])).toMatchObject({
-      mostFailuresLastHour: 24,
-      failuresEstimated: true,
+      mostFailuresLastHour: 2,
+      failuresUnclear: true,
     })
+    // Four minutes later.
+    const names = [measured.name, trimmed.name]
+    const later = Date.now() + 4 * 60_000
+    const [ofMetrics, ofList] = await Promise.all(
+      names.map((name) => readSuggestionFacts(redis, 'bull', [name], later))
+    )
+    expect(ofMetrics.mostFailuresLastHour).toBeWithin(60, 91)
+    expect(ofList.mostFailuresLastHour).toBeWithin(20, 31)
+    for (const found of [ofMetrics, ofList]) {
+      expect(found).toMatchObject({ failuresEstimated: true, failuresUnclear: false })
+    }
   })
 
   it('does not guess about a queue it cannot read', async () => {

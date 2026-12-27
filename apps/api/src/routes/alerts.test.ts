@@ -89,13 +89,15 @@ async function seedUser(id: string, name: string) {
   })
 }
 
-async function createAlertsRouteApp(options: { userId?: string; userName?: string } = {}) {
+async function createAlertsRouteApp(
+  options: { userId?: string; userName?: string; url?: string } = {}
+) {
   const { default: alertsRoutes } = await import('./alerts')
 
   return new Hono()
     .use('*', async (c, next) => {
       c.set('connectionId', TEST_CONNECTION_ID)
-      c.set('connectionUrl', 'redis://localhost:6379/0')
+      c.set('connectionUrl', options.url ?? 'redis://localhost:6379/0')
       c.set('connectionName', 'Primary Redis')
       c.set('organizationId', TEST_ORG_ID)
       c.set(
@@ -1904,12 +1906,14 @@ describe('alerts routes', () => {
       hasSchedules: null,
       mostWaiting: null,
       mostFailuresLastHour: null,
+      mostFailuresTenMinutes: null,
       failuresEstimated: false,
+      failuresUnclear: false,
       problem: null,
     }
 
-    async function getSuggestions() {
-      const app = await createAlertsRouteApp()
+    async function getSuggestions(url?: string) {
+      const app = await createAlertsRouteApp({ url })
       const response = await app.request('/suggestions')
       expect(response.status).toBe(200)
       return response.json()
@@ -1932,10 +1936,12 @@ describe('alerts routes', () => {
         hasSchedules: true,
         mostWaiting: 301,
         mostFailuresLastHour: 0,
+        mostFailuresTenMinutes: 0,
         failuresEstimated: false,
+        failuresUnclear: false,
         problem: null,
       })
-      expect(asked.length).toBeLessThanOrEqual(2 * 9)
+      expect(asked.length).toBeLessThanOrEqual(2 * 10)
     })
 
     it('does not claim a largest queue when there are more than it counts', async () => {
@@ -1993,7 +1999,7 @@ describe('alerts routes', () => {
 
     it('answers that it does not know when Redis fails or hangs', async () => {
       await seedDiscoveredQueue('a-first')
-      const mockExec = (exec: () => Promise<never>) => {
+      const mockExec = (exec: () => Promise<unknown>) => {
         const chain = new Proxy({}, { get: (_, name) => (name === 'exec' ? exec : () => chain) })
         mock.module('../lib/redis', () => ({
           ...realRedisModule,
@@ -2004,8 +2010,30 @@ describe('alerts routes', () => {
         throw new Error('ECONNREFUSED redis://:secret@host')
       })
       expect(await getSuggestions()).toEqual(UNKNOWN)
-      mockExec(() => new Promise(() => {}))
+
+      // Its commands stay in memory until it answers, so nobody may add more meanwhile.
+      const running: Array<(replies: unknown[]) => void> = []
+      mockExec(() => new Promise((resolve) => running.push(resolve)))
+      const answers = await Promise.all([1, 2, 3].map(() => getSuggestions()))
+      expect(answers).toEqual([UNKNOWN, UNKNOWN, UNKNOWN])
+      const askedAgainAt = Date.now()
       expect(await getSuggestions()).toEqual(UNKNOWN)
+      expect(Date.now() - askedAgainAt).toBeLessThan(1_000)
+      expect(running).toHaveLength(1)
+
+      // Another connection string is another user, with other permissions.
+      const other = getSuggestions('redis://other:secret@localhost:6379')
+      while (running.length < 2) await new Promise((resolve) => setTimeout(resolve, 5))
+      running[1]([])
+      expect(await other).toMatchObject({ hasSchedules: null, mostWaiting: null })
+
+      // Once it has answered, the connection is read again.
+      running[0]([])
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const next = getSuggestions()
+      while (running.length < 3) await new Promise((resolve) => setTimeout(resolve, 5))
+      running[2]([])
+      await next
     })
   })
 })

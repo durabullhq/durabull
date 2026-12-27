@@ -9,7 +9,9 @@ const NOTHING_MEASURED = {
   hasSchedules: null,
   mostWaiting: null,
   mostFailuresLastHour: null,
+  mostFailuresTenMinutes: null,
   failuresEstimated: false,
+  failuresUnclear: false,
 }
 type Facts = Parameters<typeof buildSuggestedAlerts>[0]
 
@@ -77,7 +79,32 @@ describe('buildSuggestedAlerts', () => {
       failuresEstimated: true,
     })
     expect(reason).toContain('about 1,000')
-    expect(reason).toContain('review')
+    expect(reason).toContain('check the limit on the Rules page')
+  })
+
+  it('keeps the failure limit above bursts that are normal', () => {
+    const { draft, reason } = suggestionFor('failure-spike', {
+      mostFailuresLastHour: 200,
+      mostFailuresTenMinutes: 100,
+    })
+    expect(draft.failureThresholdCount).toBe('150')
+    expect(reason).toContain('the 100 jobs that failed within 10 minutes')
+  })
+
+  it('leaves the failure rule to the user when it is unclear what is normal', () => {
+    const suggestion = suggestionFor('failure-spike', {
+      mostFailuresLastHour: 100,
+      mostFailuresTenMinutes: 100,
+      failuresUnclear: true,
+    })
+    expect(suggestion).toMatchObject({
+      isUncertain: true,
+      reason: expect.stringMatching(/Not selected: .* Rules page/),
+    })
+    expect(suggestion.unavailable).toBeUndefined()
+    expect(
+      suggestionFor('failure-spike', { mostFailuresLastHour: 100 }).isUncertain
+    ).toBeUndefined()
   })
 
   it('does not suggest a failure limit that the server refuses', () => {

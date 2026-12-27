@@ -53,6 +53,7 @@ const server = {
   hasSchedules: false as boolean | null,
   mostWaiting: 0 as number | null,
   problem: null as string | null,
+  failuresUnclear: false,
   canManage: undefined as boolean | undefined,
   posted: [] as RuleBody[],
   /** Decides about one create request; undefined creates the rule. */
@@ -72,7 +73,9 @@ async function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<
       hasSchedules: server.hasSchedules,
       mostWaiting: server.mostWaiting,
       mostFailuresLastHour: 0,
+      mostFailuresTenMinutes: 0,
       failuresEstimated: false,
+      failuresUnclear: server.failuresUnclear,
       problem: server.problem,
     })
   if (path.endsWith('/alerts/destinations'))
@@ -142,6 +145,7 @@ beforeEach(() => {
   toastMock.warning.mockReset()
   Object.assign(server, {
     problem: null,
+    failuresUnclear: false,
     rules: [],
     destinations: [],
     hasSchedules: false,
@@ -229,6 +233,19 @@ describe('SuggestedAlerts', () => {
     server.mostWaiting = 4000
     show({}, queryClient)
     expect(await screen.findByText(/^Any queue has had 8,000 or more/)).toBeInTheDocument()
+  })
+
+  it('does not select the failure rule when it is unclear how many failures are normal', async () => {
+    const user = userEvent.setup()
+    server.failuresUnclear = true
+    show()
+    await confirmButton(/^Turn on 2 alerts/)
+    const failures = screen.getByRole('checkbox', { name: 'Failure spike' })
+    expect(failures).not.toBeChecked()
+    expect(screen.getByText(/how many are normal is not known/)).toBeInTheDocument()
+    await user.click(failures)
+    await user.click(await confirmButton(/^Turn on 3 alerts/))
+    await waitFor(() => expect(server.posted).toHaveLength(3))
   })
 
   it('names a permission that Redis refused', async () => {

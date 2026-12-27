@@ -548,7 +548,9 @@ function SuggestedAlertsForm({
     hasSchedules: null,
     mostWaiting: null,
     mostFailuresLastHour: null,
+    mostFailuresTenMinutes: null,
     failuresEstimated: false,
+    failuresUnclear: false,
     problem: null,
   }
   const suggestions = buildSuggestedAlerts(facts)
@@ -562,7 +564,9 @@ function SuggestedAlertsForm({
   const { remaining, used } = entitlement.capacity('alerts.enabled')
   const room = remaining === null ? open.length : Math.max(0, remaining)
   const selected = open
-    .filter((suggestion) => chosen === null || chosen.has(suggestion.key))
+    .filter((suggestion) =>
+      chosen === null ? !suggestion.isUncertain : chosen.has(suggestion.key)
+    )
     .slice(0, room)
   const isSelected = (key: string) => selected.some((suggestion) => suggestion.key === key)
   const recipient =

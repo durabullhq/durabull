@@ -19,6 +19,8 @@ export interface SuggestedAlert {
   reason: string
   /** Why it cannot be turned on. Undefined when it can. */
   unavailable?: string
+  /** Left for the user to select: it might report what is normal. */
+  isUncertain?: boolean
 }
 
 /** Measured by the server. Null is "not known". */
@@ -26,8 +28,12 @@ export interface SuggestedAlertFacts {
   hasSchedules: boolean | null
   mostWaiting: number | null
   mostFailuresLastHour: number | null
-  /** Projected from the failed jobs that Redis still has. */
+  /** The most in one queue within ten minutes of that hour. */
+  mostFailuresTenMinutes: number | null
+  /** Projected from less than an hour. */
   failuresEstimated: boolean
+  /** Some queue has failures, but too few or too recent ones to say what is normal. */
+  failuresUnclear: boolean
   /** The permission that Redis refused, for users to read. */
   problem?: string | null
 }
@@ -54,11 +60,15 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
   const workers = draftOf('workers-gone')
   const backlog = draftOf('growing-backlog')
 
-  // Three times the average of the last hour, so that the usual failures of a busy queue stay
-  // quiet. A failure rate would fit such queues better, but without BullMQ metrics it cannot be
+  // Three times the average of the last hour, and above its worst ten minutes, so that the usual
+  // failures of a busy queue stay quiet, also when they come in bursts. A failure rate would fit such queues better, but without BullMQ metrics it cannot be
   // decided on exactly those: their event stream covers too short a time.
   const failuresLastHour = facts.mostFailuresLastHour ?? 0
-  const failureLimit = failuresLastHour > 0 ? roundUp((failuresLastHour / 12) * 3) : 0
+  const failuresTenMinutes = facts.mostFailuresTenMinutes ?? 0
+  // Steady failures are a sixth of the hour in ten minutes.
+  const isBursty = failuresTenMinutes > failuresLastHour / 4
+  const allowed = Math.max((failuresLastHour / 12) * 3, failuresTenMinutes * 1.5)
+  const failureLimit = allowed > 0 ? roundUp(allowed) : 0
   const failuresRaised = failureLimit > Number(failures.failureThresholdCount)
   const failuresTooMany = failureLimit > FAILURES_MAX
   if (failuresRaised && !failuresTooMany) failures.failureThresholdCount = String(failureLimit)
@@ -71,19 +81,26 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
   const backlogTooLarge = backlogLimit > BACKLOG_MAX
   if (backlogRaised && !backlogTooLarge) backlog.backlogMinWaiting = String(backlogLimit)
 
+  const describeFailureLimit = () => {
+    if (facts.failuresUnclear)
+      return ' Not selected: a queue has failed jobs, but only from a short time or a single burst, so how many are normal is not known. If you turn it on, check its limit on the Rules page.'
+    if (facts.mostFailuresLastHour === null)
+      return ' How many jobs fail normally could not be checked, so check the limit on the Rules page afterwards.'
+    if (!failuresRaised) return ''
+    if (isBursty)
+      return ` The limit is above the ${formatNumber(failuresTenMinutes)} jobs that failed within 10 minutes in one queue in the last hour.`
+    if (facts.failuresEstimated)
+      return ` The limit allows for ${failuresText} failed jobs an hour in one queue. That is an estimate from less than an hour, so check the limit on the Rules page later.`
+    return ` The limit allows for the ${failuresText} jobs that failed in one queue in the last hour.`
+  }
+
   const suggestions: SuggestedAlert[] = [
     {
       key: 'failure-spike',
       draft: failures,
       condition: `Any queue has ${formatNumber(Number(failures.failureThresholdCount))} or more failed jobs within ${failures.failureThresholdWindowMinutes} minutes.`,
-      reason:
-        facts.mostFailuresLastHour === null
-          ? 'A bad deploy or a broken API shows up here first. How many jobs fail normally could not be checked, so review the limit.'
-          : !failuresRaised
-            ? 'A bad deploy or a broken API shows up here first.'
-            : facts.failuresEstimated
-              ? `A bad deploy or a broken API shows up here first. The limit allows for ${failuresText} failed jobs an hour in one queue. That is an estimate from the failed jobs still in Redis, so review it.`
-              : `A bad deploy or a broken API shows up here first. The limit allows for the ${failuresText} jobs that failed in one queue in the last hour.`,
+      reason: `A bad deploy or a broken API shows up here first.${describeFailureLimit()}`,
+      ...(facts.failuresUnclear ? { isUncertain: true } : {}),
       ...(failuresTooMany
         ? {
             unavailable: `Not available: ${failuresText} jobs an hour fail in one queue, and the limit cannot be set safely above that. The maximum is ${formatNumber(FAILURES_MAX)} in ${failures.failureThresholdWindowMinutes} minutes.`,
@@ -104,7 +121,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
       condition: `Any queue has had ${formatNumber(Number(backlog.backlogMinWaiting))} or more waiting jobs for ${backlog.backlogMinutes} minutes.`,
       reason:
         facts.mostWaiting === null
-          ? 'Your workers cannot keep up. How many jobs wait now could not be checked, so review the limit.'
+          ? 'Your workers cannot keep up. How many jobs wait now could not be checked, so check the limit on the Rules page afterwards.'
           : backlogRaised
             ? `Your workers cannot keep up. The limit is above the ${formatNumber(waiting)} jobs waiting in one queue now.`
             : 'Your workers cannot keep up with new jobs.',

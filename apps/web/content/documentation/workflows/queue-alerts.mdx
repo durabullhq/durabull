@@ -28,10 +28,17 @@ before you confirm.
 
 - They are ordinary rules. Edit, mute, or delete them on the **Rules** page.
 - The limits allow for what is normal on your queues: a backlog of twice what waits in the fullest queue
-  (at least 1,000), and three times the average failures of the last hour (at least 25 in 5 minutes). If a
-  queue keeps only its last failed jobs and collects no [metrics](/documentation/workflows/bullmq-native-metrics),
-  the average is estimated from those. With more than 500 queues, or if Redis does not answer, the smallest
-  limits are used, and the suggestion asks you to review them.
+  (at least 1,000), and three times the average failures of the last hour or 1.5 times its worst 10 minutes
+  (at least 25 in 5 minutes). If a queue keeps only its last failed jobs, or collects
+  [metrics](/documentation/workflows/bullmq-native-metrics) for less than an hour, the average is estimated
+  from the time that is covered. With more than 500 queues, or if Redis does not answer, the smallest
+  limits are used, and the suggestion asks you to check them on the **Rules** page.
+- The failure rule is not selected if a queue's failed jobs cover only seconds, or look like part of a
+  burst: how many are normal is then not known. If you turn it on, check its limit on the **Rules** page.
+- What happens now counts as normal. If you connect during an outage, or within an hour after one, the
+  limits can be too high. Check them on the **Rules** page when things are back to normal.
+- A paused queue does not count as a backlog. Its waiting jobs count again when you resume it, so a large
+  one can open an incident if it is not worked off in time.
 - A suggestion cannot be selected if its limit would exceed the maximum: 10,000 failures in 5 minutes, or
   10,000,000 waiting jobs.
 - If the Redis user lacks a permission, the offer names it. Rules that need it are then listed as

@@ -245,11 +245,19 @@ function watchesTheSame(
 
 const SUGGESTION_MAX_QUEUES = 500
 const SUGGESTION_TIMEOUT_MS = 3_000
+const SUGGESTION_MAX_READS = 20
+
+/**
+ * The reads that are running, by organization, connection and how it is reached. An answer that
+ * comes too late cannot be cancelled: its commands wait in memory until Redis answers or the client
+ * is closed. So a connection never has more than one of them, and there is a limit for all.
+ */
+const suggestionReads = new Map<string, { facts: Promise<SuggestionFacts>; isLate: boolean }>()
 
 /** Unknown, not an error, when Redis does not answer in time: the suggestions work without it. */
 async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
   const connectionId = c.get('connectionId')
-  const read = async (): Promise<SuggestionFacts> => {
+  const readFacts = async (): Promise<SuggestionFacts> => {
     // The answer is asked for once, so it should not miss the queues that are being discovered.
     // If that fails, the queues that are known already still count.
     await waitForQueueDiscovery(connectionId).catch(() => {})
@@ -274,9 +282,27 @@ async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
       problem: facts.problem,
     }
   }
+  const key = JSON.stringify([
+    c.get('organizationId'),
+    connectionId,
+    c.get('connectionUrl'),
+    c.get('connectionPrefix'),
+    getConnectionRedisOptions(c),
+  ])
+  let read = suggestionReads.get(key)
+  if (!read) {
+    if (suggestionReads.size >= SUGGESTION_MAX_READS) return UNKNOWN_FACTS
+    read = { facts: readFacts().finally(() => suggestionReads.delete(key)), isLate: false }
+    suggestionReads.set(key, read)
+    // Whoever waits handles the error. After the time limit, nobody does.
+    read.facts.catch(() => {})
+  }
+  // Waiting again for a Redis that hangs would only keep more requests in memory.
+  if (read.isLate) return UNKNOWN_FACTS
   try {
-    return await withTimeout(read(), SUGGESTION_TIMEOUT_MS)
+    return await withTimeout(read.facts, SUGGESTION_TIMEOUT_MS)
   } catch (error) {
+    if (suggestionReads.get(key) === read) read.isLate = true
     return { ...UNKNOWN_FACTS, problem: describeRefusal(error) }
   }
 }

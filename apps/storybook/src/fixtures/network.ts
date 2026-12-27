@@ -325,7 +325,9 @@ function readFixture(path: string, url: URL): unknown {
       hasSchedules: true,
       mostWaiting: 4200,
       mostFailuresLastHour: 7,
+      mostFailuresTenMinutes: 3,
       failuresEstimated: false,
+      failuresUnclear: false,
       problem: null,
     }
   if (path.endsWith('/alerts/rules'))
