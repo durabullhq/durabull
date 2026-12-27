@@ -1242,4 +1242,22 @@ export const billingRepository = {
       .limit(1)
     return rows.length > 0
   },
+
+  /** Whether this person's seat is paused in any of their organizations. */
+  async isMemberSuspendedAnywhere(userId: string): Promise<boolean> {
+    const db = await getDb()
+    const rows = await db
+      .select({ id: billingResourceSuspension.id })
+      .from(member)
+      .innerJoin(
+        billingResourceSuspension,
+        and(
+          eq(billingResourceSuspension.resourceKind, 'member'),
+          eq(billingResourceSuspension.resourceId, member.id)
+        )
+      )
+      .where(eq(member.userId, userId))
+      .limit(1)
+    return rows.length > 0
+  },
 }

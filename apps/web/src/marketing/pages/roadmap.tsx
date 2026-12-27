@@ -31,6 +31,7 @@ export default function RoadmapPage() {
               'Latency improvements for busy dashboards',
               'Queue health alerts',
               'Webhook alert notifications',
+              'PagerDuty alerts',
               'Slack app: alerts, actions, /durabull and link previews',
               'Faster job replays',
             ],

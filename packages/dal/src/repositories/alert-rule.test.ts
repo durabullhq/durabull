@@ -197,4 +197,27 @@ describe('alertRuleRepository', () => {
       'deleted'
     )
   })
+
+  it('creates a rule only if the connection has none that is the same', async () => {
+    const connectionId = await seedConnection()
+    const data = {
+      organizationId: TEST_ORG_ID,
+      connectionId,
+      name: 'Failure spike',
+      type: 'failure_threshold' as const,
+      config: { count: 5, windowMinutes: 5 },
+    }
+    const createOnce = () =>
+      alertRuleRepository.createIfMissing(data, (rule) => rule.type === data.type)
+
+    const results = await Promise.all([createOnce(), createOnce(), createOnce()])
+    expect(results.filter((result) => result.created)).toHaveLength(1)
+    expect(new Set(results.map((result) => result.rule.id)).size).toBe(1)
+
+    // A rule on its way out does not count.
+    await alertRuleRepository.update(results[0].rule.id, TEST_ORG_ID, {
+      deletionRequestedAt: new Date(),
+    })
+    expect((await createOnce()).created).toBe(true)
+  })
 })

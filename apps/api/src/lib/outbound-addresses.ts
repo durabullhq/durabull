@@ -41,7 +41,10 @@ function isAddressOrRange(entry: string): boolean {
   if (version === 0 || rest.length > 0) return false
   // Stands for every address or none, never for this server.
   if (/^[0:.]+$/.test(address)) return false
+  // IPv4 written as IPv6, which firewalls treat differently and a prefix makes far too wide.
+  if (/^[0:]*:ffff:/i.test(address)) return false
   if (prefix === undefined) return true
-  // `/0` would tell customers to open their Redis to everyone.
-  return /^[1-9]\d{0,2}$/.test(prefix) && Number(prefix) <= (version === 4 ? 32 : 128)
+  // A wider range is a mistake that would tell customers to open their Redis to almost everyone.
+  const [widest, single] = version === 4 ? [8, 32] : [16, 128]
+  return /^[1-9]\d{0,2}$/.test(prefix) && Number(prefix) >= widest && Number(prefix) <= single
 }

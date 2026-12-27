@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto'
 import { AnalyticsEvents, AnalyticsProperties, SlackSurface } from '@durabull/analytics/events'
 import {
   alertDestinationRepository,
-  billingRepository,
   decryptSecret,
   eq,
   getDb,
@@ -46,6 +45,12 @@ import {
 import { buildSlackAppManifest } from '../lib/slack/manifest'
 import { withSlackToken } from '../lib/slack/token'
 import { requireOrganization } from '../middleware/auth'
+import {
+  isOrgAdmin,
+  isUserOrgAdmin,
+  orgAdminRequiredBody,
+  requireOrgAdmin,
+} from '../middleware/org-role'
 
 const RETURN_TO_PAGES = ['integrations', 'destinations'] as const
 type ReturnToPage = (typeof RETURN_TO_PAGES)[number]
@@ -155,17 +160,8 @@ function isReturnToPage(value: string): value is ReturnToPage {
   return (RETURN_TO_PAGES as readonly string[]).includes(value)
 }
 
-const ADMIN_ROLES = new Set(['owner', 'admin'])
 const ADMIN_ONLY_MESSAGE = 'Only organization owners and admins can change the Slack integration.'
-
-/** Connecting, configuring and removing Slack is limited to owners and admins. */
-async function isOrganizationAdmin(c: Context, organizationId: string): Promise<boolean> {
-  if (isAuthlessMode()) return true
-  const user = c.get('user')
-  if (!user) return false
-  const membership = await billingRepository.findMembership(organizationId, user.id)
-  return (membership?.role ?? '').split(',').some((role) => ADMIN_ROLES.has(role.trim()))
-}
+const adminOnly = requireOrgAdmin(ADMIN_ONLY_MESSAGE)
 
 /** JSON error response for a failed Slack call; anything that is not a Slack error is rethrown. */
 function slackFailure(c: Context, error: unknown) {
@@ -188,7 +184,7 @@ const app = new Hono()
     const [installation, entitled, canManage] = await Promise.all([
       slackInstallationRepository.findByOrganization(organizationId),
       hasFeature(organizationId, 'integrations.slack'),
-      isOrganizationAdmin(c, organizationId),
+      isOrgAdmin(c),
     ])
     return c.json({
       // Lets clients tell which organization this answer is for when the
@@ -216,9 +212,9 @@ const app = new Hono()
           [AnalyticsProperties.SLACK_REASON]: reason,
         }
       )
-    if (!(await isOrganizationAdmin(c, organizationId))) {
+    if (!(await isOrgAdmin(c))) {
       refused('not_admin')
-      return c.json({ error: ADMIN_ONLY_MESSAGE }, 403)
+      return c.json(orgAdminRequiredBody(ADMIN_ONLY_MESSAGE), 403)
     }
     if (!(await hasFeature(organizationId, 'integrations.slack'))) refused('not_entitled')
     await requireFeature(organizationId, 'integrations.slack')
@@ -333,7 +329,7 @@ const app = new Hono()
       })
     }
     // Roles can change while the Slack consent screen is open.
-    if (!(await isOrganizationAdmin(c, oauthState.organizationId))) {
+    if (!(await isUserOrgAdmin(oauthState.organizationId, oauthState.userId))) {
       connectFailed('not_admin')
       return redirectWithResult(c, slug, page, { slack: 'error', message: ADMIN_ONLY_MESSAGE })
     }
@@ -408,12 +404,9 @@ const app = new Hono()
       throw error
     }
   })
-  .patch('/', zValidator('json', updateSchema), async (c) => {
+  .patch('/', adminOnly, zValidator('json', updateSchema), async (c) => {
     const organizationId = c.get('organizationId')
     if (!organizationId) return c.json({ error: 'Organization is required' }, 403)
-    if (!(await isOrganizationAdmin(c, organizationId))) {
-      return c.json({ error: ADMIN_ONLY_MESSAGE }, 403)
-    }
     const settings = c.req.valid('json')
     const before = await slackInstallationRepository.findByOrganization(organizationId)
     if (!before) return c.json({ error: 'Slack is not connected.' }, 404)
@@ -449,12 +442,9 @@ const app = new Hono()
       installation: serializeInstallation(installation, await countSlackDestinations(installation)),
     })
   })
-  .delete('/', async (c) => {
+  .delete('/', adminOnly, async (c) => {
     const organizationId = c.get('organizationId')
     if (!organizationId) return c.json({ error: 'Organization is required' }, 403)
-    if (!(await isOrganizationAdmin(c, organizationId))) {
-      return c.json({ error: ADMIN_ONLY_MESSAGE }, 403)
-    }
     const installation = await slackInstallationRepository.findByOrganization(organizationId)
     if (!installation) return c.json({ success: true })
 

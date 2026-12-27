@@ -65,12 +65,14 @@ export function isPlanDenial(error: unknown): boolean {
  */
 const SETTLED_ERROR_CODES = new Set([
   'member_suspended',
+  'not_a_member',
   'connection_suspended',
   'connection_disabled',
   'feature_not_entitled',
   'plan_limit_reached',
   'plan_limit_unspecified',
   'billing_owner_required',
+  'org_admin_required',
 ])
 
 export function isSettledError(error: unknown): boolean {

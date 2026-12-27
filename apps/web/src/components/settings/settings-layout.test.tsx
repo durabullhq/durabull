@@ -5,6 +5,7 @@ import { SettingsLayout } from '@/components/settings/settings-layout'
 const appModeState = vi.hoisted(() => ({
   isAuthless: false,
   billingEnabled: false,
+  weeklyEmailEnabled: false,
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -49,6 +50,26 @@ describe('SettingsLayout', () => {
     expect(screen.getByRole('link', { name: /connections/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /team/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /about/i })).toBeInTheDocument()
+  })
+
+  it('links notifications only where the weekly summary is sent', () => {
+    appModeState.isAuthless = false
+    const layout = (
+      <SettingsLayout orgSlug="acme">
+        <div>Content</div>
+      </SettingsLayout>
+    )
+    const { unmount } = render(layout)
+    expect(screen.queryByRole('link', { name: 'Notifications' })).not.toBeInTheDocument()
+    unmount()
+
+    appModeState.weeklyEmailEnabled = true
+    render(layout)
+    appModeState.weeklyEmailEnabled = false
+    expect(screen.getByRole('link', { name: 'Notifications' })).toHaveAttribute(
+      'href',
+      '/acme/settings/notifications'
+    )
   })
 
   it('groups the sections and marks the current one', () => {

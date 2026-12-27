@@ -120,6 +120,26 @@ export const rule: AlertRuleRecord = {
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
 }
+const watchesAll = { ...rule, queueFilterMode: 'exclude' as const, filterQueueNames: [] }
+export const rules: AlertRuleRecord[] = [
+  rule,
+  {
+    ...watchesAll,
+    id: 'demo-workers-rule',
+    name: 'Workers are gone',
+    type: 'workers_missing',
+    config: { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+    cannotCheck:
+      'Workers cannot be checked: the Redis user of this connection may not run CLIENT LIST and INFO.',
+  },
+  {
+    ...watchesAll,
+    id: 'demo-schedule-rule',
+    name: 'Missed scheduled job in any of the queues for nightly reports and billing',
+    type: 'schedule_missed',
+    config: { graceMinutes: 10 },
+  },
+]
 export const event: AlertEventRecord = {
   id: 'demo-incident',
   alertRuleId: rule.id,
@@ -148,6 +168,19 @@ export const destinations = [
     enabled: true,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:00:00Z',
+  },
+  {
+    id: 'demo-pagerduty-destination',
+    organizationId: 'demo-org',
+    name: 'PagerDuty on-call',
+    type: 'pagerduty',
+    config: { region: 'eu' },
+    enabled: true,
+    secretConfigured: true,
+    secretLast4: '9f3c',
+    inUseByRuleCount: 1,
+    createdAt: '2026-12-26T09:00:00Z',
+    updatedAt: '2026-12-26T09:00:00Z',
   },
   {
     id: 'demo-slack-destination',
