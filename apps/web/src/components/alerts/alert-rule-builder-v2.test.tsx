@@ -106,7 +106,7 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByTestId('sentence-token-condition')).toHaveTextContent(
       '≥ 25 new failures within 5 min'
     )
-    expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('all queues')
+    expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('any queue')
   })
 
   it('says what the rules need that can stay silent for good', async () => {

@@ -807,8 +807,8 @@ export interface SentenceToken {
   label: string
   set: boolean
   invalid?: boolean
-  /** The queues are more than one, for the verb that follows. */
-  plural?: boolean
+  /** Comes before the condition: one queue "has no workers", but "records failures". */
+  verb?: 'has' | 'records'
   targetId: string
 }
 
@@ -834,7 +834,7 @@ function buildConditionFragment(draft: AlertRuleDraft): string {
     case 'backlog':
       return `≥ ${displayValue(draft.backlogMinWaiting)} waiting jobs for ${displayValue(draft.backlogMinutes)} min`
     case 'schedule_missed':
-      return `a scheduled job that has not started ${displayValue(draft.scheduleMissedGraceMinutes)} min after it was due`
+      return `a scheduled job that is ${displayValue(draft.scheduleMissedGraceMinutes)} min late`
     case 'redis_health': {
       const metric = REDIS_HEALTH_METRIC_OPTIONS.find(
         (option) => option.value === draft.redisHealthMetric
@@ -857,8 +857,10 @@ const CONDITION_FIELDS: Record<AlertRuleType, AlertRuleDraftField[]> = {
   redis_health: ['redisHealthThreshold'],
 }
 
+const HAS_CONDITION = new Set<AlertRuleType>(['workers_missing', 'backlog', 'schedule_missed'])
+
 /**
- * Pure sentence-model for the builder: "When [queues] records [condition],
+ * Pure sentence-model for the builder: "When [queues] [verb] [condition],
  * notify [routes] — [cooldown]." Pass the org destinations so saved-destination
  * routes read by name instead of by count.
  */
@@ -876,15 +878,15 @@ export function buildSentenceTokens(
   } else if (draft.queueFilterMode === 'exclude') {
     queuesLabel =
       selectedQueueNames.length === 0
-        ? 'all queues'
-        : `all queues except ${selectedQueueNames.length}`
+        ? 'any queue'
+        : `any queue except ${selectedQueueNames.length}`
   } else if (selectedQueueNames.length === 0) {
     queuesLabel = 'choose queues'
     queuesSet = false
   } else if (selectedQueueNames.length <= 2) {
-    queuesLabel = selectedQueueNames.join(', ')
+    queuesLabel = selectedQueueNames.join(' or ')
   } else {
-    queuesLabel = `${selectedQueueNames.length} queues`
+    queuesLabel = `any of ${selectedQueueNames.length} queues`
   }
 
   const conditionInvalid = (CONDITION_FIELDS[draft.type] ?? []).some(
@@ -931,15 +933,13 @@ export function buildSentenceTokens(
       key: 'queues',
       label: queuesLabel,
       set: queuesSet,
-      plural:
-        draft.type !== 'redis_health' &&
-        (draft.queueFilterMode === 'exclude' || selectedQueueNames.length !== 1),
       invalid: queuesSet && errors.queues !== undefined,
       targetId: ALERT_RULE_PANEL_IDS.queues,
     },
     {
       key: 'condition',
       label: buildConditionFragment(draft),
+      verb: HAS_CONDITION.has(draft.type) ? 'has' : 'records',
       set: true,
       invalid: conditionInvalid,
       targetId: ALERT_RULE_PANEL_IDS.condition,

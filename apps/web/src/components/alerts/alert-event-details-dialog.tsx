@@ -1,5 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRight, Loader2, RefreshCw } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { formatActorSuffix, getSuppressedCount } from '@/components/alerts/alert-event-helpers'
 import {
@@ -22,6 +23,7 @@ import {
   type AlertEventRecord,
   useRetryAlertDelivery,
 } from '@/hooks/use-alerts'
+import { cn } from '@/lib/utils'
 
 const CHANNEL_LABELS: Record<AlertDeliveryRecord['channelType'], string> = {
   email: 'Email',
@@ -88,7 +90,7 @@ function AlertEventDetails({
   onLeave: () => void
 }) {
   const retryMutation = useRetryAlertDelivery()
-  const contextEntries = formatContextEntries(event.context)
+  const contextEntries = formatContextEntries(event)
   const displayStatus = getAlertEventDisplayStatus(event)
   const suppressedCount = getSuppressedCount(event)
 
@@ -150,7 +152,14 @@ function AlertEventDetails({
             {contextEntries.map(({ label, value }) => (
               <div key={label} className="contents">
                 <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-                <dd className="break-words font-mono text-xs">{value}</dd>
+                <dd
+                  className={cn(
+                    'min-w-0 break-words text-xs',
+                    typeof value === 'string' && 'font-mono'
+                  )}
+                >
+                  {value}
+                </dd>
               </div>
             ))}
             {event.context?.announcedWith ? (
@@ -295,12 +304,85 @@ function DeliveryRow({
   )
 }
 
-function formatContextEntries(
-  context: Record<string, unknown>
-): Array<{ label: string; value: string }> {
-  const entries: Array<{ label: string; value: string }> = []
+type ContextFormat = { label: string; format?: (value: unknown) => string }
+
+const duration: ContextFormat = { label: 'Duration', format: (value) => `${value} min` }
+
+/** Null for what only repeats the rule or the list of schedules. */
+const CONTEXT_FORMATS: Partial<
+  Record<AlertEventRecord['type'], Record<string, ContextFormat | null>>
+> = {
+  workers_missing: {
+    workers: { label: 'Connected workers' },
+    waiting: { label: 'Waiting jobs' },
+    minutes: duration,
+    minWorkers: null,
+    missingMinutes: null,
+    onlyWhenWaiting: null,
+  },
+  backlog: {
+    waiting: { label: 'Waiting jobs' },
+    minutes: duration,
+    minWaiting: null,
+    backlogMinutes: null,
+  },
+  schedule_missed: {
+    graceMinutes: null,
+    paused: null,
+    missedSchedules: null,
+    schedulerId: null,
+    dueAt: null,
+  },
+}
+
+const MAX_LISTED_SCHEDULES = 5
+const SCHEDULE_STATES: Record<string, string> = {
+  waiting: 'not started',
+  stopped: 'no next run planned',
+}
+
+/** Incidents name only the newest schedules, and count all of them. */
+function MissedSchedules({ schedules, total }: { schedules: unknown[]; total: unknown }) {
+  const listed = schedules
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .slice(0, MAX_LISTED_SCHEDULES)
+  const others = Math.max(schedules.length, Number(total) || 0) - listed.length
+  return (
+    <ul className="space-y-1.5">
+      {listed.map(({ id, dueAt, state }) => (
+        <li key={String(id)}>
+          <span className="font-mono">{String(id)}</span>
+          <span className="block text-muted-foreground">
+            Due {formatAlertDate(typeof dueAt === 'string' ? dueAt : null)}
+            {SCHEDULE_STATES[String(state)] ? ` · ${SCHEDULE_STATES[String(state)]}` : ''}
+          </span>
+        </li>
+      ))}
+      {others > 0 ? <li className="text-muted-foreground">and {others} more</li> : null}
+    </ul>
+  )
+}
+
+function formatContextEntries({
+  type,
+  context,
+}: AlertEventRecord): Array<{ label: string; value: ReactNode }> {
+  const entries: Array<{ label: string; value: ReactNode }> = []
   for (const [key, raw] of Object.entries(context ?? {})) {
     if (raw === null || raw === undefined || raw === '') continue
+    const known = CONTEXT_FORMATS[type]?.[key]
+    if (known === null) continue
+    if (known) {
+      entries.push({ label: known.label, value: known.format?.(raw) ?? String(raw) })
+      continue
+    }
+    if (type === 'schedule_missed' && key === 'schedules' && Array.isArray(raw)) {
+      entries.push({
+        label: 'Missed schedules',
+        value: <MissedSchedules schedules={raw} total={context.missedSchedules} />,
+      })
+      continue
+    }
     // What the monitor remembers about the message; the summary says the same.
     if (key === 'announcement') continue
     // An ID says nothing to people. It is shown as a link instead.
