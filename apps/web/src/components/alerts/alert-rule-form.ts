@@ -807,6 +807,8 @@ export interface SentenceToken {
   label: string
   set: boolean
   invalid?: boolean
+  /** The queues are more than one, for the verb that follows. */
+  plural?: boolean
   targetId: string
 }
 
@@ -929,6 +931,9 @@ export function buildSentenceTokens(
       key: 'queues',
       label: queuesLabel,
       set: queuesSet,
+      plural:
+        draft.type !== 'redis_health' &&
+        (draft.queueFilterMode === 'exclude' || selectedQueueNames.length !== 1),
       invalid: queuesSet && errors.queues !== undefined,
       targetId: ALERT_RULE_PANEL_IDS.queues,
     },

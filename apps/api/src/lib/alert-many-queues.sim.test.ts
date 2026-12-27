@@ -659,7 +659,7 @@ describe('one rule for many queues', () => {
       expect(named(working)).toEqual(all)
       expect(byChannel(working)).toHaveLength(4)
       // It refused the first three and the carrier for good, and gets the six others.
-      const covered = Object(carrier.context).alsoFiredQueues
+      const covered = [...Object(carrier.context).alsoFiredQueues].sort()
       expect(named('a@example.test')).toEqual(covered)
       expect(byChannel('a@example.test')).toHaveLength(6)
 

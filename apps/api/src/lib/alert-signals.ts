@@ -335,7 +335,9 @@ export function evaluateWorkersMissing(
         ? 'This queue seems to be unused: nothing has happened in it since the rule started. The rule starts when a job arrives or a worker does something.'
         : signals.limitedUntil > 0 && !signals.working
           ? 'The queue is rate limited, and no worker shows the name of this queue, so a worker that waits cannot be told from a missing one.'
-          : 'Jobs are being processed, but no worker shows the name of this queue, so workers cannot be counted.'
+          : signals.waiting === 0 && !signals.working
+            ? 'No job waits and no worker shows the name of this queue, so idle workers cannot be told from missing ones.'
+            : 'Jobs are being processed, but no worker shows the name of this queue, so workers cannot be counted.'
   const evaluation = judge(
     history?.signals?.conditions[workersKey(config)],
     config.missingMinutes,
@@ -347,9 +349,16 @@ export function evaluateWorkersMissing(
     },
     { workers: count, waiting, ...config }
   )
-  // Nothing waits, so the rule is content. A live test still tells that it could not fire.
-  return !evaluation.triggered && workers && 'problem' in workers
-    ? { ...evaluation, summary: undecided }
+  if (evaluation.triggered || !workers) return evaluation
+  if ('problem' in workers) {
+    const needsSetup = evaluation.available === false && workers.problem !== 'failed'
+    // Nothing waits, so the rule is content. A live test still tells that it could not fire.
+    return { ...evaluation, summary: undecided, ...(needsSetup ? { needsSetup } : {}) }
+  }
+  // Someone works here who has not shown a name for a long time, or never did.
+  const isNameless = count === 0 && signals?.working === true && history?.signals?.named === 0
+  return evaluation.available === false && isNameless
+    ? { ...evaluation, needsSetup: true }
     : evaluation
 }
 
@@ -435,10 +444,9 @@ export function evaluateScheduleMissed(
     )
   }
   if (schedules.truncated) {
-    return unavailable(
-      'This queue has more finished schedules than Durabull checks at once. Remove those that no longer run.',
-      context
-    )
+    const summary =
+      'This queue has more finished schedules than Durabull checks at once. Remove those that no longer run.'
+    return { ...unavailable(summary, context), needsSetup: true }
   }
   return {
     triggered: false,

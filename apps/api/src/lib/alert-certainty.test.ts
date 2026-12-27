@@ -5,7 +5,13 @@
 import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import type { AlertRule } from '@durabull/dal'
 import { type CursorState, evaluateRule, planHistory } from './alert-evaluator'
-import { advanceHistory, MINUTE_MS, restoreHistory, serializeHistory } from './alert-history'
+import {
+  advanceHistory,
+  longestPoll,
+  MINUTE_MS,
+  restoreHistory,
+  serializeHistory,
+} from './alert-history'
 import {
   confirmWithEvents,
   createScanBudget,
@@ -73,6 +79,7 @@ async function run(seed: number) {
     removeOnFail: metrics && chance(0.3),
     ...(chance(0.2) ? { keepFailed: int(1, 30) } : {}),
     maxEvents: chance(0.25) ? int(20, 400) : 100_000,
+    ...(chance(0.25) ? { maxDataPoints: pick([1, 3, 5, 15]) } : {}),
   }
   const queue = new SimulatedQueue(options)
   const windowMinutes = pick([1, 2, 5, 5, 10, 15, 30])
@@ -132,6 +139,10 @@ async function run(seed: number) {
     },
     client: Promise.resolve({
       ...client,
+      time: async () => {
+        pass(next() * lag)
+        return client.time()
+      },
       zcount: async (key: string, min: string, max: string) => {
         if (key === 'failed') pass(next() * lag)
         return client.zcount(key, min, max)
@@ -151,7 +162,18 @@ async function run(seed: number) {
   let stored: unknown = null
   let cursor: CursorState | null = null
   let watchedFrom = 0
+  let slowest = interval
   pass(before * MINUTE_MS + int(0, 59_000))
+  if (chance(0.2)) {
+    // A cursor that an earlier release has left, which kept no history.
+    const { failed, completed } = await queue.getJobCounts()
+    cursor = {
+      lastCheckedAt: new Date(now),
+      lastFailedCount: failed,
+      lastCompletedCount: completed,
+    }
+    pass(interval)
+  }
   while (now < START + minutes * MINUTE_MS) {
     const previous = restoreHistory(JSON.parse(JSON.stringify(stored)))
     const readAt = now
@@ -162,6 +184,9 @@ async function run(seed: number) {
     pass(next() * lag)
     const capturedAt = new Date(now)
     watchedFrom ||= now
+    // Between polls that came late, but not too late, jobs belong to the later one.
+    const elapsed = cursor ? now - cursor.lastCheckedAt.getTime() : 0
+    if (elapsed <= longestPoll(interval)) slowest = Math.max(slowest, elapsed)
     const history = advanceHistory({
       previous,
       cursor,
@@ -208,7 +233,7 @@ async function run(seed: number) {
       const fuzz =
         (interval < MINUTE_MS
           ? Math.max(interval, length / 10)
-          : interval - 30_000 + (length > 20 * MINUTE_MS ? length / 10 : 0)) +
+          : slowest - 30_000 + (length > 20 * MINUTE_MS ? length / 10 : 0)) +
         (item.type === 'queue_stalled' ? interval : 0) +
         2 * lag +
         2_000

@@ -8,6 +8,7 @@ const meta = {
   title: 'Web Components/Alerts/Alert Event Details Dialog',
   component: AlertEventDetailsDialog,
   args: {
+    orgSlug: 'acme',
     event: event as ComponentProps<typeof AlertEventDetailsDialog>['event'],
     open: true,
     onOpenChange: fn(),

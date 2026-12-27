@@ -27,6 +27,7 @@ import {
   redisConnectionRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { restoreHistory } from './alert-history'
 import * as redisModule from './redis'
 import { SimulatedQueue, type SimulatedQueueOptions } from './simulated-queue'
 
@@ -392,7 +393,8 @@ describe('alert rules over their whole window', () => {
         queue.finish('failed', at, 2)
         queue.kept.failed = 0
       })
-      expect(log).toEqual([{ minute: 5, rule: 'failures', status: 'firing' }])
+      // Ten have failed at minute 5, but the oldest point of the metrics may hold older jobs.
+      expect(log).toEqual([{ minute: 6, rule: 'failures', status: 'firing' }])
     })
   })
 
@@ -704,5 +706,49 @@ describe('alert rules over their whole window', () => {
       await run(1)
       expect(log).toEqual([])
     })
+  })
+
+  it('counts every job once from poll to poll, also beside a rule that reads more', async () => {
+    const { addRule, poll, cursor } = await setUp({ removeOnComplete: true })
+    await addRule('rate', 'failure_rate', { rate: 0.5, windowMinutes: 60, minSample: 1 })
+    await addRule('backlog', 'backlog', { minWaiting: 1, backlogMinutes: 5 })
+    // One job per millisecond, during the polls as well.
+    let now = START
+    let finished = 0
+    const pass = (ms: number) => {
+      for (let left = ms; left > 0; left -= 1) {
+        now += 1
+        queue.finish('completed', now)
+        finished += 1
+      }
+      setSystemTime(now)
+    }
+    queue.emit('added', START - 100 * MINUTE)
+    const client = await queue.client
+    // The time between the reading of our clock and that of Redis differs from call to call.
+    let latency = 0
+    const scan = client.durabullScanQueueEvents
+    client.durabullScanQueueEvents = async (...args) => {
+      pass(latency)
+      return scan(...args)
+    }
+    await poll()
+    // With these, the rate depends on the completed jobs, so every poll asks for the events.
+    queue.finish('failed', START + 1_000, 5_000)
+    for (const delay of [0, 40, 0, 0, 40, 0, 20, 5]) {
+      now += MINUTE
+      pass(30)
+      latency = delay
+      await poll()
+    }
+    // The events of the last millisecond are left to the next poll.
+    latency = 0
+    now += MINUTE
+    setSystemTime(now)
+    await poll()
+    const stored = (await cursor())?.lastMetricsSnapshot as { history?: unknown } | null
+    const buckets = restoreHistory(stored?.history)?.buckets ?? []
+    expect(queue.scans).toBeGreaterThanOrEqual(9)
+    expect(buckets.reduce((total, { completed }) => total + completed, 0)).toBe(finished)
   })
 })
