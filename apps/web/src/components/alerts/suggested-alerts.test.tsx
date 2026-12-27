@@ -268,30 +268,72 @@ describe('SuggestedAlerts', () => {
   })
 
   describe('who is told', () => {
-    it('offers the saved destination most rules use first, then the own email', async () => {
+    const options = () =>
+      within(screen.getByRole('combobox', { name: 'Send messages to' }))
+        .getAllByRole('option')
+        .map((option) => option.textContent)
+    const chosen = () =>
+      screen.getByRole<HTMLSelectElement>('combobox', { name: 'Send messages to' })
+        .selectedOptions[0].textContent
+
+    it('selects the saved destination most rules use, and names the type of each', async () => {
       const user = userEvent.setup()
       server.destinations = [
         destination(),
-        destination({ id: 'dest-2', name: 'Pager', type: 'webhook', inUseByRuleCount: 4 }),
+        destination({ id: 'dest-2', name: 'Bugs', type: 'linear', inUseByRuleCount: 4 }),
         destination({ id: 'dest-3', name: 'Off', enabled: false }),
       ]
       show()
       await confirmButton()
-      const select = screen.getByRole('combobox', { name: 'Send messages to' })
-      expect(
-        within(select)
-          .getAllByRole('option')
-          .map((option) => option.textContent)
-      ).toEqual([
-        'Pager',
-        'Ops channel',
+      expect(options()).toEqual([
+        'Bugs (Linear)',
+        'Ops channel (Slack)',
         'Email to me@example.com',
         'Nobody, only show them in Durabull',
       ])
-      await user.selectOptions(select, 'Ops channel')
+      expect(chosen()).toBe('Bugs (Linear)')
+      await user.selectOptions(screen.getByRole('combobox'), 'Ops channel (Slack)')
       await user.click(await confirmButton())
       await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
       expect(JSON.stringify(server.posted[0].notificationChannels)).toContain('dest-1')
+    })
+
+    // Slack etc. page nobody. A webhook might, and so might a type this version does not know.
+    describe.each([
+      ['webhook', 'On call (Webhook)'],
+      ['some_pager', 'On call (some_pager)'],
+      ['constructor', 'On call (constructor)'],
+    ])('with a destination of type %s that most rules use', (type, label) => {
+      const onCall = () => destination({ id: 'dest-2', name: 'On call', type, inUseByRuleCount: 9 })
+
+      it('selects another saved destination', async () => {
+        server.destinations = [destination(), onCall()]
+        show()
+        await confirmButton()
+        expect(options()).toContain(label)
+        expect(chosen()).toBe('Ops channel (Slack)')
+      })
+
+      it('selects the own email when there is no other', async () => {
+        server.destinations = [onCall()]
+        show()
+        await confirmButton()
+        expect(chosen()).toBe('Email to me@example.com')
+      })
+
+      it('selects nobody without an own email, and uses it only when chosen', async () => {
+        const user = userEvent.setup()
+        state.config = { authless: false, email: { enabled: false } }
+        server.destinations = [onCall()]
+        show()
+        await confirmButton()
+        expect(chosen()).toBe('Nobody, only show them in Durabull')
+        expect(screen.getByText(/Choose above who gets messages/)).toBeInTheDocument()
+        await user.selectOptions(screen.getByRole('combobox'), label)
+        await user.click(await confirmButton())
+        await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+        expect(JSON.stringify(server.posted[0].notificationChannels)).toContain('dest-2')
+      })
     })
 
     it('leaves out destinations the plan does not allow or has paused', async () => {
@@ -306,8 +348,8 @@ describe('SuggestedAlerts', () => {
       })
       show()
       await confirmButton()
-      expect(screen.queryByRole('option', { name: 'Hook' })).toBeNull()
-      expect(screen.queryByRole('option', { name: 'Paused inbox' })).toBeNull()
+      expect(screen.queryByRole('option', { name: /Hook/ })).toBeNull()
+      expect(screen.queryByRole('option', { name: /Paused inbox/ })).toBeNull()
       expect(screen.getByRole('option', { name: /me@example.com/ })).toBeInTheDocument()
     })
 
@@ -448,12 +490,6 @@ describe('SuggestedAlerts', () => {
       expect(await screen.findByRole('dialog')).toBeInTheDocument()
     })
 
-    it('goes below the table when it comes after the queues', async () => {
-      show({ placement: 'queues', ready: true })
-      const choose = await screen.findByRole('button', { name: 'Choose alerts' })
-      expect(choose.closest('.order-last')).not.toBeNull()
-    })
-
     it('remembers "Not now" for this connection and can be brought back', async () => {
       const user = userEvent.setup()
       const first = show({ placement: 'rules' })
@@ -507,13 +543,17 @@ describe('SuggestedAlerts', () => {
       server.respond = (body) =>
         body.type === 'workers_missing' ? json({ error: 'Database is busy' }, 503) : undefined
       show()
-      await user.click(await confirmButton())
+      const confirm = await confirmButton()
+      expect(screen.getByText(/has no alert rules yet/)).toBeInTheDocument()
+      await user.click(confirm)
 
       await waitFor(() =>
         expect(screen.getByRole('status')).toHaveTextContent('2 of 3 alerts are on')
       )
       expect(screen.getAllByText('is on')).toHaveLength(2)
       expect(screen.getByText('Not turned on: Database is busy')).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText(/has no alert rules yet/)).toBeNull())
+      expect(screen.getByText(/Turn on the ones you want/)).toBeInTheDocument()
       expect(toastMock.success).not.toHaveBeenCalled()
 
       server.respond = undefined

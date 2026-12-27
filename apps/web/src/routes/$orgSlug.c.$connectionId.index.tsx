@@ -425,67 +425,69 @@ function Dashboard() {
         ready={!isLoading && !isPlaceholderData && !hasNoQueues}
         discovering={discoveryRunning}
         className="shrink-0"
-      />
-
-      {isLoading ? (
-        <Panel aria-busy="true">
-          <div className="flex h-11 items-center gap-2 border-b px-3">
-            <Skeleton className="h-8 w-64" />
-            <Skeleton className="h-8 w-40" />
-          </div>
-          <div className="divide-y">
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
-              <div key={i} className="flex h-10 items-center gap-6 px-4">
-                <Skeleton className="h-3.5 w-48" />
-                <Skeleton className="h-3.5 w-14" />
-                <div className="ml-auto flex items-center gap-10">
-                  {[1, 2, 3, 4, 5, 6].map((j) => (
-                    <Skeleton key={j} className="hidden h-3.5 w-10 sm:block" />
-                  ))}
-                </div>
+      >
+        {(isUndecided) =>
+          isLoading || isUndecided ? (
+            <Panel aria-busy="true">
+              <div className="flex h-11 items-center gap-2 border-b px-3">
+                <Skeleton className="h-8 w-64" />
+                <Skeleton className="h-8 w-40" />
               </div>
-            ))}
-          </div>
-        </Panel>
-      ) : hasNoQueues ? (
-        <EmptyState
-          icon={Layers}
-          title="No queues found"
-          description="No BullMQ queues were detected on this connection. Queues appear here once your application creates them — check that the Redis connection and key prefix match your workers, then run discovery again."
-          actions={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleDiscover}
-              disabled={discoveryRunning}
-            >
-              {discoveryRunning ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Radar className="h-4 w-4" aria-hidden="true" />
-              )}
-              {discoveryRunning ? 'Discovering…' : 'Discover queues'}
-            </Button>
-          }
-        />
-      ) : (
-        <QueueTable
-          queues={queues}
-          page={data?.page ?? 1}
-          totalPages={data?.totalPages ?? 1}
-          total={data?.total ?? 0}
-          isPlaceholderData={isPlaceholderData}
-          onPageChange={setPage}
-          sortBy={sortBy}
-          sortOrder={sortOrder}
-          onSortChange={handleSortChange}
-          search={q}
-          onSearchChange={handleSearchChange}
-          statusFilter={status}
-          onStatusFilterChange={handleStatusFilterChange}
-          onSaveDefaultView={isCurrentViewSaved ? undefined : handleSaveDefaultView}
-        />
-      )}
+              <div className="divide-y">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+                  <div key={i} className="flex h-10 items-center gap-6 px-4">
+                    <Skeleton className="h-3.5 w-48" />
+                    <Skeleton className="h-3.5 w-14" />
+                    <div className="ml-auto flex items-center gap-10">
+                      {[1, 2, 3, 4, 5, 6].map((j) => (
+                        <Skeleton key={j} className="hidden h-3.5 w-10 sm:block" />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          ) : hasNoQueues ? (
+            <EmptyState
+              icon={Layers}
+              title="No queues found"
+              description="No BullMQ queues were detected on this connection. Queues appear here once your application creates them — check that the Redis connection and key prefix match your workers, then run discovery again."
+              actions={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleDiscover}
+                  disabled={discoveryRunning}
+                >
+                  {discoveryRunning ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Radar className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {discoveryRunning ? 'Discovering…' : 'Discover queues'}
+                </Button>
+              }
+            />
+          ) : (
+            <QueueTable
+              queues={queues}
+              page={data?.page ?? 1}
+              totalPages={data?.totalPages ?? 1}
+              total={data?.total ?? 0}
+              isPlaceholderData={isPlaceholderData}
+              onPageChange={setPage}
+              sortBy={sortBy}
+              sortOrder={sortOrder}
+              onSortChange={handleSortChange}
+              search={q}
+              onSearchChange={handleSearchChange}
+              statusFilter={status}
+              onStatusFilterChange={handleStatusFilterChange}
+              onSaveDefaultView={isCurrentViewSaved ? undefined : handleSaveDefaultView}
+            />
+          )
+        }
+      </SuggestedAlerts>
     </div>
   )
 }

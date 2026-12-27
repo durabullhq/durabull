@@ -6,6 +6,7 @@ import type {
   EditableAlertRule,
   QueueFilterMode,
 } from '@/hooks/use-alerts'
+import { formatNumber } from '@/lib/utils'
 
 const emailSchema = z.string().email()
 
@@ -814,6 +815,8 @@ export interface SentenceToken {
 
 function displayValue(value: string): string {
   const trimmed = value.trim()
+  // What is still being typed, such as "1e" or "-", stays as it is.
+  if (/^\d{1,15}$/.test(trimmed)) return formatNumber(Number(trimmed))
   return trimmed ? trimmed : '?'
 }
 

@@ -39,8 +39,9 @@ before you confirm.
 - Schedules that ended through a `limit` or `endDate` stay in Redis, so the rule can be suggested although
   none is active any more. It does not report them, see [Missed Schedules](#missed-schedules).
 - If Durabull cannot tell whether there are job schedulers, it says so instead of suggesting the rule.
-- Messages go to a saved destination or to your own email. Without either, incidents only show in
-  Durabull. On some teams, only owners and admins can add destinations. Self-hosted installs need [`RESEND_API_KEY`](/documentation/getting-started/environment-variables)
+- Messages go to a saved destination or to your own email. The email, Slack, or Linear destination that
+  most rules use is selected first, otherwise your own email. A destination that could page someone, such
+  as a webhook, is only used if you choose it. If nothing is selected, incidents only show in Durabull. On some teams, only owners and admins can add destinations. Self-hosted installs need [`RESEND_API_KEY`](/documentation/getting-started/environment-variables)
   for email.
 - If your plan has less room, only the first ones that fit are selected.
 - **Not now** hides the offer for this connection in this browser. **Show suggested alerts** on the

@@ -247,6 +247,8 @@ export interface AlertDestinationRecord {
   organizationId: string
   name: string
   type: AlertDestinationType
+  /** As the server sent it. `type` is "webhook" for one that this version does not know. */
+  serverType?: string
   url: string | null
   config: Record<string, unknown>
   enabled: boolean
@@ -462,6 +464,7 @@ function normalizeAlertDestination(value: unknown): AlertDestinationRecord {
     organizationId: typeof source.organizationId === 'string' ? source.organizationId : '',
     name: typeof source.name === 'string' ? source.name : 'Destination',
     type: isAlertDestinationType(source.type) ? source.type : 'webhook',
+    serverType: typeof source.type === 'string' ? source.type : undefined,
     url: typeof source.url === 'string' ? source.url : null,
     config: isRecord(source.config) ? source.config : {},
     enabled: source.enabled !== false,

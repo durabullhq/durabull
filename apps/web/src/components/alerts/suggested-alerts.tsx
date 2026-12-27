@@ -3,7 +3,7 @@ import { AnalyticsEvents } from '@durabull/analytics/events'
 import { featureForDeliveryType, requiredPlanForLimit } from '@durabull/api-client/billing'
 import { Link } from '@tanstack/react-router'
 import { BellOff, BellRing, Check, Loader2 } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   createDestinationNotificationRouteDraft,
@@ -25,6 +25,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
+  type AlertDestinationType,
   useAlertDestinations,
   useConnectionAlertRules,
   useCreateAlertRule,
@@ -36,17 +37,21 @@ import { useEntitlement } from '@/hooks/use-entitlement'
 import { isPlanDenial } from '@/lib/api'
 import { isUsableConnection } from '@/lib/connection-usable'
 import {
+  areAlertRulesKnown,
   areSuggestedAlertsDismissed,
   buildSuggestedAlerts,
   type SuggestedAlert,
   type SuggestedAlertFacts,
+  setAlertRulesKnown,
   setSuggestedAlertsDismissed,
 } from '@/lib/suggested-alerts'
 import { cn } from '@/lib/utils'
 
 const TITLE = 'Suggested alerts'
-const INTRO =
-  'This connection has no alert rules yet. Turn on the ones you want; you can change them later.'
+const INTRO = 'Turn on the ones you want; you can change them later.'
+/** Longest wait for the answer whether there is an offer, once the queues are known. */
+const DECISION_LIMIT_MS = 300
+const TOUCH_HEIGHT = 'pointer-coarse:h-10'
 const WAITS_FOR_DISCOVERY = 'You can choose alerts when discovery is done.'
 
 interface SuggestedAlertsProps {
@@ -59,6 +64,12 @@ interface SuggestedAlertsProps {
   /** The queues are still being discovered, so what the choices are based on is incomplete. */
   discovering?: boolean
   className?: string
+  onShownChange?: (shown: boolean) => void
+  /**
+   * What the offer stands above. While it is undecided whether there is an offer, show a loading
+   * state: whatever is visible by then must not be pushed down.
+   */
+  children?: (isUndecided: boolean) => React.ReactNode
 }
 
 /**
@@ -72,6 +83,8 @@ export function SuggestedAlerts({
   ready = true,
   discovering = false,
   className,
+  onShownChange,
+  children,
 }: SuggestedAlertsProps) {
   const connection = useConnection()
   const { capacity, isLoading: planLoading } = useEntitlement()
@@ -105,9 +118,30 @@ export function SuggestedAlerts({
   const isFull = placement === 'queues' && capacity('alerts.enabled').remaining === 0
   const offered = !finished && (engaged || (hasNoRules && !dismissed && !planLoading && !isFull))
 
-  // Decided when the queues appear. An offer that comes later must not move them.
+  // Decided once, when the queues are about to appear. An offer that comes later must not move them.
   const [isLate, setIsLate] = useState<boolean | null>(null)
-  if (wasReady && isLate === null) setIsLate(!offered)
+  const [hadRules] = useState(() => areAlertRulesKnown(connectionId))
+  const [waitedEnough, setWaitedEnough] = useState(false)
+  const ruleCount = rulesQuery.data?.rules.length
+  const mayStillCome =
+    wanted &&
+    !dismissed &&
+    !hadRules &&
+    // The next try after a failure takes too long to wait for.
+    (ruleCount === undefined ? rulesQuery.failureCount === 0 : ruleCount === 0 && planLoading)
+  if (wasReady && isLate === null && (waitedEnough || !mayStillCome)) setIsLate(!offered)
+  const isUndecided = wasReady && isLate === null
+  useEffect(() => {
+    if (!isUndecided) return
+    const timer = setTimeout(() => setWaitedEnough(true), DECISION_LIMIT_MS)
+    return () => clearTimeout(timer)
+  }, [isUndecided])
+  useEffect(() => {
+    if (ruleCount !== undefined) setAlertRulesKnown(connectionId, ruleCount > 0)
+  }, [connectionId, ruleCount])
+
+  // Before the browser paints, so that the page never shows two next steps.
+  useLayoutEffect(() => onShownChange?.(offered), [offered, onShownChange])
 
   const reported = useRef(false)
   useEffect(() => {
@@ -146,28 +180,9 @@ export function SuggestedAlerts({
     trackEvent(AnalyticsEvents.SUGGESTED_ALERTS_DISMISSED, { page: placement })
   }
 
-  if (!offered) {
-    if (placement !== 'rules' || !hasNoRules || !dismissed) return null
-    return (
-      <Button
-        ref={showAgainRef}
-        type="button"
-        variant="outline"
-        size="xs"
-        className={className}
-        onClick={() => {
-          moveFocus.current = true
-          setSuggestedAlertsDismissed(connectionId, false)
-          setDismissed(false)
-        }}
-      >
-        <BellRing className="h-3.5 w-3.5" aria-hidden />
-        Show suggested alerts
-      </Button>
-    )
-  }
+  const intro = hasNoRules ? `This connection has no alert rules yet. ${INTRO}` : INTRO
 
-  const form = (
+  const form = offered ? (
     <SuggestedAlertsForm
       orgSlug={orgSlug}
       connectionId={connectionId}
@@ -179,10 +194,31 @@ export function SuggestedAlerts({
       onNotNow={dismiss}
       onFinished={finish}
     />
-  )
+  ) : null
 
-  if (placement !== 'queues') {
-    return (
+  let offer: React.ReactNode = null
+  if (!offered) {
+    if (placement === 'rules' && hasNoRules && dismissed) {
+      offer = (
+        <Button
+          ref={showAgainRef}
+          type="button"
+          variant="outline"
+          size="xs"
+          className={cn(TOUCH_HEIGHT, className)}
+          onClick={() => {
+            moveFocus.current = true
+            setSuggestedAlertsDismissed(connectionId, false)
+            setDismissed(false)
+          }}
+        >
+          <BellRing className="h-3.5 w-3.5" aria-hidden />
+          Show suggested alerts
+        </Button>
+      )
+    }
+  } else if (placement !== 'queues') {
+    offer = (
       <section
         ref={panelRef}
         aria-labelledby={titleId}
@@ -191,46 +227,55 @@ export function SuggestedAlerts({
         <h2 id={titleId} className="text-sm font-semibold tracking-tight">
           {TITLE}
         </h2>
-        <p className="mb-4 mt-0.5 text-[13px] leading-5 text-muted-foreground">{INTRO}</p>
+        <p className="mb-4 mt-0.5 text-[13px] leading-5 text-muted-foreground">{intro}</p>
         {form}
       </section>
     )
-  }
-
-  return (
-    <SuggestedAlertsBanner
-      isLate={isLate === true}
-      discovering={discovering}
-      chooseRef={chooseRef}
-      className={className}
-      onOpen={() => setEngaged(true)}
-      onNotNow={dismiss}
-    >
-      <Dialog
-        open={engaged}
-        onOpenChange={(open) => {
-          // Closing half way would hide which alerts were turned on.
-          if (open || isRunning.current) return
-          // Some were turned on: the offer is over. Otherwise it waits on the page.
-          if (hasNoRules) setEngaged(false)
-          else finish()
-        }}
+  } else {
+    offer = (
+      <SuggestedAlertsBanner
+        isLate={isLate === true}
+        discovering={discovering}
+        chooseRef={chooseRef}
+        className={className}
+        onOpen={() => setEngaged(true)}
+        onNotNow={dismiss}
       >
-        <DialogContent
-          className="sm:max-w-[560px]"
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            focusWhatIsLeft()
+        <Dialog
+          open={engaged}
+          onOpenChange={(open) => {
+            // Closing half way would hide which alerts were turned on.
+            if (open || isRunning.current) return
+            // Some were turned on: the offer is over. Otherwise it waits on the page.
+            if (hasNoRules) setEngaged(false)
+            else finish()
           }}
         >
-          <DialogHeader className="text-left">
-            <DialogTitle>{TITLE}</DialogTitle>
-            <DialogDescription>{INTRO}</DialogDescription>
-          </DialogHeader>
-          {form}
-        </DialogContent>
-      </Dialog>
-    </SuggestedAlertsBanner>
+          <DialogContent
+            // The choices scroll between the header and the buttons, so that both stay in view.
+            className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-[560px]"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              focusWhatIsLeft()
+            }}
+          >
+            <DialogHeader className="text-left">
+              <DialogTitle>{TITLE}</DialogTitle>
+              <DialogDescription>{intro}</DialogDescription>
+            </DialogHeader>
+            {form}
+          </DialogContent>
+        </Dialog>
+      </SuggestedAlertsBanner>
+    )
+  }
+
+  // Always the same structure, so that the content keeps its state when the offer comes or goes.
+  return (
+    <>
+      {offer}
+      {children?.(isUndecided)}
+    </>
   )
 }
 
@@ -269,7 +314,7 @@ function SuggestedAlertsBanner({
         </span>
       </p>
       <div className="flex items-center gap-2">
-        <Button type="button" variant="ghost" size="xs" onClick={onNotNow}>
+        <Button type="button" variant="ghost" size="xs" className={TOUCH_HEIGHT} onClick={onNotNow}>
           Not now
         </Button>
         <Button
@@ -279,7 +324,7 @@ function SuggestedAlertsBanner({
           // Not `disabled`: that would drop the keyboard focus whenever discovery runs again.
           aria-disabled={discovering}
           title={discovering ? WAITS_FOR_DISCOVERY : undefined}
-          className="aria-disabled:opacity-50"
+          className={cn('aria-disabled:opacity-50', TOUCH_HEIGHT)}
           onClick={() => {
             // The title above does not show on touch screens.
             if (discovering) toast.info(WAITS_FOR_DISCOVERY)
@@ -302,11 +347,29 @@ function SuggestedAlertsBanner({
   )
 }
 
+/**
+ * `preselect` only for types that wake nobody up: one click sends every suggested alert there.
+ * A webhook can lead to anything, on-call tools included. A type that is missing here, for
+ * example from a newer server, is offered but never preselected.
+ */
+const DESTINATION_TYPES: Record<AlertDestinationType, { label: string; preselect: boolean }> = {
+  email: { label: 'Email', preselect: true },
+  slack: { label: 'Slack', preselect: true },
+  linear: { label: 'Linear', preselect: true },
+  webhook: { label: 'Webhook', preselect: false },
+}
+
+const destinationType = (type: string) =>
+  Object.hasOwn(DESTINATION_TYPES, type)
+    ? DESTINATION_TYPES[type as AlertDestinationType]
+    : { label: type, preselect: false }
+
 interface Recipient {
   value: string
   label: string
   /** Coarse kind for analytics; never the address. */
   kind: string
+  preselect: boolean
   routes: NotificationRouteDraft[]
 }
 
@@ -314,10 +377,11 @@ const NOBODY: Recipient = {
   value: 'none',
   label: 'Nobody, only show them in Durabull',
   kind: 'none',
+  preselect: true,
   routes: [],
 }
 
-/** Who can be told, best choice first: what other rules use most, then the user's own email. */
+/** Who can be told: what other rules use most, then the user's own email, then nobody. */
 function useRecipients(): {
   recipients: Recipient[]
   canAddDestinations: boolean
@@ -340,12 +404,16 @@ function useRecipients(): {
       )
     })
     .sort((a, b) => b.inUseByRuleCount - a.inUseByRuleCount)
-    .map((destination) => ({
-      value: destination.id,
-      label: destination.name,
-      kind: destination.type,
-      routes: [createDestinationNotificationRouteDraft(1, destination.id)],
-    }))
+    .map((destination) => {
+      const { label, preselect } = destinationType(destination.serverType ?? destination.type)
+      return {
+        value: destination.id,
+        label: `${destination.name} (${label})`,
+        kind: destination.type,
+        preselect,
+        routes: [createDestinationNotificationRouteDraft(1, destination.id)],
+      }
+    })
 
   // The local user of an install without accounts has no real address.
   const ownEmail = canEmail && !config.authless ? user?.email : undefined
@@ -355,6 +423,7 @@ function useRecipients(): {
           value: 'me',
           label: `Email to ${ownEmail}`,
           kind: 'own_email',
+          preselect: true,
           routes: [createNotificationRouteDraft(1, ownEmail)],
         },
       ]
@@ -497,7 +566,9 @@ function SuggestedAlertsForm({
     .slice(0, room)
   const isSelected = (key: string) => selected.some((suggestion) => suggestion.key === key)
   const recipient =
-    recipients.find((candidate) => candidate.value === recipientValue) ?? recipients[0] ?? NOBODY
+    recipients.find((candidate) => candidate.value === recipientValue) ??
+    recipients.find((candidate) => candidate.preselect) ??
+    NOBODY
   const countOf = (status: Outcome['status']) =>
     [...outcomes.values()].filter((outcome) => outcome.status === status).length
   const onCount = countOf('on')
@@ -566,89 +637,103 @@ function SuggestedAlertsForm({
 
   return (
     <form
-      className="space-y-4"
+      className="flex min-h-0 flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault()
         void turnOn(selected)
       }}
     >
-      {room === 0 && open.length > 0 ? (
-        <LimitReachedNote limit="alerts.enabled" />
-      ) : room < open.length ? (
-        <p className="rounded-lg border bg-muted/40 px-3 py-2 text-[13px] leading-5 text-muted-foreground">
-          <span className="font-medium text-foreground">
-            Your plan has room for {room} more alert {room === 1 ? 'rule' : 'rules'}.
-          </span>{' '}
-          Clear one to pick another.{' '}
-          <UpgradeNextStep plan={requiredPlanForLimit('alerts.enabled', used + open.length)} />
-        </p>
-      ) : null}
+      <div
+        className={cn(
+          'space-y-4',
+          // The margin keeps focus rings from being cut off.
+          placement === 'queues' && '-mx-1 min-h-24 overflow-y-auto px-1'
+        )}
+      >
+        {room === 0 && open.length > 0 ? (
+          <LimitReachedNote limit="alerts.enabled" />
+        ) : room < open.length ? (
+          <p className="rounded-lg border bg-muted/40 px-3 py-2 text-[13px] leading-5 text-muted-foreground">
+            <span className="font-medium text-foreground">
+              Your plan has room for {room} more alert {room === 1 ? 'rule' : 'rules'}.
+            </span>{' '}
+            Clear one to pick another.{' '}
+            <UpgradeNextStep plan={requiredPlanForLimit('alerts.enabled', used + open.length)} />
+          </p>
+        ) : null}
 
-      <fieldset className="divide-y rounded-lg border" disabled={isRunning}>
-        <legend className="sr-only">Alerts to turn on</legend>
-        {suggestions.map((suggestion) => {
-          const outcome = outcomes.get(suggestion.key)
-          const inputId = `${formId}-${suggestion.key}`
-          const on = outcome?.status === 'on'
-          return (
-            <div key={suggestion.key} className="flex items-start gap-3 px-3 py-2.5">
-              {outcome?.status === 'existing' ? (
-                <BellOff
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden
-                />
-              ) : on ? (
-                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden />
-              ) : (
-                <input
-                  id={inputId}
-                  type="checkbox"
-                  className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-foreground"
-                  checked={isSelected(suggestion.key)}
-                  disabled={
-                    suggestion.unavailable !== undefined ||
-                    (!isSelected(suggestion.key) && selected.length >= room)
-                  }
-                  onChange={() => toggle(suggestion.key)}
-                  aria-describedby={`${inputId}-about`}
-                />
-              )}
-              <div className="min-w-0 text-[13px] leading-5">
-                {outcome && outcome.status !== 'failed' ? (
-                  <p className="font-medium">
-                    {suggestion.draft.name}{' '}
-                    {outcome.status === 'on' ? (
-                      <span className="font-normal text-status-success">is on</span>
-                    ) : (
-                      <span className="font-normal text-muted-foreground">{outcome.message}</span>
-                    )}
-                  </p>
+        <fieldset className="divide-y rounded-lg border" disabled={isRunning}>
+          <legend className="sr-only">Alerts to turn on</legend>
+          {suggestions.map((suggestion) => {
+            const outcome = outcomes.get(suggestion.key)
+            const inputId = `${formId}-${suggestion.key}`
+            const on = outcome?.status === 'on'
+            return (
+              <div key={suggestion.key} className="relative flex items-start gap-3 px-3 py-2.5">
+                {outcome?.status === 'existing' ? (
+                  <BellOff
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                ) : on ? (
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden />
                 ) : (
-                  <label htmlFor={inputId} className="block cursor-pointer font-medium">
-                    {suggestion.draft.name}
-                  </label>
+                  <input
+                    id={inputId}
+                    type="checkbox"
+                    className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-foreground"
+                    checked={isSelected(suggestion.key)}
+                    disabled={
+                      suggestion.unavailable !== undefined ||
+                      (!isSelected(suggestion.key) && selected.length >= room)
+                    }
+                    onChange={() => toggle(suggestion.key)}
+                    aria-describedby={`${inputId}-about`}
+                  />
                 )}
-                <div id={`${inputId}-about`}>
-                  {suggestion.unavailable ? (
-                    <p className="text-muted-foreground">{suggestion.unavailable}</p>
-                  ) : (
-                    <>
-                      <p>{suggestion.condition}</p>
-                      <p className="text-xs leading-5 text-muted-foreground">{suggestion.reason}</p>
-                    </>
-                  )}
-                  {outcome?.status === 'failed' ? (
-                    <p className="break-words text-status-danger">
-                      Not turned on: {outcome.message}
+                <div className="min-w-0 text-[13px] leading-5">
+                  {outcome && outcome.status !== 'failed' ? (
+                    <p className="font-medium">
+                      {suggestion.draft.name}{' '}
+                      {outcome.status === 'on' ? (
+                        <span className="font-normal text-status-success">is on</span>
+                      ) : (
+                        <span className="font-normal text-muted-foreground">{outcome.message}</span>
+                      )}
                     </p>
-                  ) : null}
+                  ) : (
+                    // Covers the row, which is easier to hit; the name stays short for screen readers.
+                    <label
+                      htmlFor={inputId}
+                      className="block font-medium after:absolute after:inset-0 after:cursor-pointer"
+                    >
+                      {suggestion.draft.name}
+                    </label>
+                  )}
+                  <div id={`${inputId}-about`}>
+                    {suggestion.unavailable ? (
+                      <p className="text-muted-foreground">{suggestion.unavailable}</p>
+                    ) : (
+                      <>
+                        <p>{suggestion.condition}</p>
+                        <p className="text-xs leading-5 text-muted-foreground">
+                          {suggestion.reason}
+                        </p>
+                      </>
+                    )}
+                    {outcome?.status === 'failed' ? (
+                      <p className="break-words text-status-danger">
+                        Not turned on: {outcome.message}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
               </div>
-            </div>
-          )
-        })}
-      </fieldset>
-      <WhatWasNotChecked facts={facts} />
+            )
+          })}
+        </fieldset>
+        <WhatWasNotChecked facts={facts} />
+      </div>
 
       <div className="space-y-1.5" hidden={room === 0}>
         {recipients.length > 1 ? (
@@ -658,6 +743,7 @@ function SuggestedAlertsForm({
             </Label>
             <Select
               id={`${formId}-to`}
+              className={TOUCH_HEIGHT}
               value={recipient.value}
               disabled={isRunning}
               onChange={(event) => setRecipientValue(event.target.value)}
@@ -675,7 +761,9 @@ function SuggestedAlertsForm({
             <BellOff className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden />
             <span>
               Incidents will only appear on the Alerts page.{' '}
-              {canAddDestinations ? (
+              {recipients.length > 1 ? (
+                'Choose above who gets messages.'
+              ) : canAddDestinations ? (
                 <>
                   <Link
                     to="/$orgSlug/c/$connectionId/alerts/destinations"
@@ -709,13 +797,18 @@ function SuggestedAlertsForm({
         <Button
           type="button"
           variant="outline"
+          className={TOUCH_HEIGHT}
           disabled={isRunning}
           onClick={hasStarted ? onFinished : onNotNow}
         >
           {hasStarted ? 'Close' : 'Not now'}
         </Button>
         {room > 0 ? (
-          <Button type="submit" disabled={isRunning || selected.length === 0}>
+          <Button
+            type="submit"
+            className={TOUCH_HEIGHT}
+            disabled={isRunning || selected.length === 0}
+          >
             {isRunning ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
             {isRunning
               ? 'Turning on…'

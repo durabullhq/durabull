@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { type ComponentType, useState } from 'react'
+import { type ComponentType, type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 const { queues } = vi.hoisted(() => ({ queues: { current: {} as Record<string, unknown> } }))
@@ -18,9 +18,14 @@ vi.mock('@/components/app-top-bar', () => ({ useAppTopBar: () => {} }))
 vi.mock('@/components/queue-table', () => ({ QueueTable: () => <div>The table</div> }))
 // Stands for the open dialog: what the user chose lives in its state.
 vi.mock('@/components/alerts/suggested-alerts', () => ({
-  SuggestedAlerts: () => {
+  SuggestedAlerts: ({ children }: { children: (isUndecided: boolean) => ReactNode }) => {
     const [on, setOn] = useState(false)
-    return <input type="checkbox" checked={on} onChange={() => setOn(!on)} />
+    return (
+      <>
+        <input type="checkbox" checked={on} onChange={() => setOn(!on)} />
+        {children(false)}
+      </>
+    )
   },
 }))
 vi.mock('@/hooks/use-queues', () => ({

@@ -130,27 +130,37 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
   return suggestions
 }
 
-const STORAGE_PREFIX = 'durabull:suggested-alerts-dismissed:'
-
-// Storage can be unavailable (private browsing); "Not now" then holds until the page is reloaded.
-const dismissedInMemory = new Set<string>()
-
-export function areSuggestedAlertsDismissed(connectionId: string): boolean {
-  if (dismissedInMemory.has(connectionId)) return true
-  try {
-    return localStorage.getItem(STORAGE_PREFIX + connectionId) !== null
-  } catch {
-    return false
+/** One yes per connection, kept in this browser. */
+function rememberedFlag(prefix: string) {
+  // Storage can be unavailable (private browsing); the answer then holds until the page is reloaded.
+  const inMemory = new Set<string>()
+  return {
+    get(connectionId: string): boolean {
+      if (inMemory.has(connectionId)) return true
+      try {
+        return localStorage.getItem(prefix + connectionId) !== null
+      } catch {
+        return false
+      }
+    },
+    set(connectionId: string, value: boolean): void {
+      if (value) inMemory.add(connectionId)
+      else inMemory.delete(connectionId)
+      try {
+        if (value) localStorage.setItem(prefix + connectionId, '1')
+        else localStorage.removeItem(prefix + connectionId)
+      } catch {
+        // Best effort: the in-memory answer still applies.
+      }
+    },
   }
 }
 
-export function setSuggestedAlertsDismissed(connectionId: string, dismissed: boolean): void {
-  if (dismissed) dismissedInMemory.add(connectionId)
-  else dismissedInMemory.delete(connectionId)
-  try {
-    if (dismissed) localStorage.setItem(STORAGE_PREFIX + connectionId, '1')
-    else localStorage.removeItem(STORAGE_PREFIX + connectionId)
-  } catch {
-    // Best effort: the in-memory answer still applies.
-  }
-}
+const dismissed = rememberedFlag('durabull:suggested-alerts-dismissed:')
+export const areSuggestedAlertsDismissed = dismissed.get
+export const setSuggestedAlertsDismissed = dismissed.set
+
+/** Whether the connection had alert rules when they were last loaded: no offer to wait for then. */
+const rulesKnown = rememberedFlag('durabull:has-alert-rules:')
+export const areAlertRulesKnown = rulesKnown.get
+export const setAlertRulesKnown = rulesKnown.set

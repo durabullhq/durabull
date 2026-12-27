@@ -48,7 +48,13 @@ vi.mock('@/components/alerts/alerts-view-switcher', () => ({
 }))
 
 // Covered by its own tests; it has its own queries.
-vi.mock('@/components/alerts/suggested-alerts', () => ({ SuggestedAlerts: () => null }))
+vi.mock('@/components/alerts/suggested-alerts', () => ({
+  SuggestedAlerts: ({ onShownChange }: { onShownChange?: (shown: boolean) => void }) => (
+    <button type="button" onClick={() => onShownChange?.(true)}>
+      Show the offer
+    </button>
+  ),
+}))
 
 vi.mock('@/components/app-top-bar', () => ({
   useAppTopBar: vi.fn(),
@@ -252,6 +258,31 @@ describe('ConnectionIncidentsView', () => {
     expect(screen.getByText('No open incidents')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'View rules' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Create rule' })).toBeInTheDocument()
+  })
+
+  it('leaves the next step to the suggested alerts while they are offered', async () => {
+    const user = userEvent.setup()
+    useConnectionAlertRulesMock.mockReturnValue({ isLoading: false, data: { rules: [] } })
+    useConnectionAlertEventsMock.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+      data: { events: [] },
+    })
+    render(
+      <ConnectionIncidentsView
+        orgSlug="acme"
+        connectionId="conn-1"
+        status="open"
+        onStatusChange={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('link', { name: 'Create rule' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Show the offer' }))
+    expect(screen.queryByRole('link', { name: 'Create rule' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'View rules' })).toBeInTheDocument()
+    expect(screen.getByText(/Turn on alerts above/)).toBeInTheDocument()
   })
 
   it('shows an error card with a retry action when events fail to load', async () => {

@@ -28,6 +28,7 @@ export type FixtureState =
   | 'no-alerts'
   | 'no-alerts-no-recipient'
   | 'no-alerts-late'
+  | 'no-alerts-equal'
   | 'loading'
   | 'error'
 let state: FixtureState = 'ready'
@@ -452,12 +453,12 @@ export const worker = setupWorker(
         { error: 'Demo connection unavailable. Try again.' },
         { status: 503 }
       )
-    // The offer then arrives on a page that is already in use.
-    if (state === 'no-alerts-late') {
+    // After the queues page stopped waiting for the offer, or while it still waits.
+    if (state === 'no-alerts-late' || state === 'no-alerts-equal') {
       if (path.endsWith('/queues')) queuesAnswered.resolve()
       if (path.endsWith('/alerts/rules')) {
         await queuesAnswered.promise
-        await delay(300)
+        await delay(state === 'no-alerts-late' ? 1500 : 50)
       }
     }
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
