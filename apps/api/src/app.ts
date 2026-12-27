@@ -5,6 +5,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import { HTTPException } from 'hono/http-exception'
+import { routePath } from 'hono/route'
 import { secureHeaders } from 'hono/secure-headers'
 
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
@@ -325,7 +326,12 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
 
     if (isRedisConnectionError(error)) {
       const detail = redactSensitiveErrorData(normalizeErrorMessage(error))
-      console.error(`[redis] ${detail}`)
+      // The route and not the path, which has names of queues and ids of jobs. "Connection is closed." can
+      // also be a client that Durabull closed too early, and only the stack tells that apart.
+      const connectionId = c.get('connectionId' as never) as string | undefined
+      const where = `${c.req.method} ${routePath(c, -1)}${connectionId ? ` (${connectionId})` : ''}`
+      const stack = isRedisConnectionClosed(error) && error.stack
+      console.error(`[redis] ${where}: ${stack ? redactSensitiveErrorData(stack) : detail}`)
       return c.json(
         {
           error: 'Redis connection unavailable',

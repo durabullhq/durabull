@@ -100,8 +100,9 @@ update of Durabull it is connected to the old and the new version for a moment. 
 ## Good to know
 
 - If the connection is lost while Durabull waits for an answer, the action fails instead of being sent
-  again, because Redis may already have done it. The message says that the change may have been made. Look at
-  the queue before you repeat it.
+  again, because Redis may already have done it. For a single change the answer says that it may
+  have been made, but not every dialog shows it yet. When you change many jobs at once, the one that is uncertain
+  is listed like the ones that failed. So look at the queue before you repeat anything.
 - You may run up to four connectors with the same token, for example on two machines. If one stops,
   Durabull uses another.
 - Each connection needs its own token. For several Redis servers, run one connector for each.
@@ -119,7 +120,10 @@ update of Durabull it is connected to the old and the new version for a moment. 
   every minute. When too many connections to Redis are open at a time, a page says that there is no room right
   now. Load it again after a few seconds. If your Redis or network took more than 5 seconds for an answer
   while others needed the place, that connection is closed, and yours are refused for up to 80 seconds as
-  long as there is no free place.
+  long as there is no free place. On a full server a page that always needs more than 5 seconds may not load at
+  all. Choose fewer jobs per page.
+- About 4 MB of changes can wait for an answer on one connection. When you add several jobs of almost 1 MB at
+  the same time, some can be refused with "The connector does not take data fast enough". Add them one after another.
 
 ## Self-hosted
 

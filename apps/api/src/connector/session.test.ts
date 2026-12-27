@@ -793,6 +793,21 @@ describe('garbage', () => {
     }
   })
 
+  test('is collected also after the clock was set back', async () => {
+    const { budget, collected } = counting(100, { collectEveryMs: 20 })
+    const clock = Date.now
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        budget.discard(100)
+        await Bun.sleep(100)
+        expect(collected()).toBe(i + 1)
+        Date.now = () => clock() - 3_600_000
+      }
+    } finally {
+      Date.now = clock
+    }
+  })
+
   const nothingPassedOn = { replyRate: { capacity: 0, refillPerSecond: 0 } }
 
   test('counts what is thrown away before anybody read it', async () => {

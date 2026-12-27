@@ -26,10 +26,21 @@ Do these in order. Each step depends on the one before.
       The patch adds the page to `meta.json` and the links and settings to six other pages and
       `.env.example`. In the same pull request, remove `DURABULL_PUBLIC_CATALOG` from
       `apps/storybook`, and this folder. The app links to the page, so it has to be live before the next step.
-- [ ] The attack series of `docs/adr/0003-private-redis-connector.md` ran on the released code in a container
+### Before the first trial
+
+- [ ] **Hard gate.** The attack series of `docs/adr/0003-private-redis-connector.md` ran on the released code in a container
       with 0.5 CPU and 512 MB, including stalled replies next to honest traffic and commands that are not taken
       (alone and together with stalled replies). None of the runs was killed, and none was above 480 MB. Collecting
       garbage took less than half a second each time, or `collectEveryMs` was raised and the series repeated.
+      On a busy Mac the worst runs came to 472 to 498 MB, so this can fail. Then lower the limits in
+      `apps/api/src/connector/limits.ts` and repeat it. Do not start the trial without it.
+- [ ] Every dialog that changes something shows the error of the API. Several older ones do not, so nobody sees that
+      a change may have been made.
+- [ ] Bulk retry, invoke, remove and purge report three results: done, uncertain and not tried. Now the one job whose
+      answer was lost looks like any other failure.
+
+### The trial
+
 - [ ] **One organization.** The owner names it. `DURABULL_CONNECTOR_ENABLED=<organization id>` is set in the
       Render dashboard (`tooling/unified-app/RENDER.md`). Only it sees the connector and only its connectors
       are let in; the server checks both. The id is in the `organization` table and has 32 characters. A
@@ -40,6 +51,14 @@ Do these in order. Each step depends on the one before.
 - [ ] **A few organizations**, separated by commas, for another week. They share the limits, so ask whether
       large pages loaded: one page above 1 MB is read at a time, and the others wait for up to 80 seconds.
       The same conditions hold.
+
+### Before opening to everybody
+
+- [ ] A page that needs more than 5 seconds loads although all 96 places stay taken. Now it may never load: 0 times in
+      10 minutes in a simulation with more than 100 quick customers.
+- [ ] Several large jobs can be added at once. Now about 4 MB of writes without an answer fit on one connection, so one of
+      five jobs of 900 KB was refused, with a message that blames the connector.
+- [ ] A few organizations cannot block large writes of all others. Now 8 or 9 with one unanswered job of 900 KB each can.
 - [ ] **Everybody.** Only then `DURABULL_CONNECTOR_ENABLED=true`.
 
 ## How many customers fit

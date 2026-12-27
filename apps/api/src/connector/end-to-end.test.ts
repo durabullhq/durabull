@@ -358,12 +358,26 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
     /** What the API answers when the reply to a command with `text` is lost. */
     async function losing(text: string, method: string, path: string, body?: unknown) {
       armedFor = text
-      const response = await app.request(`/api${path}`, {
-        method,
-        headers: { 'content-type': 'application/json' },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      })
+      const logged: string[] = []
+      const log = console.error
+      console.error = (...parts: unknown[]) => void logged.push(parts.join(' '))
+      let response: Response
+      try {
+        response = await app.request(`/api${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        })
+      } finally {
+        console.error = log
+      }
       expect(armedFor).toBeNull()
+      // Where it happened, without names of queues or jobs.
+      const line = logged.find((entry) => entry.startsWith('[redis]')) ?? ''
+      expect(line).toStartWith(`[redis] ${method} /api/c/:connectionId/queues/:queueName/jobs`)
+      expect(line).toContain(`(${path.split('/')[2]}): `)
+      expect(line).not.toContain(text)
+      if (line.includes('Connection is closed.')) expect(line).toContain('\n    at ')
       const { message } = (await response.json()) as { message?: string }
       return { status: response.status, message }
     }

@@ -189,7 +189,8 @@ export class TunnelBudget {
 
   private garbage = 0
   private collecting = false
-  private collectedAt = 0
+  /** On a clock that is never set back. */
+  private collectedAt = Number.NEGATIVE_INFINITY
 
   constructor(
     readonly limits: ConnectorLimits,
@@ -260,13 +261,13 @@ export class TunnelBudget {
     if (this.collecting || this.garbage < this.limits.collectAfter) return
     this.collecting = true
     // Not here, where the last pieces are still in use, and not often: everybody waits meanwhile.
-    const wait = this.collectedAt + this.limits.collectEveryMs - Date.now()
+    const wait = this.collectedAt + this.limits.collectEveryMs - performance.now()
     setTimeout(
       () => {
         this.collecting = false
         this.garbage = 0
         this.collect()
-        this.collectedAt = Date.now()
+        this.collectedAt = performance.now()
       },
       Math.max(0, wait)
     )

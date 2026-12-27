@@ -297,9 +297,15 @@ process, or one filled with inert memory, and so showed too little. These are wi
   not cause a collection.
 - **400 sockets.** They are cheap, so this is not about memory. The runs above had up to 400 of
   them, and more has only been tested without traffic.
-- **The sum.** The application takes 235 to 300 MB at rest. The highest run was 172 MB, with stalled replies and
-  commands at the same time, on slow cores. 300 + 172 = 472 MB, so 40 MB are left. **This is not proven in a container
-  yet**, and half a CPU can be slower than those cores.
+- **The sum.** The application takes 235 to 300 MB at rest. The figures above are from the author's runs. The last review
+  measured more on a busy Mac: 184 MB for the first row, and 198 MB together with waiting jobs. So the worst
+  case is between 472 and 498 of 512 MB, which is too close to call it safe. **The container series is a hard gate:** if a
+  run is killed or goes above 480 MB, the limits have to be lowered before anybody uses this.
+- **What large writes can block.** About 4 MB of commands without an answer fit on one connection: of five jobs of 900 KB
+  added at once, one was refused, with a message that blames the connector. The 8 MiB for the process are full when 8
+  or 9 organizations each have one such job without an answer. Then large writes of others are ended as well.
+- **A full server and slow pages.** While all 96 places stay taken, a page that needs more than 5 s can lose its place
+  every time. In a simulation of the review with more than 100 quick customers, such a page did not load once in 10 minutes.
 - **What the connector cannot limit.** The API reads a request of up to 1 MiB before anybody knows which Redis it is for.
   64 of them in the same instant took up to 325 MB without any Redis, so with direct connections too. Only the limit on
   requests per client address applies there.
