@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { SlackLogo } from '@/components/brand/slack-logo'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { useConnection } from '@/components/connection-provider'
 import { SlackDestinationFields } from '@/components/settings/slack-destination-fields'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -568,6 +569,7 @@ export function SlackConnectedCard({
   const updateSettings = useUpdateSlackSettings()
   const disconnect = useDisconnectSlack()
   const test = useTestSlack()
+  const { canOperate } = useConnection()
   const createDestination = useCreateAlertDestination()
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const [channelConfig, setChannelConfig] = useState<Partial<SlackDestinationConfig>>({})
@@ -619,7 +621,7 @@ export function SlackConnectedCard({
                   Ask an owner or admin to reconnect.
                 </span>
               )
-            ) : (
+            ) : canOperate ? (
               <Button
                 type="button"
                 variant="outline"
@@ -638,7 +640,7 @@ export function SlackConnectedCard({
               >
                 {test.isPending ? 'Testing…' : 'Test connection'}
               </Button>
-            )}
+            ) : null}
             {canManage ? (
               <Button
                 type="button"
@@ -688,9 +690,13 @@ export function SlackConnectedCard({
                 params={{ orgSlug }}
                 className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               >
-                Manage destinations
+                {canManage ? 'Manage destinations' : 'View destinations'}
                 <ArrowUpRight className="h-3 w-3" aria-hidden />
               </Link>
+            ) : !canManage ? (
+              <p className="text-xs text-muted-foreground">
+                Ask an owner or admin to add a Slack destination.
+              </p>
             ) : (
               <form
                 className="max-w-md space-y-2"

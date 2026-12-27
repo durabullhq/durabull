@@ -50,10 +50,12 @@ import { Route as OrgSlugSettingsIndexRouteImport } from './routes/$orgSlug.sett
 import { Route as OrgSlugSettingsAboutRouteImport } from './routes/$orgSlug.settings.about'
 import { Route as OrgSlugSettingsAppearanceRouteImport } from './routes/$orgSlug.settings.appearance'
 import { Route as OrgSlugSettingsAuthenticationRouteImport } from './routes/$orgSlug.settings.authentication'
+import { Route as OrgSlugSettingsActivityRouteImport } from './routes/$orgSlug.settings.activity'
 import { Route as OrgSlugSettingsBillingRouteImport } from './routes/$orgSlug.settings.billing'
 import { Route as OrgSlugSettingsConnectionsRouteImport } from './routes/$orgSlug.settings.connections'
 import { Route as OrgSlugSettingsDestinationsRouteImport } from './routes/$orgSlug.settings.destinations'
 import { Route as OrgSlugSettingsIntegrationsRouteImport } from './routes/$orgSlug.settings.integrations'
+import { Route as OrgSlugSettingsNotificationsRouteImport } from './routes/$orgSlug.settings.notifications'
 import { Route as OrgSlugSettingsServiceAccountsRouteImport } from './routes/$orgSlug.settings.service-accounts'
 import { Route as OrgSlugSettingsTeamRouteImport } from './routes/$orgSlug.settings.team'
 import { Route as Char126marketingAlternativesSlugRouteImport } from './routes/~marketing.alternatives.$slug'
@@ -293,6 +295,12 @@ const OrgSlugSettingsAuthenticationRoute =
     path: '/authentication',
     getParentRoute: () => OrgSlugSettingsRoute,
   } as any)
+const OrgSlugSettingsActivityRoute =
+  OrgSlugSettingsActivityRouteImport.update({
+    id: '/activity',
+    path: '/activity',
+    getParentRoute: () => OrgSlugSettingsRoute,
+  } as any)
 const OrgSlugSettingsBillingRoute = OrgSlugSettingsBillingRouteImport.update({
   id: '/billing',
   path: '/billing',
@@ -314,6 +322,12 @@ const OrgSlugSettingsIntegrationsRoute =
   OrgSlugSettingsIntegrationsRouteImport.update({
     id: '/integrations',
     path: '/integrations',
+    getParentRoute: () => OrgSlugSettingsRoute,
+  } as any)
+const OrgSlugSettingsNotificationsRoute =
+  OrgSlugSettingsNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
     getParentRoute: () => OrgSlugSettingsRoute,
   } as any)
 const OrgSlugSettingsServiceAccountsRoute =
@@ -515,10 +529,12 @@ export interface FileRoutesByFullPath {
   '/$orgSlug/settings/about': typeof OrgSlugSettingsAboutRoute
   '/$orgSlug/settings/appearance': typeof OrgSlugSettingsAppearanceRoute
   '/$orgSlug/settings/authentication': typeof OrgSlugSettingsAuthenticationRoute
+  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/billing': typeof OrgSlugSettingsBillingRoute
   '/$orgSlug/settings/connections': typeof OrgSlugSettingsConnectionsRoute
   '/$orgSlug/settings/destinations': typeof OrgSlugSettingsDestinationsRoute
   '/$orgSlug/settings/integrations': typeof OrgSlugSettingsIntegrationsRoute
+  '/$orgSlug/settings/notifications': typeof OrgSlugSettingsNotificationsRoute
   '/$orgSlug/settings/service-accounts': typeof OrgSlugSettingsServiceAccountsRoute
   '/$orgSlug/settings/team': typeof OrgSlugSettingsTeamRoute
   '/~marketing/alternatives/$slug': typeof Char126marketingAlternativesSlugRoute
@@ -583,10 +599,12 @@ export interface FileRoutesByTo {
   '/$orgSlug/settings/about': typeof OrgSlugSettingsAboutRoute
   '/$orgSlug/settings/appearance': typeof OrgSlugSettingsAppearanceRoute
   '/$orgSlug/settings/authentication': typeof OrgSlugSettingsAuthenticationRoute
+  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/billing': typeof OrgSlugSettingsBillingRoute
   '/$orgSlug/settings/connections': typeof OrgSlugSettingsConnectionsRoute
   '/$orgSlug/settings/destinations': typeof OrgSlugSettingsDestinationsRoute
   '/$orgSlug/settings/integrations': typeof OrgSlugSettingsIntegrationsRoute
+  '/$orgSlug/settings/notifications': typeof OrgSlugSettingsNotificationsRoute
   '/$orgSlug/settings/service-accounts': typeof OrgSlugSettingsServiceAccountsRoute
   '/$orgSlug/settings/team': typeof OrgSlugSettingsTeamRoute
   '/~marketing/alternatives/$slug': typeof Char126marketingAlternativesSlugRoute
@@ -656,10 +674,12 @@ export interface FileRoutesById {
   '/$orgSlug/settings/about': typeof OrgSlugSettingsAboutRoute
   '/$orgSlug/settings/appearance': typeof OrgSlugSettingsAppearanceRoute
   '/$orgSlug/settings/authentication': typeof OrgSlugSettingsAuthenticationRoute
+  '/$orgSlug/settings/activity': typeof OrgSlugSettingsActivityRoute
   '/$orgSlug/settings/billing': typeof OrgSlugSettingsBillingRoute
   '/$orgSlug/settings/connections': typeof OrgSlugSettingsConnectionsRoute
   '/$orgSlug/settings/destinations': typeof OrgSlugSettingsDestinationsRoute
   '/$orgSlug/settings/integrations': typeof OrgSlugSettingsIntegrationsRoute
+  '/$orgSlug/settings/notifications': typeof OrgSlugSettingsNotificationsRoute
   '/$orgSlug/settings/service-accounts': typeof OrgSlugSettingsServiceAccountsRoute
   '/$orgSlug/settings/team': typeof OrgSlugSettingsTeamRoute
   '/~marketing/alternatives/$slug': typeof Char126marketingAlternativesSlugRoute
@@ -731,10 +751,12 @@ export interface FileRouteTypes {
     | '/$orgSlug/settings/about'
     | '/$orgSlug/settings/appearance'
     | '/$orgSlug/settings/authentication'
+    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/billing'
     | '/$orgSlug/settings/connections'
     | '/$orgSlug/settings/destinations'
     | '/$orgSlug/settings/integrations'
+    | '/$orgSlug/settings/notifications'
     | '/$orgSlug/settings/service-accounts'
     | '/$orgSlug/settings/team'
     | '/~marketing/alternatives/$slug'
@@ -799,10 +821,12 @@ export interface FileRouteTypes {
     | '/$orgSlug/settings/about'
     | '/$orgSlug/settings/appearance'
     | '/$orgSlug/settings/authentication'
+    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/billing'
     | '/$orgSlug/settings/connections'
     | '/$orgSlug/settings/destinations'
     | '/$orgSlug/settings/integrations'
+    | '/$orgSlug/settings/notifications'
     | '/$orgSlug/settings/service-accounts'
     | '/$orgSlug/settings/team'
     | '/~marketing/alternatives/$slug'
@@ -871,10 +895,12 @@ export interface FileRouteTypes {
     | '/$orgSlug/settings/about'
     | '/$orgSlug/settings/appearance'
     | '/$orgSlug/settings/authentication'
+    | '/$orgSlug/settings/activity'
     | '/$orgSlug/settings/billing'
     | '/$orgSlug/settings/connections'
     | '/$orgSlug/settings/destinations'
     | '/$orgSlug/settings/integrations'
+    | '/$orgSlug/settings/notifications'
     | '/$orgSlug/settings/service-accounts'
     | '/$orgSlug/settings/team'
     | '/~marketing/alternatives/$slug'
@@ -1207,6 +1233,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgSlugSettingsAuthenticationRouteImport
       parentRoute: typeof OrgSlugSettingsRoute
     }
+    '/$orgSlug/settings/activity': {
+      id: '/$orgSlug/settings/activity'
+      path: '/activity'
+      fullPath: '/$orgSlug/settings/activity'
+      preLoaderRoute: typeof OrgSlugSettingsActivityRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
     '/$orgSlug/settings/billing': {
       id: '/$orgSlug/settings/billing'
       path: '/billing'
@@ -1233,6 +1266,13 @@ declare module '@tanstack/react-router' {
       path: '/integrations'
       fullPath: '/$orgSlug/settings/integrations'
       preLoaderRoute: typeof OrgSlugSettingsIntegrationsRouteImport
+      parentRoute: typeof OrgSlugSettingsRoute
+    }
+    '/$orgSlug/settings/notifications': {
+      id: '/$orgSlug/settings/notifications'
+      path: '/notifications'
+      fullPath: '/$orgSlug/settings/notifications'
+      preLoaderRoute: typeof OrgSlugSettingsNotificationsRouteImport
       parentRoute: typeof OrgSlugSettingsRoute
     }
     '/$orgSlug/settings/service-accounts': {
@@ -1424,10 +1464,12 @@ interface OrgSlugSettingsRouteChildren {
   OrgSlugSettingsAboutRoute: typeof OrgSlugSettingsAboutRoute
   OrgSlugSettingsAppearanceRoute: typeof OrgSlugSettingsAppearanceRoute
   OrgSlugSettingsAuthenticationRoute: typeof OrgSlugSettingsAuthenticationRoute
+  OrgSlugSettingsActivityRoute: typeof OrgSlugSettingsActivityRoute
   OrgSlugSettingsBillingRoute: typeof OrgSlugSettingsBillingRoute
   OrgSlugSettingsConnectionsRoute: typeof OrgSlugSettingsConnectionsRoute
   OrgSlugSettingsDestinationsRoute: typeof OrgSlugSettingsDestinationsRoute
   OrgSlugSettingsIntegrationsRoute: typeof OrgSlugSettingsIntegrationsRoute
+  OrgSlugSettingsNotificationsRoute: typeof OrgSlugSettingsNotificationsRoute
   OrgSlugSettingsServiceAccountsRoute: typeof OrgSlugSettingsServiceAccountsRoute
   OrgSlugSettingsTeamRoute: typeof OrgSlugSettingsTeamRoute
   OrgSlugSettingsIndexRoute: typeof OrgSlugSettingsIndexRoute
@@ -1437,10 +1479,12 @@ const OrgSlugSettingsRouteChildren: OrgSlugSettingsRouteChildren = {
   OrgSlugSettingsAboutRoute: OrgSlugSettingsAboutRoute,
   OrgSlugSettingsAppearanceRoute: OrgSlugSettingsAppearanceRoute,
   OrgSlugSettingsAuthenticationRoute: OrgSlugSettingsAuthenticationRoute,
+  OrgSlugSettingsActivityRoute: OrgSlugSettingsActivityRoute,
   OrgSlugSettingsBillingRoute: OrgSlugSettingsBillingRoute,
   OrgSlugSettingsConnectionsRoute: OrgSlugSettingsConnectionsRoute,
   OrgSlugSettingsDestinationsRoute: OrgSlugSettingsDestinationsRoute,
   OrgSlugSettingsIntegrationsRoute: OrgSlugSettingsIntegrationsRoute,
+  OrgSlugSettingsNotificationsRoute: OrgSlugSettingsNotificationsRoute,
   OrgSlugSettingsServiceAccountsRoute: OrgSlugSettingsServiceAccountsRoute,
   OrgSlugSettingsTeamRoute: OrgSlugSettingsTeamRoute,
   OrgSlugSettingsIndexRoute: OrgSlugSettingsIndexRoute,

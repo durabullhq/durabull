@@ -22,6 +22,7 @@ configuration; see [Docker configuration](/documentation/deployment/docker#add-s
 | `VITE_PUBLIC_APP_URL` | Unset | Browser app URL fallback; normally match `APP_BASE_URL`. Vite embeds client environment values at build time. |
 | `DURABULL_AUTHLESS` | `false` | Bypass login and grant owner access. Use only in trusted local/private environments. |
 | `DURABULL_ENV_CONNECTIONS` | `false` | Manage Redis connections through environment variables instead of UI/API create/edit/delete. |
+| `DURABULL_OUTBOUND_IPS` | Unset | Addresses or CIDR ranges this deployment reaches Redis from, separated by commas. Shown beside the connection URL field so people can allow them in their firewall, and readable without signing in. Values that are not an address or range are ignored. |
 | `TRUST_PROXY` | `false` | Honor forwarding headers for rate-limit keys; enable only behind a proxy that controls those headers. Cloud enables this behavior automatically. |
 | `DISABLE_RATE_LIMIT` | `false` | Disable all in-memory API and MCP rate limits. Keep unset in production. |
 
@@ -48,7 +49,7 @@ Vite development, the origin is `http://localhost:5173`.
 | `DATABASE_URL` | Optional | Set to use PostgreSQL; empty or unset uses file-backed PGlite. |
 | `DURABULL_PGLITE_DIR` | `data/pglite` relative to the API working directory | PGlite storage directory; preserve it across restarts. |
 | `DURABULL_REDIS_URL_ENCRYPTION_KEY` | Required when saving or synchronizing Redis connections | 32-byte encryption key encoded as 64 hexadecimal characters or base64. |
-| `DURABULL_SECRET_ENCRYPTION_KEY` | Required for persisted integration/signing secrets | Separate 32-byte key for Slack bot tokens, Linear OAuth tokens and webhook signing secrets. |
+| `DURABULL_SECRET_ENCRYPTION_KEY` | Required for persisted integration/signing secrets | Separate 32-byte key for Slack bot tokens, Linear OAuth tokens, PagerDuty integration keys and webhook signing secrets. |
 | `REDIS_URL` | Optional | Redis URL used by development/seed scripts and as a workload fallback; does not configure an API connection by itself. |
 | `DURABULL_POSTGRES_PORT` | `55432` | Host port for the development Docker PostgreSQL service. Match `DATABASE_URL`. |
 | `DURABULL_REDIS_PORT` | `56379` | Host port for the development Docker Redis service. Match `REDIS_URL`. |
@@ -80,7 +81,7 @@ DURABULL_REDIS_URL_DEFAULT=MAIN
 Replace the example credentials and host. These connections still use encrypted database rows,
 so `DURABULL_REDIS_URL_ENCRYPTION_KEY` is required.
 
-## Alerts and Redis health history
+## Alerts and history
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -88,7 +89,9 @@ so `DURABULL_REDIS_URL_ENCRYPTION_KEY` is required.
 | `DURABULL_ALERT_POLL_INTERVAL_MS` | `60000` (minimum `5000`) | Polling interval for queue alerts and Redis health sampling. |
 | `DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS` | `300000` (minimum `30000`) | Interval for checking job-failure incidents for recovery. |
 | `DURABULL_REDIS_HEALTH_HISTORY_ENABLED` | `true` | Store Redis health samples for Analytics independently of alert evaluation. |
-| `DURABULL_REDIS_HEALTH_RETENTION_DAYS` | `30` (clamped to `1`–`30`) | Redis health history retention. |
+| `DURABULL_REDIS_HEALTH_RETENTION_DAYS` | `30` (clamped to `1`–`30`) | Retention of Redis health and queue history. |
+| `DURABULL_QUEUE_HISTORY_ENABLED` | `true` | Record [backlog and throughput](/documentation/workflows/queue-history) of every discovered queue every five minutes. `false` stops recording; stored history stays visible until it expires. |
+| `DURABULL_ACTIVITY_RETENTION_DAYS` | `90` (clamped to `1`–`730`) | How long the [activity log](/documentation/workflows/activity-log) is kept. Lowering it deletes older entries within the hour. |
 | `DURABULL_BILLING_ENABLED` | unset | Durabull Cloud subscriptions. Leave unset for desktop and self-hosted installs: every local feature is available without Stripe. The API refuses to start with billing enabled in authless or env-connection mode. |
 | `DURABULL_WEBHOOK_ALLOW_HTTP` | `false` | Allow HTTP webhook targets for testing. Does not allow private or localhost targets. Development mode also permits HTTP. |
 | `DURABULL_BACKGROUND_LEASE` | `false` | Let several Durabull processes share one PostgreSQL database. Exactly one of them runs alerts, deliveries and other background jobs, and another takes over within about a minute if it stops. Without it, run a single process. |
@@ -100,6 +103,8 @@ so `DURABULL_REDIS_URL_ENCRYPTION_KEY` is required.
 | --- | --- | --- |
 | `RESEND_API_KEY` | Optional | Send invitation and alert emails through Resend. |
 | `EMAIL_FROM` | `Durabull <no-reply@durabull.io>` | Sender address. Self-hosted Resend accounts should use their own verified domain. |
+| `DURABULL_WEEKLY_EMAIL_ENABLED` | `false` | Send the [weekly summary](/documentation/workflows/weekly-summary) to owners and admins on Mondays. Needs `RESEND_API_KEY` and queue history. |
+| `DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK` | `50` | Most summaries sent per week. Keep it well below the [daily and monthly quota](/documentation/workflows/weekly-summary#limit-and-email-quota) of your Resend plan. `0` turns the summary off. |
 | `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET` | Both needed for Linear | OAuth application credentials. |
 | `LINEAR_OAUTH_REDIRECT_URI` | `{APP_BASE_URL}/api/alerts/integrations/linear/callback` | Callback override when the API has a different public origin. |
 | `LINEAR_OAUTH_ACTOR` | `user` | Use `app` only when the Linear application is configured for app actor authorization. |
@@ -209,5 +214,5 @@ DURABULL_REDIS_URL_MAIN_PREFIX=bull
 DURABULL_REDIS_URL_DEFAULT=MAIN
 ```
 
-Add `DURABULL_SECRET_ENCRYPTION_KEY` if you configure Slack, Linear or webhook signing. Review
+Add `DURABULL_SECRET_ENCRYPTION_KEY` if you configure Slack, PagerDuty, Linear or webhook signing. Review
 [Security and Hardening](/documentation/operations/security-and-hardening) before publishing the app.

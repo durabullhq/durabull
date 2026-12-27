@@ -17,33 +17,42 @@ function focusPanel(targetId: string) {
 function TokenButton({
   token,
   onTokenClick,
+  after,
 }: {
   token: SentenceToken
+  /** Punctuation that has to stay on the line on which the token ends. */
+  after?: string
   onTokenClick?: (token: SentenceToken) => void
 }) {
   return (
     <button
       type="button"
-      data-testid={`sentence-token-${token.key}`}
-      className={cn(
-        'mx-0.5 inline rounded-md px-1.5 py-0.5 text-left align-baseline transition-colors [box-decoration-break:clone] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
-        token.set
-          ? 'bg-muted font-medium text-foreground hover:bg-accent'
-          : 'border border-dashed border-border-strong italic text-muted-foreground hover:text-foreground',
-        token.invalid && 'bg-destructive/10 text-status-danger hover:bg-destructive/15'
-      )}
+      className="group mx-0.5 inline rounded-md text-left align-baseline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       onClick={() => {
         onTokenClick?.(token)
         requestAnimationFrame(() => focusPanel(token.targetId))
       }}
     >
-      {token.set ? token.label : `[${token.label}]`}
+      <span
+        data-testid={`sentence-token-${token.key}`}
+        className={cn(
+          'rounded-md px-1.5 py-0.5 transition-colors [box-decoration-break:clone]',
+          token.set
+            ? 'bg-muted font-medium text-foreground group-hover:bg-accent'
+            : 'border border-dashed border-border-strong italic text-muted-foreground group-hover:text-foreground',
+          token.invalid && 'bg-destructive/10 text-status-danger group-hover:bg-destructive/15'
+        )}
+      >
+        {token.set ? token.label : `[${token.label}]`}
+      </span>
+      {/* A line may always break after a button, so the mark is inside it, behind the last word. */}
+      {after ? <span aria-hidden>{after}</span> : null}
     </button>
   )
 }
 
 /**
- * Live sentence preview of the alert rule draft: "When [queues] records
+ * Live sentence preview of the alert rule draft: "When [queues] [verb]
  * [condition], notify [routes] — [cooldown]." Each token scrolls to and
  * focuses its builder panel.
  */
@@ -59,10 +68,11 @@ export function AlertRuleSentence({ tokens, onTokenClick }: AlertRuleSentencePro
       className="min-w-0 text-[13px] leading-7 text-muted-foreground"
       data-testid="alert-rule-sentence"
     >
-      When {queues ? <TokenButton token={queues} onTokenClick={onTokenClick} /> : null} records{' '}
-      {condition ? <TokenButton token={condition} onTokenClick={onTokenClick} /> : null}, notify{' '}
-      {routes ? <TokenButton token={routes} onTokenClick={onTokenClick} /> : null} —{' '}
-      {cooldown ? <TokenButton token={cooldown} onTokenClick={onTokenClick} /> : null}.
+      When {queues ? <TokenButton token={queues} onTokenClick={onTokenClick} /> : null}{' '}
+      {condition?.verb ?? 'records'}{' '}
+      {condition ? <TokenButton token={condition} onTokenClick={onTokenClick} after="," /> : null}{' '}
+      notify {routes ? <TokenButton token={routes} onTokenClick={onTokenClick} /> : null} —{' '}
+      {cooldown ? <TokenButton token={cooldown} onTokenClick={onTokenClick} after="." /> : null}
     </p>
   )
 }

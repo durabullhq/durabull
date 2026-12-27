@@ -8,4 +8,7 @@ const meta = {
 } satisfies Meta<typeof TeamSettingsPage>
 export default meta
 type Story = StoryObj<typeof meta>
+/** On a plan without the viewer role. */
 export const Default: Story = {}
+/** A deployment without billing, where every role can be given. */
+export const Unrestricted: Story = { parameters: { billingScenario: 'disabled' } }

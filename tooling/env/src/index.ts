@@ -105,6 +105,10 @@ const envSchema = z.object({
   REDIS_URL: optionalString,
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: emailFromSchema,
+  /** Send the weekly summary to owners and admins. Off unless set to true. */
+  DURABULL_WEEKLY_EMAIL_ENABLED: optionalBoolean,
+  /** Most summaries sent per week, so that the rest of the email quota is left to alerts. */
+  DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK: optionalNonNegativeInt,
   GOOGLE_OAUTH_CLIENT_ID: optionalString,
   GOOGLE_OAUTH_CLIENT_SECRET: optionalString,
   GITHUB_OAUTH_CLIENT_ID: optionalString,
@@ -127,6 +131,8 @@ const envSchema = z.object({
   /** Dev-only MCP bearer when `DURABULL_AUTHLESS=true` (use a long random value locally). */
   MCP_AUTHLESS_BEARER_TOKEN: optionalString,
   DURABULL_ENV_CONNECTIONS: optionalBoolean,
+  /** Addresses this deployment reaches Redis from, shown next to the connection URL field. */
+  DURABULL_OUTBOUND_IPS: optionalString,
   DURABULL_REDIS_URL_ENCRYPTION_KEY: optionalString,
   DURABULL_SECRET_ENCRYPTION_KEY: optionalString,
   DURABULL_REDIS_PORT: optionalInt,
@@ -153,6 +159,9 @@ const envSchema = z.object({
   DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS: optionalInt,
   DURABULL_REDIS_HEALTH_HISTORY_ENABLED: optionalBoolean,
   DURABULL_REDIS_HEALTH_RETENTION_DAYS: optionalInt,
+  DURABULL_QUEUE_HISTORY_ENABLED: optionalBoolean,
+  /** How long the organization activity log is kept. Defaults to 90 days, at most 730. */
+  DURABULL_ACTIVITY_RETENTION_DAYS: optionalInt,
   DURABULL_WEBHOOK_ALLOW_HTTP: optionalBoolean,
   LINEAR_OAUTH_CLIENT_ID: optionalString,
   LINEAR_OAUTH_CLIENT_SECRET: optionalString,

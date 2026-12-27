@@ -28,6 +28,10 @@ dashboard: a value there wins. `DURABULL_CLOUD` was never set at Render before. 
 a rate limit of their own instead of one for all, and stops a start with the wrong encryption keys.
 `DURABULL_BACKGROUND_ENABLED=false` turns the jobs off.
 
+`DURABULL_OUTBOUND_IPS` holds the ranges from **Connect → Outbound**, separated by commas. Customers see
+them beside the connection URL field and copy them into their firewall. Update it when Render
+announces new ranges or the service moves to another region; unset, the field shows nothing.
+
 The public site asks the service for its analytics settings when a page opens, at `/api/site-config`.
 `POSTHOG_KEY` is the one the dashboard uses, and `GA_MEASUREMENT_ID` turns on Google Analytics. Without
 them nothing is loaded. Neither is part of the image, and both only count visits to `durabull.io`.
@@ -73,6 +77,16 @@ Releases of the self-hosted image (`v*` tags) no longer touch the service.
 Run the workflow **Redeploy an Earlier Release** with the full hash of a commit that was live
 before. It takes the image that is already published, so nothing is rebuilt. **Rollback** in Render's
 dashboard works too, but the next restart by a change of settings uses the tag `cloud` again.
+
+**Before rolling back to a release without the viewer role**, check whether anybody has it. Such a
+release treats viewers as members: they could retry, remove and purge jobs.
+
+```sql
+SELECT count(*) FROM member WHERE role LIKE '%viewer%';
+SELECT count(*) FROM invitation WHERE status = 'pending' AND role LIKE '%viewer%';
+```
+
+If either is above zero, ask the owners of those organizations first, or fix forward instead.
 
 Neither undoes a database migration. `scripts/build.ts` therefore ships migrations only up to a
 reviewed ceiling, and a new one fails the build until somebody has checked that the previous release
@@ -122,8 +136,8 @@ app shows a command that downloads the connector, which is not published yet.
   connectors together, and those above 1 MB one at a time. Under attack the container reached 343 MB,
   from 31 MB at rest. Before switching this on, see "Before the first trial" in
   `docs/launch/private-redis-connector/README.md`.
-- A line `[redis] <method> <route> (<connection id>): Error: Connection is closed.` with a stack is usually a Redis
-  that went away. If it repeats for a Redis that is up, look at the stack: Durabull may use a client it has closed.
+- A line `[redis] <method> <route> (<connection id>): Error: Connection is closed.` with a stack is a private
+  connection whose Redis usually went away. If it repeats for a Redis that is up, look at the stack: Durabull may use a client it has closed.
 - The log line `[connector] No room: refused …`, at most one a minute, means that this server is too small. How
   many customers fit is in `docs/launch/private-redis-connector/README.md`.
 - Setting the variable to `false` ends all sockets at the next start. Connections, tokens and alert

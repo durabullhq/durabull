@@ -10,6 +10,7 @@ const meta = {
     connectionName: 'Staging',
     reason: 'paused',
     showRulesLink: true,
+    canManageConnection: true,
   },
   parameters: { billingScenario: 'paused' },
 } satisfies Meta<typeof ConnectionUnavailable>
@@ -17,3 +18,6 @@ export default meta
 type Story = StoryObj<typeof meta>
 export const PausedByPlan: Story = {}
 export const Disabled: Story = { args: { reason: 'disabled' } }
+export const DisabledForMember: Story = {
+  args: { reason: 'disabled', canManageConnection: false },
+}

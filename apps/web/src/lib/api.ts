@@ -65,13 +65,23 @@ export function isPlanDenial(error: unknown): boolean {
  */
 const SETTLED_ERROR_CODES = new Set([
   'member_suspended',
+  'not_a_member',
   'connection_suspended',
   'connection_disabled',
   'feature_not_entitled',
   'plan_limit_reached',
   'plan_limit_unspecified',
   'billing_owner_required',
+  'org_admin_required',
+  'read_only_role',
 ])
+
+/** Refused because of the caller's role, which has changed since the page loaded. */
+const ROLE_ERROR_CODES = new Set(['org_admin_required', 'read_only_role', 'not_a_member'])
+
+export function isRoleDenial(error: unknown): boolean {
+  return error instanceof ApiError && error.code !== undefined && ROLE_ERROR_CODES.has(error.code)
+}
 
 export function isSettledError(error: unknown): boolean {
   return (

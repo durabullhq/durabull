@@ -27,8 +27,11 @@ export async function drainBackgroundTasks(timeoutMs = 3_000): Promise<void> {
   try {
     await Promise.race([
       (async () => {
-        await Promise.all([...shutdownHooks].map((hook) => hook()))
-        await backgroundWorkSettled()
+        // Twice, because the work that is finished in between can leave something for a hook.
+        for (let round = 0; round < 2; round++) {
+          await Promise.all([...shutdownHooks].map((hook) => hook()))
+          await backgroundWorkSettled()
+        }
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Timed out draining in-flight work')), timeoutMs)
@@ -48,8 +51,10 @@ export interface BackgroundOwnershipDeps {
   syncStoredEnforcement: () => Promise<number>
   startAlertMonitor: () => void
   startRedisHealthCleanupJob: () => void
+  startActivityCleanupJob: () => void
   startBillingLifecycle: () => void
   startTelemetryHeartbeat: () => void
+  startWeeklyEmail: () => void
   log?: (message: string) => void
 }
 
@@ -74,8 +79,10 @@ export async function startBackgroundOwnership(
   }
   deps.startAlertMonitor()
   deps.startRedisHealthCleanupJob()
+  deps.startActivityCleanupJob()
   deps.startBillingLifecycle()
   deps.startTelemetryHeartbeat()
+  deps.startWeeklyEmail()
   return { started: true, relaxedEnforcement }
 }
 
@@ -114,6 +121,8 @@ export function backgroundFence(): BackgroundFence | null {
 export interface GracefulShutdownDeps {
   stopLoops: () => void
   drain: (timeoutMs: number) => Promise<void>
+  /** What is still in memory after draining, by name. It is lost, so it is logged. */
+  unwritten?: () => Record<string, number>
   /** Hands the background jobs on. `drained` is false while some of their work still runs. */
   releaseOwnership?: (drained: boolean) => Promise<void>
   shutdownAnalytics: () => Promise<void>
@@ -159,6 +168,10 @@ export async function runGracefulShutdown(deps: GracefulShutdownDeps): Promise<{
     } catch (error) {
       clean = false
       warn('[shutdown] Proceeding to database close after drain timeout:', error)
+    }
+
+    for (const [name, count] of Object.entries(deps.unwritten?.() ?? {})) {
+      if (count > 0) warn(`[shutdown] Lost ${count} ${name} that could not be written in time.`)
     }
 
     try {

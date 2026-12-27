@@ -1,6 +1,8 @@
 import { isAllowedPosthogHostname } from '@durabull/analytics/server'
 import { getDatabaseMode, shouldUseEnvConnections } from '@durabull/dal'
+import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
@@ -8,6 +10,8 @@ import { HTTPException } from 'hono/http-exception'
 import { routePath } from 'hono/route'
 import { secureHeaders } from 'hono/secure-headers'
 
+import { authActivityRecorder } from './activity/auth-activity'
+import { activityRecorder } from './activity/middleware'
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
 import { toBillingHttpError } from './billing/errors'
 import {
@@ -21,7 +25,9 @@ import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
 import { bootstrapServerAnalytics } from './lib/configure-server-analytics'
 import { touchUserLastSignIn } from './lib/last-sign-in'
+import { getOutboundAddresses } from './lib/outbound-addresses'
 import { RedisUnavailableError } from './lib/redis'
+import { isWeeklyEmailEnabled } from './lib/weekly-email'
 import { mountMcpWellKnownRoutes } from './mcp/auth/mount-well-known'
 import { mountMcpIngress } from './mcp/mount'
 import { createMcpOAuthAnalyticsMiddleware } from './mcp/observability/mcp-oauth-analytics'
@@ -36,6 +42,9 @@ import {
   mcpRateLimiter,
   telemetryCollectRateLimiter,
 } from './middleware/rate-limit'
+import { readOnlyRoleGuard } from './middleware/read-only-guard'
+import { uncachedOrganizationSession } from './middleware/uncached-session'
+import activityRoutes from './routes/activity'
 import alertDestinationsRoutes from './routes/alert-destinations'
 import alertWebhookDestinationsRoutes from './routes/alert-webhook-destinations'
 import alertsRoutes from './routes/alerts'
@@ -44,6 +53,7 @@ import authRoutes from './routes/auth'
 import billingRoutes, { billingWebhookRoutes } from './routes/billing'
 import connectionsRoutes from './routes/connections'
 import connectorsRoutes from './routes/connectors'
+import emailPreferencesRoutes from './routes/email-preferences'
 import invitationsRoutes from './routes/invitations'
 import jobsRoutes from './routes/jobs'
 import mcpOAuthRoutes from './routes/mcp-oauth'
@@ -122,14 +132,22 @@ function redactSensitiveErrorData(message: string): string {
     .replace(/(args:\s*\[[^\]]*?"[^"]*?",\s*")[^"]*(")/gi, '$1[REDACTED]$2')
 }
 
-/** What ioredis says for every command that has no reply when its connection ends. */
-function isRedisConnectionClosed(error: unknown): boolean {
-  return error instanceof Error && error.message === 'Connection is closed.'
+/**
+ * What ioredis says for every command that has no reply when its connection ends. Answers for direct
+ * connections stay as they were before there were connectors.
+ */
+function isClosedPrivateConnection(error: unknown, connectionUrl: string | undefined): boolean {
+  return (
+    error instanceof Error &&
+    error.message === 'Connection is closed.' &&
+    connectionUrl !== undefined &&
+    isConnectorRedisUrl(connectionUrl)
+  )
 }
 
 /** Redis may have run the command, so whoever sent a write has to look before sending it again. */
 function noReplyMessage(error: Error, method: string): string {
-  const reason = isRedisConnectionClosed(error) ? LOST_REPLY : error.message
+  const reason = error instanceof StreamAbortError ? error.message : LOST_REPLY
   if (method !== 'GET' && method !== 'HEAD') {
     return `${reason} The change may have been made; check before you repeat it.`
   }
@@ -140,8 +158,6 @@ function isRedisConnectionError(error: unknown): boolean {
   if (error instanceof RedisUnavailableError) {
     return true
   }
-
-  if (error instanceof StreamAbortError || isRedisConnectionClosed(error)) return true
 
   const message = normalizeErrorMessage(error).toLowerCase()
   if (message.includes('failed to decrypt redis connection url')) {
@@ -199,13 +215,21 @@ function getAppConfig(organizationId?: string | null) {
       uiHost: DEFAULT_POSTHOG_UI_HOST,
     },
     telemetry: getTelemetryStatus(),
-    connectors: isConnectorEnabledFor(organizationId),
-    /** `connectors` is not the same for every organization. */
-    connectorsByOrganization: isConnectorLimitedToOrganizations(),
+    ...(isConnectorEnabled()
+      ? {
+          connectors: isConnectorEnabledFor(organizationId),
+          /** `connectors` is not the same for every organization. */
+          connectorsByOrganization: isConnectorLimitedToOrganizations(),
+        }
+      : {}),
     version: getAppVersionPayload(),
     billing: {
       enabled: getBillingConfig().enabled,
     },
+    weeklyEmail: { enabled: isWeeklyEmailEnabled() },
+    // Whether alert emails can be sent, so the app does not offer one that never arrives.
+    email: { enabled: isEmailConfigured() },
+    outboundAddresses: getOutboundAddresses(),
   }
 }
 
@@ -259,6 +283,7 @@ const apiRoutes = new Hono()
   .route('/slack', slackEventsRoutes)
   .route('/integrations/slack', slackIntegrationRoutes)
   .route('/service-accounts', serviceAccountsRoutes)
+  .route('/activity', activityRoutes)
   // User settings
   .route('/user-settings', userSettingsRoutes)
   .route('/alerts/destinations', alertDestinationsRoutes)
@@ -324,14 +349,20 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
       return c.json(billingError.body, billingError.status)
     }
 
-    if (isRedisConnectionError(error)) {
+    const lostReply =
+      error instanceof StreamAbortError ||
+      isClosedPrivateConnection(error, c.get('connectionUrl' as never) as string | undefined)
+    if (lostReply || isRedisConnectionError(error)) {
       const detail = redactSensitiveErrorData(normalizeErrorMessage(error))
-      // The route and not the path, which has names of queues and ids of jobs. "Connection is closed." can
-      // also be a client that Durabull closed too early, and only the stack tells that apart.
-      const connectionId = c.get('connectionId' as never) as string | undefined
-      const where = `${c.req.method} ${routePath(c, -1)}${connectionId ? ` (${connectionId})` : ''}`
-      const stack = isRedisConnectionClosed(error) && error.stack
-      console.error(`[redis] ${where}: ${stack ? redactSensitiveErrorData(stack) : detail}`)
+      if (lostReply) {
+        // The route and not the path, which has names of queues and ids of jobs. "Connection is closed."
+        // can also be a client that Durabull closed too early, and only the stack tells that apart.
+        const where = `${c.req.method} ${routePath(c, -1)} (${c.get('connectionId' as never)})`
+        const stack = !(error instanceof StreamAbortError) && error.stack
+        console.error(`[redis] ${where}: ${stack ? redactSensitiveErrorData(stack) : detail}`)
+      } else {
+        console.error(`[redis] ${detail}`)
+      }
       return c.json(
         {
           error: 'Redis connection unavailable',
@@ -340,7 +371,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
                 code: error.problem,
                 message: error.publicMessage ?? REDIS_CONNECTION_ERROR_MESSAGE,
               }
-            : error instanceof StreamAbortError || isRedisConnectionClosed(error)
+            : lostReply
               ? {
                   ...(error instanceof StreamAbortError && error.overLimit
                     ? { code: 'connector_limit' }
@@ -401,7 +432,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
 
   // Rate limiting
   app.use('/api/auth/*', createMcpOAuthAnalyticsMiddleware())
-  app.use('/api/auth/organization/*', suspendedMemberAuthGuard)
+  app.use('/api/auth/organization/*', uncachedOrganizationSession)
 
   // Skip rate limiting for session checks - these are read-only and shouldn't break user sessions
   // Only rate limit actual auth actions (sign-in, sign-up, etc.)
@@ -441,6 +472,11 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     })
   )
 
+  // After the body limit, because both read the body. The guard is inside the recorder, so what it
+  // refuses is recorded as refused.
+  app.use('/api/auth/organization/*', authActivityRecorder)
+  app.use('/api/auth/organization/*', suspendedMemberAuthGuard)
+
   app.use('/api/telemetry/collect', telemetryCollectRateLimiter)
   app.use(
     '/api/telemetry/collect',
@@ -465,6 +501,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     // Public routes (no auth needed)
     .route('/auth', authRoutes)
     .route('/invitations', invitationsRoutes)
+    .route('/email', emailPreferencesRoutes)
     .get('/health', (c) => c.json({ status: 'ok', timestamp: Date.now() }))
     .get('/app/version', (c) => {
       c.header('Cache-Control', NO_STORE_CACHE_CONTROL)
@@ -481,6 +518,9 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     // Slack-signed requests (events, slash commands, interactions); no session.
     .route('/slack', slackEventsRoutes)
 
+  // Around the session and role checks, so refused changes are recorded too.
+  api.use('*', activityRecorder)
+
   // Apply session middleware to routes that need it
   api.use('/session', sessionMiddleware)
   api.use('/app/config', sessionMiddleware)
@@ -496,8 +536,11 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   })
   api.use('/service-accounts/*', sessionMiddleware)
   api.use('/integrations/*', sessionMiddleware)
+  api.use('/activity/*', sessionMiddleware)
   // Connection middleware includes session handling - no need for both
   api.use('/c/:connectionId/*', connectionMiddleware)
+  // Needs the session set above, and must stay before the routes it protects.
+  api.use('*', readOnlyRoleGuard)
 
   // Mount routes with middleware applied
   api
@@ -516,6 +559,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     .route('/team', teamRoutes)
     .route('/billing', billingRoutes)
     .route('/service-accounts', serviceAccountsRoutes)
+    .route('/activity', activityRoutes)
     .route('/user-settings', userSettingsRoutes)
     .route('/mcp', mcpOAuthRoutes)
     .route('/alerts/destinations', alertDestinationsRoutes)

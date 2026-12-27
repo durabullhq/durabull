@@ -43,6 +43,13 @@ test('MCP navigation calls local read tools and records assistant requests', asy
   await expect(page.locator('details pre')).toContainText(/retry/i)
 })
 
+test('a group retry reports what happened to the confirmed jobs', async ({ page }) => {
+  await page.goto('/iframe.html?id=web-components-failed-job-groups--default&viewMode=story')
+  await page.getByRole('button', { name: /^Retry these: 412 jobs/ }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Retry these' }).click()
+  await expect(page.getByText('Retried 409 of 412 jobs')).toBeVisible()
+})
+
 test('controlled job options remain editable', async ({ page }) => {
   await page.goto('/iframe.html?id=web-components-job-options-fields--default&viewMode=story')
   const attempts = page.getByLabel('Attempts', { exact: true })
@@ -107,6 +114,32 @@ test('MCP job list filters by state through the select', async ({ page }) => {
   await app.getByRole('group', { name: 'Job state' }).getByRole('button').click()
   await app.getByRole('option', { name: 'Failed' }).click()
   await expect(app.getByRole('heading', { name: 'Failed jobs' })).toBeVisible()
+})
+
+test('outbound addresses are shown while connecting the first Redis', async ({ page }) => {
+  await page.goto('/iframe.html?id=web-components-organization-onboarding--default&viewMode=story')
+  await expect(page.getByText('203.0.113.7, 198.51.100.0/24', { exact: true })).toBeVisible()
+})
+
+test('outbound addresses are shown when adding a connection', async ({ page }) => {
+  await page.goto(
+    '/iframe.html?id=web-components-settings-connections-settings-page--default&viewMode=story'
+  )
+  await page.getByRole('button', { name: 'Add connection' }).click()
+  await expect(page.getByText('203.0.113.7, 198.51.100.0/24', { exact: true })).toBeVisible()
+})
+
+test('alert destinations keep their controls beside the description at 1280 px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(
+    '/iframe.html?id=web-screens-organization-settings-destinations--default&viewMode=story'
+  )
+  const description = await page.getByText('Where incidents are sent').boundingBox()
+  const button = await page.getByRole('button', { name: 'Add destination' }).boundingBox()
+  if (!description || !button) throw new Error('The header is not visible')
+  expect(button.y).toBeLessThan(description.y + description.height)
 })
 
 for (const width of [1280, 390]) {

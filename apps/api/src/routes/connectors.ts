@@ -1,9 +1,4 @@
 import {
-  and,
-  eq,
-  getDb,
-  isOwnerOrAdminRole,
-  member,
   type RedisConnection,
   type RedisConnector,
   redisConnectionRepository,
@@ -16,12 +11,14 @@ import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import { assertCapacity, isResourceSuspended } from '../billing/entitlements'
 import { isConnectorEnabled, isConnectorEnabledFor } from '../connector'
 import { connectorHub } from '../connector/hub'
 import { createConnectorSecret } from '../connector/token'
 import { getRedis, RedisUnavailableError } from '../lib/redis'
 import { requireOrganization } from '../middleware/auth'
+import { requireOrgAdmin } from '../middleware/org-role'
 import { connectionTestRateLimiter, connectorChangeRateLimiter } from '../middleware/rate-limit'
 
 /** A connector that was here this recently is probably only changing instances. */
@@ -37,23 +34,9 @@ declare module 'hono' {
 }
 
 /** Connector tokens give access to a Redis, so members cannot see or change them. */
-const requireConnectorAdmin = createMiddleware(async (c, next) => {
-  const user = c.get('user')
-  const organizationId = c.get('organizationId')
-  if (user && organizationId) {
-    const db = await getDb()
-    const [row] = await db
-      .select({ role: member.role })
-      .from(member)
-      .where(and(eq(member.userId, user.id), eq(member.organizationId, organizationId)))
-      .limit(1)
-    if (isOwnerOrAdminRole(row?.role)) return next()
-  }
-  return c.json(
-    { error: 'Forbidden', message: 'Only owners and admins can manage private connections.' },
-    403
-  )
-})
+const requireConnectorAdmin = requireOrgAdmin(
+  'Only owners and admins can manage private connections.'
+)
 
 const rejectEnvConnections = createMiddleware(async (c, next) => {
   if (!shouldUseEnvConnections()) return next()
@@ -76,6 +59,7 @@ const loadConnection = createMiddleware<{ Variables: { connectorConnection: Redi
       return c.json({ error: 'Connection not found' }, 404)
     }
     c.set('connectorConnection', connection)
+    describeActivity(c, { connectionId: connection.id, connectionName: connection.name })
     return next()
   }
 )
@@ -136,6 +120,7 @@ const app = new Hono()
         () => secret.hash
       )
       if (body.isDefault) await redisConnectionRepository.setDefault(connection.id, organizationId)
+      describeActivity(c, { connectionId: connection.id, connectionName: connection.name })
       c.header('Cache-Control', 'no-store')
       return c.json(
         {

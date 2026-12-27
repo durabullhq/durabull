@@ -72,12 +72,14 @@ function planHighlights(plan: CloudPlan): string[] {
   const prefix = limitPrefix(plan)
   return [
     `${prefix}${countOf(plan.limits.connections, 'Redis connection')}`,
-    `${prefix}${countOf(plan.limits.members, 'member')}`,
+    `${prefix}${countOf(plan.limits.members, 'member')}${
+      plan.features.viewerRole ? ', with read-only viewers' : ''
+    }`,
     'All queues on included connections',
     `${prefix}${plan.limits.alertRules} enabled alert rules`,
-    `${historyLabel(plan.limits.historyDays)} of Redis health history`,
-    plan.features.slackApp
-      ? 'Slack, email, webhook and Linear alerts'
+    `${historyLabel(plan.limits.historyDays)} of queue and Redis health history`,
+    plan.features.slackApp && plan.features.pagerDutyAlerts
+      ? 'Slack, PagerDuty, email, webhook and Linear alerts'
       : plan.features.webhookAlerts
         ? 'Email, webhook and Linear alerts'
         : 'Email alerts',
@@ -85,6 +87,7 @@ function planHighlights(plan: CloudPlan): string[] {
     plan.limits.serviceAccounts > 0
       ? `${prefix}${countOf(plan.limits.serviceAccounts, 'service account')}`
       : 'No service accounts',
+    ...(plan.features.activityLog ? ['Activity log of who changed what'] : []),
     plan.support,
   ]
 }
@@ -210,6 +213,11 @@ export function V2PricingPlans() {
 const MATRIX: Array<{ label: string; value: (plan: CloudPlan) => string | boolean }> = [
   { label: 'Enabled Redis connections', value: (p) => planLimit(p, p.limits.connections) },
   { label: 'Members (incl. pending invitations)', value: (p) => planLimit(p, p.limits.members) },
+  { label: 'Read-only viewer role', value: (p) => p.features.viewerRole },
+  {
+    label: 'Activity log: who changed what, with CSV export',
+    value: (p) => p.features.activityLog,
+  },
   { label: 'Queues on included connections', value: () => 'All' },
   { label: 'Fees per job, retry or MCP call', value: () => 'None' },
   { label: 'Inspect jobs, logs, queues and workers', value: () => true },
@@ -226,8 +234,9 @@ const MATRIX: Array<{ label: string; value: (plan: CloudPlan) => string | boolea
   { label: 'Email alerts', value: () => true },
   { label: 'Webhook alerts', value: (p) => p.features.webhookAlerts },
   { label: 'Linear alerts', value: (p) => p.features.linearAlerts },
+  { label: 'PagerDuty alerts', value: (p) => p.features.pagerDutyAlerts },
   { label: 'Slack app: alerts, actions and /durabull', value: (p) => p.features.slackApp },
-  { label: 'Redis health history', value: (p) => historyLabel(p.limits.historyDays) },
+  { label: 'Queue and Redis health history', value: (p) => historyLabel(p.limits.historyDays) },
   { label: 'Support', value: (p) => p.support },
 ]
 

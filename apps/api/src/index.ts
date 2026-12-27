@@ -19,6 +19,8 @@ import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle
 import { ConnectorGateway, startConnectorGateway } from './connector'
 import type { ConnectorSocketData } from './connector/gateway'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
+import { unwrittenActivity } from './activity/recorder'
+import { startActivityCleanupJob, stopActivityCleanupJob } from './activity/retention'
 import { isAuthlessMode } from './lib/authless'
 import { type BackgroundLeaseHandle, keepBackgroundLease } from './lib/background-lease'
 import {
@@ -34,6 +36,8 @@ import {
   isRedisHealthHistoryEnabled,
 } from './lib/redis-health-history'
 import { startTelemetryHeartbeat, stopTelemetryHeartbeat } from './lib/telemetry-heartbeat'
+import { startWeeklyEmail, stopWeeklyEmail } from './lib/weekly-email'
+import { unwrittenMcpAuditEvents } from './mcp/audit/mcp-audit'
 import { shutdownMcpAnalytics } from './mcp/observability/posthog-mcp'
 
 process.on('unhandledRejection', (reason) => {
@@ -51,8 +55,10 @@ let backgroundLease: BackgroundLeaseHandle | null = null
 function stopBackgroundLoops(): void {
   stopAlertMonitor()
   stopRedisHealthCleanupJob()
+  stopActivityCleanupJob()
   stopBillingLifecycle()
   stopTelemetryHeartbeat()
+  stopWeeklyEmail()
 }
 
 async function shutdown(reason: NodeJS.Signals): Promise<void> {
@@ -69,6 +75,10 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
           stopBackgroundLoops()
         },
         drain: drainBackgroundTasks,
+        unwritten: () => ({
+          'activity entries': unwrittenActivity(),
+          'MCP audit events': unwrittenMcpAuditEvents(),
+        }),
         releaseOwnership: async (drained) => {
           if (drained) await backgroundLease?.release()
           else backgroundLease?.abandon()
@@ -119,8 +129,10 @@ const startBackgroundLoops = () =>
     syncStoredEnforcement,
     startAlertMonitor,
     startRedisHealthCleanupJob,
+    startActivityCleanupJob,
     startBillingLifecycle,
     startTelemetryHeartbeat,
+    startWeeklyEmail,
   })
 if (backgroundEnabled && env.DURABULL_BACKGROUND_LEASE && env.DATABASE_URL) {
   backgroundLease = keepBackgroundLease({

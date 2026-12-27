@@ -7,15 +7,21 @@ import {
   getAlertTypeMeta,
   RuleStateBadge,
 } from '@/components/alerts/alert-primitives'
-import { buildSentenceTokens, createAlertRuleDraft } from '@/components/alerts/alert-rule-form'
+import {
+  buildSentenceTokens,
+  createAlertRuleDraft,
+  isEditableRule,
+} from '@/components/alerts/alert-rule-form'
 import { AlertsHeader } from '@/components/alerts/alerts-view-switcher'
 import { RuleTemplateCards } from '@/components/alerts/rule-template-cards'
 import { SnoozeMenu } from '@/components/alerts/snooze-menu'
+import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PausedBadge } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -56,7 +62,7 @@ export function ConnectionRulesView({
   connectionId: string
 }) {
   const navigate = useNavigate()
-  const { currentConnection, connections } = useConnection()
+  const { currentConnection, connections, canOperate } = useConnection()
   // A paused or disabled connection only lets its rules be turned off or
   // deleted, so the other actions are not offered there.
   const thisConnection = connections.find((candidate) => candidate.id === connectionId)
@@ -80,16 +86,17 @@ export function ConnectionRulesView({
   const topBarConfig = useMemo(
     () => ({
       left: <PageTitle title="Alerts" />,
-      actions: housekeepingOnly ? null : (
-        <Button asChild size="xs">
-          <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
-            <Plus className="h-3.5 w-3.5" />
-            New rule
-          </Link>
-        </Button>
-      ),
+      actions:
+        housekeepingOnly || !canOperate ? null : (
+          <Button asChild size="xs">
+            <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
+              <Plus className="h-3.5 w-3.5" />
+              New rule
+            </Link>
+          </Button>
+        ),
     }),
-    [connectionId, orgSlug, housekeepingOnly]
+    [connectionId, orgSlug, housekeepingOnly, canOperate]
   )
 
   useAppTopBar(topBarConfig)
@@ -137,6 +144,13 @@ export function ConnectionRulesView({
     <div className="space-y-4">
       <AlertsHeader orgSlug={orgSlug} connectionId={connectionId} />
 
+      <SuggestedAlerts
+        key={connectionId}
+        orgSlug={orgSlug}
+        connectionId={connectionId}
+        placement="rules"
+      />
+
       {rulesQuery.isError ? (
         <Panel>
           <EmptyState
@@ -166,6 +180,12 @@ export function ConnectionRulesView({
           title="No alert rules on this connection"
           description="Rules can be added once the connection is enabled again."
         />
+      ) : rules.length === 0 && !canOperate ? (
+        <EmptyState
+          icon={BellOff}
+          title="No alert rules on this connection"
+          description="Rules added by your team appear here."
+        />
       ) : rules.length === 0 ? (
         <EmptyRulesState
           linearIntegrationValid={
@@ -193,6 +213,7 @@ export function ConnectionRulesView({
           destinations={ruleDestinations ?? []}
           mutatingRuleId={mutatingRuleId}
           housekeepingOnly={housekeepingOnly}
+          canOperate={canOperate}
           onRowOpen={(ruleId) =>
             navigate({
               to: '/$orgSlug/c/$connectionId/alerts/rules/$ruleId',
@@ -236,6 +257,7 @@ function RulesTable({
   destinations,
   mutatingRuleId,
   housekeepingOnly,
+  canOperate,
   onRowOpen,
   onToggleRule,
   onDuplicateRule,
@@ -248,6 +270,7 @@ function RulesTable({
   mutatingRuleId: string | null
   /** Only turning rules off and deleting them is possible on this connection. */
   housekeepingOnly: boolean
+  canOperate: boolean | undefined
   onRowOpen: (ruleId: string) => void
   onToggleRule: (rule: AlertRuleRecord, enabled: boolean) => void
   onDuplicateRule: (rule: AlertRuleRecord) => void
@@ -263,9 +286,11 @@ function RulesTable({
             <TableHead>Watches</TableHead>
             <TableHead>Notifies</TableHead>
             <TableHead>State</TableHead>
-            <TableHead className="w-px">
-              <span className="sr-only">Actions</span>
-            </TableHead>
+            {canOperate ? (
+              <TableHead className="w-px">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            ) : null}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -274,7 +299,11 @@ function RulesTable({
             const TypeIcon = meta.icon
             // Say what the rule actually checks ("≥ 25 new failures within 5 min"),
             // not what its type means in general.
-            const tokens = buildSentenceTokens(createAlertRuleDraft(rule), destinations)
+            const isEditable = isEditableRule(rule)
+            const canOpen = isEditable && !housekeepingOnly
+            const tokens = isEditable
+              ? buildSentenceTokens(createAlertRuleDraft(rule), destinations)
+              : []
             const condition = tokens.find((token) => token.key === 'condition')?.label
             const cooldown = tokens.find((token) => token.key === 'cooldown')?.label
             const routingLabels = rule.notificationChannels.flatMap((channel) => {
@@ -299,14 +328,14 @@ function RulesTable({
                 key={rule.id}
                 data-testid="alert-rule-row"
                 className={cn(
-                  !housekeepingOnly && 'cursor-pointer',
+                  canOpen && 'cursor-pointer',
                   !rule.enabled && 'text-muted-foreground'
                 )}
                 // The rule editor needs the connection, which is not reachable
                 // while it is paused or disabled.
-                onClick={housekeepingOnly ? undefined : () => onRowOpen(rule.id)}
+                onClick={canOpen ? () => onRowOpen(rule.id) : undefined}
                 onKeyDown={(event) => {
-                  if (housekeepingOnly) return
+                  if (!canOpen) return
                   // Ignore keys bubbling from nested action buttons/menus.
                   if (event.target !== event.currentTarget) return
                   if (event.key === 'Enter' || event.key === ' ') {
@@ -314,9 +343,10 @@ function RulesTable({
                     onRowOpen(rule.id)
                   }
                 }}
-                tabIndex={housekeepingOnly ? undefined : 0}
+                tabIndex={canOpen ? 0 : undefined}
               >
-                <TableCell className="min-w-[260px] py-2.5">
+                {/* Wraps, or a long condition would push the actions out of the table. */}
+                <TableCell className="min-w-[260px] whitespace-normal py-2.5 [overflow-wrap:anywhere]">
                   <div className="flex items-start gap-2.5">
                     <TypeIcon
                       className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
@@ -324,13 +354,22 @@ function RulesTable({
                     />
                     <div className="min-w-0">
                       <div className="flex min-w-0 items-center gap-2 font-medium">
-                        <span className="truncate">{rule.name}</span>
+                        <span>{rule.name}</span>
                         {isPaused('alert_rule', rule.id) ? <PausedBadge /> : null}
+                        {rule.cannotCheck && rule.state === 'active' ? (
+                          <Badge variant="warning" className="shrink-0">
+                            Cannot be checked
+                          </Badge>
+                        ) : null}
                       </div>
-                      <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                      <div className="mt-0.5 text-xs text-muted-foreground">
                         {condition ?? meta.description}
                         {cooldown ? <span className="text-faint"> · {cooldown}</span> : null}
                       </div>
+                      {/* As text, because a tooltip never opens on a touch screen. */}
+                      {rule.cannotCheck && rule.state === 'active' ? (
+                        <p className="mt-0.5 text-xs text-status-warning">{rule.cannotCheck}</p>
+                      ) : null}
                     </div>
                   </div>
                 </TableCell>
@@ -377,69 +416,71 @@ function RulesTable({
                     <RuleStateBadge state={rule.state} mutedUntil={rule.mutedUntil} />
                   )}
                 </TableCell>
-                <TableCell className="py-1 pr-2 text-right">
-                  <div className="flex items-center justify-end gap-1">
-                    {housekeepingOnly ? null : (
-                      <SnoozeMenu rule={rule} connectionId={connectionId} disabled={isBusy} />
-                    )}
-                    {housekeepingOnly && !rule.enabled ? null : (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="w-[58px]"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          onToggleRule(rule, !rule.enabled)
-                        }}
-                        disabled={isBusy}
-                      >
-                        {rule.enabled ? 'Mute' : 'Enable'}
-                      </Button>
-                    )}
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
+                {canOperate ? (
+                  <TableCell className="py-1 pr-2 text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      {housekeepingOnly ? null : (
+                        <SnoozeMenu rule={rule} connectionId={connectionId} disabled={isBusy} />
+                      )}
+                      {housekeepingOnly && !rule.enabled ? null : (
                         <Button
                           type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          aria-label={`More actions for ${rule.name}`}
+                          variant="outline"
+                          size="xs"
+                          className="w-[58px]"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onToggleRule(rule, !rule.enabled)
+                          }}
+                          disabled={isBusy}
+                        >
+                          {rule.enabled ? 'Mute' : 'Enable'}
+                        </Button>
+                      )}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            aria-label={`More actions for ${rule.name}`}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align="end"
+                          className="w-40"
                           onClick={(event) => event.stopPropagation()}
                         >
-                          <MoreHorizontal className="h-4 w-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        className="w-40"
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        {/* Editing and duplicating need a usable connection. */}
-                        {housekeepingOnly ? null : (
-                          <>
-                            <DropdownMenuItem onClick={() => onRowOpen(rule.id)}>
-                              <Pencil />
-                              Edit
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => onDuplicateRule(rule)}>
-                              <Copy />
-                              Duplicate
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                          </>
-                        )}
-                        <DropdownMenuItem
-                          className="text-status-danger focus:text-status-danger"
-                          onClick={() => onDeleteRule(rule)}
-                        >
-                          <Trash2 />
-                          Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                </TableCell>
+                          {/* Editing and duplicating need a usable connection and a rule type we know. */}
+                          {!canOpen ? null : (
+                            <>
+                              <DropdownMenuItem onClick={() => onRowOpen(rule.id)}>
+                                <Pencil />
+                                Edit
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => onDuplicateRule(rule)}>
+                                <Copy />
+                                Duplicate
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                            </>
+                          )}
+                          <DropdownMenuItem
+                            className="text-status-danger focus:text-status-danger"
+                            onClick={() => onDeleteRule(rule)}
+                          >
+                            <Trash2 />
+                            Delete
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </TableCell>
+                ) : null}
               </TableRow>
             )
           })}

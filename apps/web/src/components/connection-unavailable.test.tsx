@@ -9,7 +9,12 @@ vi.mock('@tanstack/react-router', () => ({
   ),
 }))
 
-const PROPS = { orgSlug: 'acme', connectionId: 'c1', connectionName: 'Production' }
+const PROPS = {
+  orgSlug: 'acme',
+  connectionId: 'c1',
+  connectionName: 'Production',
+  canManageConnection: true,
+}
 
 describe('ConnectionUnavailable', () => {
   it('explains a paused connection and sends the owner to restore it', () => {
@@ -32,6 +37,19 @@ describe('ConnectionUnavailable', () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Restore or upgrade' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Its alert rules' })).not.toBeInTheDocument()
+  })
+
+  it('tells members to ask an admin to enable a disabled connection', () => {
+    render(
+      <ConnectionUnavailable
+        {...PROPS}
+        canManageConnection={false}
+        reason="disabled"
+        showRulesLink
+      />
+    )
+    expect(screen.getByText(/Ask an organization owner or admin to enable it/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Connection settings' })).not.toBeInTheDocument()
   })
 
   it('tells why a private connection is away, and when its connector was last there', () => {

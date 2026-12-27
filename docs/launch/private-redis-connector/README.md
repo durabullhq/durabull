@@ -7,7 +7,7 @@ connector's image and npm package **do not exist yet**. A public page that tells
 
 Do these in order. Each step depends on the one before.
 
-- [ ] `fix/connection-permissions` (#210) is merged and deployed. Without it, members who are not admins
+- [x] `fix/connection-permissions` (#210) is merged and deployed. Without it, members who are not admins
       can disable or delete a private connection.
 - [ ] The findings of the security review are closed.
 - [ ] The npm scope `@durabull` and the GitHub organization `durabullhq` belong to us. If either name
@@ -23,7 +23,7 @@ Do these in order. Each step depends on the one before.
       git apply --3way docs/launch/private-redis-connector/published-docs.patch
       ```
 
-      The patch adds the page to `meta.json` and the links and settings to six other pages and
+      The patch adds the page to `meta.json` and the links and settings to seven other pages and
       `.env.example`. In the same pull request, remove `DURABULL_PUBLIC_CATALOG` from
       `apps/storybook`, and `published-docs.patch`. Keep this file: the steps below and
       `tooling/unified-app/RENDER.md` need it until the last box is ticked. The app links to the page, so it

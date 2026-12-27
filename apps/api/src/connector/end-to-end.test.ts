@@ -412,24 +412,6 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
       })
       expect((await call('GET', path)).id).toBe(job?.id)
     })
-
-    // The last one here: afterwards nobody listens any more.
-    it('says the same for a Redis without a connector that does not come back', async () => {
-      const url = new URL(redisUrl as string)
-      url.hostname = '127.0.0.1'
-      url.port = String((lossy.address() as net.AddressInfo).port)
-      const created = await call('POST', '/connections', { name: 'Direct', url: url.href, prefix })
-      lose = (client) => {
-        lossy.close()
-        client.destroy()
-      }
-      const path = `/c/${created.connection?.id ?? created.id}/queues/direct/jobs`
-      expect(await losing('only-direct', 'POST', path, { name: 'only-direct', data: {} })).toEqual({
-        status: 503,
-        message:
-          'The connection ended before Redis replied. The change may have been made; check before you repeat it.',
-      })
-    })
   })
 
   it('works again after the connector was restarted', async () => {

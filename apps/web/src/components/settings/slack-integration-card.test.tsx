@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   trackEvent: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('@durabull/analytics/browser', () => ({ trackEvent: mocks.trackEvent }))
 
 vi.mock('sonner', () => ({
@@ -369,6 +373,10 @@ describe('SlackIntegrationCard', () => {
     })
     render(<SlackIntegrationCard orgSlug="acme" />)
     expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Ask an owner or admin to add a Slack destination.')
+    ).toBeInTheDocument()
+    expect(screen.queryByLabelText('Channel')).not.toBeInTheDocument()
     expect(screen.getByLabelText(/Allow actions from Slack/)).toBeDisabled()
     expect(screen.getByLabelText(/Preview Durabull links/)).toBeDisabled()
   })

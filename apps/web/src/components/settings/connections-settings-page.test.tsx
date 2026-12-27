@@ -2,7 +2,11 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { ConnectionsSettingsPage } from '@/components/settings/connections-settings-page'
 
-const plan = vi.hoisted(() => ({ atLimit: false }))
+const { plan, mode, access } = vi.hoisted(() => ({
+  plan: { atLimit: false },
+  mode: { isAuthless: true, envConnections: false, connectors: true },
+  access: { connections: [] as object[], canManage: true, error: null },
+}))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/x">{children}</a>,
@@ -16,15 +20,18 @@ vi.mock('@/components/settings/settings-layout', () => ({
       {children}
     </div>
   ),
+  AdminActions: ({ children, canManage }: Record<string, React.ReactNode>) =>
+    canManage ? children : null,
   CopyButton: () => null,
   useSettingsTopBar: () => {},
 }))
 vi.mock('@/components/connection-provider', () => ({
-  useConnection: () => ({ connections: [], isLoading: false, error: null }),
+  useConnection: () => access,
 }))
-vi.mock('@/hooks/use-app-mode', () => ({
-  useAppMode: () => ({ isAuthless: true, envConnections: false, connectors: true }),
+vi.mock('@/hooks/use-app-config', () => ({
+  useAppConfig: () => ({ config: { outboundAddresses: ['203.0.113.7'] } }),
 }))
+vi.mock('@/hooks/use-app-mode', () => ({ useAppMode: () => mode }))
 vi.mock('@/hooks/use-auth', () => ({ useAuth: () => ({ user: null }) }))
 vi.mock('@/hooks/use-organization', () => ({ useOrganizationMembers: () => ({ data: [] }) }))
 vi.mock('@/hooks/use-entitlement', () => ({
@@ -39,6 +46,7 @@ vi.mock('@/hooks/use-connections', () => {
     useCreateConnection: mutation,
     useDeleteConnection: mutation,
     useRunConnectionQueueDiscovery: mutation,
+    useSetDefaultConnection: mutation,
     useTestConnection: mutation,
     useUpdateConnection: mutation,
   }
@@ -54,6 +62,8 @@ vi.mock('@/hooks/use-connector', () => ({
     data: { state: 'waiting', lastSeenAt: null, version: null },
     error: null,
   }),
+  useRotateConnectorToken: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+  useRevokeConnectorToken: () => ({ mutate: vi.fn(), isPending: false, error: null }),
   useCheckConnector: () => ({ mutate: vi.fn(), reset: vi.fn(), isPending: false, error: null }),
 }))
 
@@ -85,4 +95,39 @@ it('keeps showing the token when the new connection used the last slot', async (
   rerender(<ConnectionsSettingsPage createFromSearch />)
   expect(screen.getByTestId('connector-command')).toHaveTextContent('dbrc_secret')
   plan.atLimit = false
+})
+
+it('shows no addresses for a firewall when Redis is private', () => {
+  render(<ConnectionsSettingsPage createFromSearch />)
+  expect(screen.getByText(/203\.0\.113\.7/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('radio', { name: /private network/ }))
+  expect(screen.queryByText(/203\.0\.113\.7/)).not.toBeInTheDocument()
+})
+
+it('is the form it was before while the server has connectors turned off', () => {
+  mode.connectors = false
+  render(<ConnectionsSettingsPage createFromSearch />)
+  expect(screen.getByRole('heading', { name: 'Add connection' })).toBeInTheDocument()
+  expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Connection URL')).toBeInTheDocument()
+  mode.connectors = true
+})
+
+it('shows everybody the state of a connector, and its token to owners and admins only', () => {
+  access.connections = [
+    { id: 'c1', name: 'Private', kind: 'connector', environment: 'staging', prefix: 'bull' },
+  ]
+  for (const canManage of [false, true]) {
+    access.canManage = canManage
+    const { unmount } = render(<ConnectionsSettingsPage />)
+    expect(screen.queryAllByRole('button', { name: 'Add connection' })).toHaveLength(
+      canManage ? 1 : 0
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Connector' }))
+    expect(screen.getByRole('dialog', { name: 'Connector of Private' })).toBeInTheDocument()
+    for (const name of ['Replace token', 'Revoke token'])
+      expect(screen.queryAllByRole('button', { name })).toHaveLength(canManage ? 1 : 0)
+    unmount()
+  }
+  access.connections = []
 })

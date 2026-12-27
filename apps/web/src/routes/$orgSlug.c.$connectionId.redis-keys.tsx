@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { JsonViewer } from '@/components/json-viewer'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
@@ -120,6 +121,7 @@ function RedisKeysPage() {
   } = useRedisKeyValue(selectedKey)
 
   const deleteKeyMutation = useDeleteRedisKey()
+  const { canOperate } = useConnection()
 
   // Flatten all pages into a single array
   const allKeys = useMemo(() => {
@@ -420,10 +422,14 @@ function RedisKeysPage() {
             isLoadingValue={isLoadingValue}
             isValueError={isValueError}
             onClose={() => setSelectedKey(null)}
-            onDelete={() => {
-              setKeyToDelete(selectedKey)
-              setDeleteDialogOpen(true)
-            }}
+            onDelete={
+              canOperate
+                ? () => {
+                    setKeyToDelete(selectedKey)
+                    setDeleteDialogOpen(true)
+                  }
+                : undefined
+            }
           />
         ) : (
           <EmptyState
@@ -560,7 +566,8 @@ interface ValuePanelProps {
   isLoadingValue: boolean
   isValueError: boolean
   onClose: () => void
-  onDelete: () => void
+  /** Absent when the user may not delete keys. */
+  onDelete?: () => void
 }
 
 function ValuePanel({
@@ -596,41 +603,43 @@ function ValuePanel({
         </code>
         <div className="flex shrink-0 items-center gap-0.5">
           <CopyButton text={selectedKey} />
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                {/* A disabled button swallows hover, so the span carries the tooltip. */}
-                <span className={isBullManaged ? 'cursor-not-allowed' : undefined}>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className={cn(
-                      ICON_BUTTON,
-                      !isBullManaged && 'hover:bg-status-danger/10 hover:text-status-danger'
-                    )}
-                    disabled={isBullManaged}
-                    onClick={onDelete}
-                    aria-label="Delete key"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent className={cn(isBullManaged && 'max-w-xs')}>
-                {isBullManaged ? (
-                  <>
-                    <p className="font-medium">Cannot delete BullMQ keys</p>
-                    <p className="mt-0.5 font-normal opacity-80">
-                      Bull-related keys must be managed through their respective queues using
-                      Durabull.
-                    </p>
-                  </>
-                ) : (
-                  'Delete key'
-                )}
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+          {onDelete ? (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  {/* A disabled button swallows hover, so the span carries the tooltip. */}
+                  <span className={isBullManaged ? 'cursor-not-allowed' : undefined}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className={cn(
+                        ICON_BUTTON,
+                        !isBullManaged && 'hover:bg-status-danger/10 hover:text-status-danger'
+                      )}
+                      disabled={isBullManaged}
+                      onClick={onDelete}
+                      aria-label="Delete key"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className={cn(isBullManaged && 'max-w-xs')}>
+                  {isBullManaged ? (
+                    <>
+                      <p className="font-medium">Cannot delete BullMQ keys</p>
+                      <p className="mt-0.5 font-normal opacity-80">
+                        Bull-related keys must be managed through their respective queues using
+                        Durabull.
+                      </p>
+                    </>
+                  ) : (
+                    'Delete key'
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : null}
           <TooltipProvider>
             <Tooltip>
               <TooltipTrigger asChild>

@@ -15,9 +15,45 @@ This page is organization-scoped and intended for authenticated mode.
 
 Typical roles surfaced in the UI:
 
-- Owner
-- Admin
-- Member
+- **Owner**: full access, including billing.
+- **Admin**: everything a member can do, plus people, connections and integrations.
+- **Member**: views and operates queues.
+- **Viewer**: looks at everything a member sees, but changes nothing. Meant for support staff and
+  stakeholders who need to follow production without the risk of deleting or retrying a job.
+
+| Action | Owner | Admin | Member | Viewer |
+| --- | --- | --- | --- | --- |
+| View queues, jobs (including payloads and logs), workers, analytics, schedulers, alert rules and incidents | Yes | Yes | Yes | Yes |
+| Use read-only MCP tools, `/durabull` in Slack and link previews | Yes | Yes | Yes | Yes |
+| Add, retry, promote, edit or remove jobs | Yes | Yes | Yes | No |
+| Pause, resume, clean, purge or delete queues, and set flow controls | Yes | Yes | Yes | No |
+| Create, change or stop schedulers, and delete Redis keys | Yes | Yes | Yes | No |
+| Create, change, snooze or delete alert rules; acknowledge or resolve incidents | Yes | Yes | Yes | No |
+| Use MCP write tools and action buttons in Slack | Yes | Yes | Yes | No |
+| Send a test to an alert destination or integration | Yes | Yes | Yes | No |
+| Add, test, change or delete Redis connections, and see their URLs | Yes | Yes | No | No |
+| Add, change or delete alert destinations and webhook signing secrets | Yes | Yes | No | No |
+| Connect, change or disconnect Slack and Linear | Yes | Yes | No | No |
+| Manage service accounts | Yes | Yes | No | No |
+| See and export the [activity log](/documentation/workflows/activity-log) | Yes | Yes | No | No |
+| Invite and remove members, and change roles | Yes | Yes | No | No |
+| Make someone an owner | Yes | No | No | No |
+| Manage billing | Yes | No | No | No |
+
+A role change takes effect on the member's next request; they do not have to sign in again. It also
+applies to MCP clients they connected earlier: a viewer's write tools are refused whatever the client
+was allowed to do before. The last owner cannot be given another role.
+
+### Viewers
+
+- Viewers see job payloads and logs, like members do. Do not use the role to hide job data.
+- **View only** next to the page title shows people that they have this role.
+- On Durabull Cloud, giving someone the viewer role needs the Business or Enterprise plan. Viewers
+  count toward the member limit. After a downgrade, existing viewers stay viewers: they never gain
+  rights because a plan ended. You can still make them members or remove them. Self-hosted and
+  desktop installs have the role without a plan.
+- A service account belongs to the organization, not to the person who created it. When an admin
+  becomes a viewer or leaves, rotate the tokens they may have kept.
 
 Use least privilege by default and reserve owner/admin for operational and governance responsibilities.
 
@@ -50,8 +86,12 @@ Backend public invite read endpoint:
 Available actions include:
 
 - list active members
+- change a member's role
 - remove member from org
 - inspect pending invitation counts
+
+Removing a member ends their access to the organization at once, also in browsers where they are
+still signed in. Invitations they sent stay valid, so cancel the pending ones you do not recognise.
 
 ## Operational Guidance
 

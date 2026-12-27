@@ -70,14 +70,14 @@ Every `tools/call` and `resources/read` passes through `evaluateMcpToolPolicy`:
 
 1. Operation must have an explicit scope mapping — catalog for tools, resource catalog for resources (fail closed if missing or unknown).
 2. OAuth scopes must include the operation's required scopes.
-3. **Delegated users:** `connectionId` (tool argument or URI segment) must belong to the user's org membership.
+3. **Delegated users:** `connectionId` (tool argument or URI segment) must belong to the user's org membership. Write tools also need a role that may operate queues: `viewer` and unknown roles are denied with `read_only_role`. The role is read on every call, so a change also applies to tokens already issued.
 4. **Service accounts:** matching `mcp_policy_binding` for operation + org + optional connection constraint. Resource operations bind under the name `resource:<name>`.
 
 5. **Plan (Cloud billing only):** after the checks above allow a call, the billing guard can only narrow it. Write tools need the organization's `mcp.write` feature, service accounts need `automation.service_accounts`, and calls are denied while the caller's seat, the service account or the connection is paused by a plan limit. The billing organization is the connection's organization for delegated users and the bound organization for service accounts; a plan never adds scopes. Self-hosted and desktop deployments skip this step.
 
 The decision also carries **effective scopes**: token scopes for delegated users; for service accounts, token scopes that also have a binding for the operation. Tools with optional evidence (`explain_job_failure`, `get_connection_overview`) include or omit sections based on effective scopes and report what was skipped, instead of failing.
 
-Policy decisions are audited to `mcp_audit_event`.
+Policy decisions are audited to `mcp_audit_event`. Rows of tools that change something also carry the actor, client, connection and queue names, and the organization's activity log (`apps/api/src/activity/`) lists them from there instead of storing them twice.
 
 ### 6. Scope taxonomy
 
@@ -120,6 +120,7 @@ The five read scopes form the bundle injected into authorize requests that omit 
 | Token theft / replay | Short-lived OAuth tokens; expiry enforced; TLS required at ingress/platform (not enforced inside MCP handlers) |
 | Confused deputy (wrong audience) | RFC 8707 resource binding to `{APP_BASE_URL}/mcp` |
 | Scope escalation | Explicit per-tool scope map; 403 with `insufficient_scope` |
+| Privilege kept after a role change | Current organization role checked on every write tool call, not at token issue |
 | Cross-tenant data access | Org membership + connection checks; service-account bindings |
 | Secret leakage via tool output | Central sanitizer + tests |
 | Abuse / DoS | Rate limits on ingress and heavy tools |

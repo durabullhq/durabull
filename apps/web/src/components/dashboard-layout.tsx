@@ -98,14 +98,14 @@ export function DashboardLayout() {
   return (
     <AppTopBarProvider>
       <CommandPaletteProvider orgSlug={orgSlug}>
-        <div className="flex h-screen overflow-hidden bg-background">
+        <div className="flex h-[var(--app-height,100vh)] overflow-hidden bg-background">
           <aside className="hidden w-60 shrink-0 border-r md:block">
             <AppSidebar orgSlug={orgSlug} user={displayUser} />
           </aside>
 
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <AppTopBar onOpenMobileNav={() => setMobileNavOpen(true)} />
-            <div className="min-h-0 flex-1 overflow-auto">
+            <div className="min-h-0 flex-1 overflow-auto has-[[data-stable-scrollbar]]:[scrollbar-gutter:stable]">
               <div className="h-full p-4 md:p-5">
                 <Outlet />
               </div>

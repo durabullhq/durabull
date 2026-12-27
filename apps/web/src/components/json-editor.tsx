@@ -20,6 +20,8 @@ interface JsonEditorProps {
   onChange: (value: unknown, isValid: boolean) => void
   className?: string
   minHeight?: string
+  /** Text can be selected and copied, but not changed. */
+  readOnly?: boolean
 }
 
 /**
@@ -130,7 +132,13 @@ const jsonTokenHighlighter = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations }
 )
 
-export function JsonEditor({ value, onChange, className, minHeight = '200px' }: JsonEditorProps) {
+export function JsonEditor({
+  value,
+  onChange,
+  className,
+  minHeight = '200px',
+  readOnly = false,
+}: JsonEditorProps) {
   const initialText = useMemo(() => JSON.stringify(value, null, 2), [value])
   const [text, setText] = useState(initialText)
   const [error, setError] = useState<string | null>(null)
@@ -168,6 +176,7 @@ export function JsonEditor({ value, onChange, className, minHeight = '200px' }: 
   )
 
   const formatText = useCallback(() => {
+    if (readOnly) return
     try {
       const parsed = JSON.parse(text)
       const formatted = JSON.stringify(parsed, null, 2)
@@ -180,7 +189,7 @@ export function JsonEditor({ value, onChange, className, minHeight = '200px' }: 
       setError(message)
       onChange(value, false)
     }
-  }, [onChange, text, value])
+  }, [onChange, readOnly, text, value])
 
   formatTextRef.current = formatText
   hasErrorRef.current = error !== null
@@ -238,7 +247,7 @@ export function JsonEditor({ value, onChange, className, minHeight = '200px' }: 
             {error ? 'Invalid JSON' : 'Valid JSON'}
           </span>
 
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className={cn('ml-auto flex items-center gap-1.5', readOnly && 'invisible')}>
             <span className="hidden items-center gap-0.5 sm:flex" aria-hidden>
               <Kbd>⌘</Kbd>
               <Kbd>⇧</Kbd>
@@ -273,7 +282,8 @@ export function JsonEditor({ value, onChange, className, minHeight = '200px' }: 
             syntaxHighlighting: false,
             tabSize: 2,
           }}
-          indentWithTab
+          readOnly={readOnly}
+          indentWithTab={!readOnly}
           extensions={extensions}
           onChange={applyText}
           className="[&_.cm-editor]:rounded-none"

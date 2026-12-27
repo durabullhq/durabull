@@ -1,6 +1,13 @@
 // Public exports - only expose the repository and types
 
-export { hasMemberRole, isOwnerOrAdminRole, isOwnerRole } from '@durabull/utils/roles'
+export {
+  canOperateRole,
+  hasMemberRole,
+  isOwnerOrAdminRole,
+  isOwnerRole,
+  MEMBER_ROLE_NAMES,
+} from '@durabull/utils/roles'
+export { uuidv7 } from '@durabull/utils/uuid'
 // Re-export drizzle-orm utilities to ensure consistent versions across the monorepo
 export { and, eq, or, sql } from 'drizzle-orm'
 
@@ -32,6 +39,18 @@ export type {
   Theme,
   UserSettings,
 } from './db/schemas'
+export {
+  type ActivityDetail,
+  type ActivityOutcome,
+  type ActivitySource,
+  activityOutcomes,
+  activitySources,
+  organizationActivity,
+} from './db/schemas/activity/schema'
+export type {
+  NewOrganizationActivity,
+  OrganizationActivity,
+} from './db/schemas/activity/types'
 export { alertCheckCursor } from './db/schemas/alert-check-cursor/schema'
 export type { AlertCheckCursor, NewAlertCheckCursor } from './db/schemas/alert-check-cursor/types'
 export {
@@ -47,11 +66,15 @@ export {
   type AlertDestinationType,
   type AlertEmailDestinationConfig,
   type AlertLinearDestinationConfig,
+  type AlertPagerDutyDestinationConfig,
   type AlertSlackDestinationConfig,
   alertDestination,
   alertDestinationTypes,
   alertWebhookDestination,
   type SlackMentionMode,
+  isPagerDutyRegion,
+  type PagerDutyRegion,
+  pagerDutyRegions,
   slackMentionModes,
 } from './db/schemas/alert-destination/schema'
 export type {
@@ -175,6 +198,8 @@ export type {
   NewOrganization,
   Organization,
 } from './db/schemas/organization/types'
+export { queueHistory } from './db/schemas/queue-history/schema'
+export type { NewQueueHistoryRow, QueueHistoryRow } from './db/schemas/queue-history/types'
 export {
   type ConnectionEnvironment,
   connectionEnvironments,
@@ -221,6 +246,7 @@ export * as userSchema from './db/schemas/user/schema'
 // User schema exports
 export { user } from './db/schemas/user/schema'
 export type { NewUser, User } from './db/schemas/user/types'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './db/schemas/weekly-email/schema'
 export {
   assertSecretEncryptionKeyConfigured,
   decryptSecret,
@@ -231,10 +257,19 @@ export {
 } from './db/secret-encryption'
 export { verifySecretEncryptionKeyParity } from './db/secret-encryption-parity'
 export {
+  type ActivityEntry,
+  type ActivityFilter,
+  activityRepository,
+} from './repositories/activity'
+export {
   alertCheckCursorRepository,
   type QuietObservation,
 } from './repositories/alert-check-cursor'
-export { alertDeliveryRepository, STALE_CLAIM_MS } from './repositories/alert-delivery'
+export {
+  ALSO_FIRED_FOR,
+  alertDeliveryRepository,
+  STALE_CLAIM_MS,
+} from './repositories/alert-delivery'
 export {
   alertDestinationRepository,
   alertWebhookDestinationRepository,
@@ -262,8 +297,21 @@ export {
 } from './repositories/linear-issue-resolution'
 export { linearJobIssueRepository } from './repositories/linear-job-issue'
 export { linearOauthStateRepository } from './repositories/linear-oauth-state'
-export { mcpPolicyRepository } from './repositories/mcp-policy'
+export { type McpAuditRecord, mcpPolicyRepository } from './repositories/mcp-policy'
 export { pendingWorkRepository } from './repositories/pending-work'
+export {
+  decodeQueueHistoryEntry,
+  encodeQueueHistoryEntry,
+  QUEUE_HISTORY_ROLLUP_MINUTES,
+  QUEUE_HISTORY_SAMPLE_MINUTES,
+  type QueueHistoryEntry,
+  type QueueHistoryGap,
+  type QueueHistoryPointRow,
+  type QueueHistoryTotalsRow,
+  queueHistoryKey,
+  queueHistoryRepository,
+  queueHistorySource,
+} from './repositories/queue-history'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'
 export { type ConnectorAccess, redisConnectorRepository } from './repositories/redis-connector'
@@ -294,3 +342,9 @@ export {
 export { hashSlackOauthState, slackOauthStateRepository } from './repositories/slack-oauth-state'
 export { telemetryInstallationRepository } from './repositories/telemetry-installation'
 export { userSettingsRepository } from './repositories/user-settings'
+export {
+  type WeeklyConnectionPeriod,
+  type WeeklyConnectionStats,
+  type WeeklyEmailOrganization,
+  weeklyEmailRepository,
+} from './repositories/weekly-email'

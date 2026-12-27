@@ -179,6 +179,13 @@ See the [MCP OAuth operator guide](https://github.com/durabullhq/durabull/blob/m
 
 Authorization requests for the canonical MCP resource always include the five read scopes. Write scopes must be requested explicitly and appear on the consent screen marked "can make changes". Delegated users receive scopes from OAuth consent. Service accounts additionally require explicit policy bindings per tool/scope.
 
+### Organization roles
+
+A delegated user can never do more through MCP than in the app. Every write tool checks the user's
+current role in the connection's organization. For a [viewer](/documentation/workflows/team-and-invitations#viewers)
+it is refused with JSON-RPC error `-32003` and `data.code: "read_only_role"`, even when the token was
+issued with write scopes while the user had another role. Read tools keep working.
+
 ### Service accounts
 
 Organization owners and admins can create service accounts for unattended automation in **Settings → Service accounts**. Choose the scopes, then copy the bearer token: it is shown once. The account is bound to every tool in the scopes you chose, and its token never carries more than those scopes. Rotate a token to revoke the old one immediately; disabling or deleting the account revokes all of its tokens.
@@ -198,7 +205,7 @@ Authenticated callers still receive:
 - **Output redaction** — known sensitive keys and URL/token patterns redacted; `_mcpSafety.redactionCount` when redactions occur
 - **Rate limits** (production) — independent, continuously refilled budgets for setup/discovery (120 burst, 10/sec), ordinary reads (180 burst, 6/sec), diagnostics (90 burst, 3/sec), and writes (30 burst, 1/sec), keyed by validated user and OAuth client. HTTP ingress has a 600-request burst and 20/sec refill. A 429 reports the next-token delay in `Retry-After`; it does not impose a fixed one-minute lockout. Limits are per process, and OAuth registration retains its separate limit.
 - **Typed errors** — tool failures return `{ error: { code, message } }` with `code` in `not_found`, `validation_error`, `conflict`, `forbidden`, `internal_error`; messages are redacted before they leave the server
-- **Audit** — best-effort `mcp_audit_event` rows for tool calls (may drop under backpressure; see runbook)
+- **Audit** — best-effort `mcp_audit_event` rows for tool calls (may drop under backpressure; see runbook). Owners and admins see the changes, with the person and the AI client, in the [activity log](/documentation/workflows/activity-log)
 
 Operators: telemetry signals, SQL examples, and incident playbooks are in the [MCP operations runbook](https://github.com/durabullhq/durabull/blob/main/docs/mcp-operations-runbook.md).
 

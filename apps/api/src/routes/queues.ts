@@ -3,6 +3,7 @@ import { env } from '@durabull/env'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import {
   collectQueueNativeMetrics,
   DEFAULT_METRICS_WINDOW_MINUTES,
@@ -24,6 +25,7 @@ import {
   readQueueFlowControls,
   updateFlowControlsSchema,
 } from '../lib/queue-flow-controls'
+import { queueHistoryQuerySchema, readQueueHistory } from '../lib/queue-history-request'
 import { debugGetBullKeys, getQueue, safeGetWorkers } from '../lib/redis'
 
 // Default and max page sizes for pagination
@@ -523,6 +525,24 @@ const app = new Hono()
 
     return c.json(metrics)
   })
+  // Durabull's own samples. Unlike /metrics, they do not depend on the workers' configuration.
+  .get('/:queueName/history', zValidator('query', queueHistoryQuerySchema), async (c) => {
+    const queueName = c.req.param('queueName')
+    // PostgreSQL has no text with a null character, so such a queue cannot be known either.
+    if (queueName.includes('\0')) return c.json({ error: 'Invalid queue name' }, 400)
+    const organizationId = c.get('organizationId')
+    if (!organizationId) return c.json({ error: 'Organization is required' }, 403)
+    return c.json(
+      await readQueueHistory({
+        organizationId,
+        connectionId: c.get('connectionId'),
+        connectionUrl: c.get('connectionUrl'),
+        connectionPrefix: c.get('connectionPrefix'),
+        queueName,
+        query: c.req.valid('query'),
+      })
+    )
+  })
   // Pause queue
   .post('/:queueName/pause', async (c) => {
     const connectionId = c.get('connectionId')
@@ -565,7 +585,9 @@ const app = new Hono()
   // Set or remove queue-wide flow controls. Omitted fields stay unchanged; null removes.
   .put('/:queueName/flow-controls', zValidator('json', updateFlowControlsSchema), async (c) => {
     const queue = await getQueueFromContext(c, c.req.param('queueName'))
-    await applyQueueFlowControls(queue, c.req.valid('json'))
+    const controls = c.req.valid('json')
+    describeActivity(c, { detail: { changed: Object.keys(controls) } })
+    await applyQueueFlowControls(queue, controls)
     return c.json(await readQueueFlowControls(queue))
   })
   // End the current rate-limit window. The configured limit stays in place.
@@ -610,6 +632,7 @@ const app = new Hono()
         limit,
         cleanStatus as Parameters<typeof queue.clean>[2]
       )
+      describeActivity(c, { count: removedJobIds.length, detail: { statuses: [status] } })
       return c.json({ removed: removedJobIds.length, removedJobIds })
     }
   )
@@ -664,6 +687,8 @@ const app = new Hono()
       const removedJobIdsSample: string[] = []
       let totalRemoved = 0
       let keptMostRecent = 0
+      // Read at the end, so a purge that stops half way is recorded with what it removed.
+      describeActivity(c, () => ({ count: totalRemoved, detail: { statuses: requestedStatuses } }))
 
       if (keepMostRecent > 0) {
         const mostRecentHeap: PurgeRecencyCandidate[] = []

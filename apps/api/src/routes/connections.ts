@@ -1,9 +1,5 @@
 import {
-  and,
-  eq,
-  getDb,
-  isOwnerOrAdminRole,
-  member,
+  alertCheckCursorRepository,
   redisConnectionRepository,
   redisDiscoveredQueueRepository,
   shouldUseEnvConnections,
@@ -12,37 +8,62 @@ import { env } from '@durabull/env'
 import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { createMiddleware } from 'hono/factory'
 import { Redis } from 'ioredis'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   isResourceSuspended,
   rebalanceCapacity,
   suspendedResourceIds,
 } from '../billing/entitlements'
+import { historySource } from '../lib/alert-history'
 import { buildIoRedisConnectionOptions } from '../lib/connection-options'
 import { resetQueueDiscoveryState } from '../lib/queue-discovery'
 import { assertHostnameResolves, closeRedisConnection } from '../lib/redis'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
+import { canOperate, isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 import { connectionTestRateLimiter } from '../middleware/rate-limit'
 
-async function isOrgAdmin(userId: string, organizationId: string): Promise<boolean> {
-  const db = await getDb()
-  const rows = await db
-    .select({ role: member.role })
-    .from(member)
-    .where(and(eq(member.userId, userId), eq(member.organizationId, organizationId)))
-    .limit(1)
-  return isOwnerOrAdminRole(rows[0]?.role)
-}
-
-function connectionKind(url: string): 'direct' | 'connector' {
-  return isConnectorRedisUrl(url) ? 'connector' : 'direct'
+/** Marks a private connection. Direct ones have no `kind`. */
+function connectionKind(url: string): { kind?: 'connector' } {
+  return isConnectorRedisUrl(url) ? { kind: 'connector' } : {}
 }
 
 const CONNECTION_TEST_TIMEOUT_MS = 15_000
 const connectionPrefixSchema = z.string().trim().min(1)
+
+const URL_VIEW_WINDOW_MS = 10 * 60 * 1000
+const MAX_TRACKED_URL_VIEWS = 1_000
+const urlViews = new Map<string, number>()
+
+/** The page asks again on every focus. One entry per person, connection and 10 minutes is enough. */
+function isFirstUrlView(userId: string | undefined, connectionId: string): boolean {
+  const key = `${userId}:${connectionId}`
+  const now = Date.now()
+  if ((urlViews.get(key) ?? 0) > now) return false
+  if (urlViews.size >= MAX_TRACKED_URL_VIEWS) urlViews.clear()
+  urlViews.set(key, now + URL_VIEW_WINDOW_MS)
+  return true
+}
+
+const adminOnly = requireOrgAdmin(
+  'Only organization owners and admins can manage Redis connections. Ask one of them to make this change.'
+)
+
+/** Comes before the role check: with connections set by the environment, nobody can edit them here. */
+const rejectEnvConnections = createMiddleware(async (c, next) => {
+  if (!shouldUseEnvConnections()) return next()
+  return c.json(
+    {
+      error:
+        'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
+    },
+    403
+  )
+})
 
 const app = new Hono()
   // Apply organization middleware to all routes
@@ -51,9 +72,11 @@ const app = new Hono()
   // List all available Redis connections for the organization
   .get('/', async (c) => {
     const organizationId = c.get('organizationId')!
-    const [dbConnections, suspended] = await Promise.all([
+    const [dbConnections, suspended, canManage, mayOperate] = await Promise.all([
       redisConnectionRepository.findAll(organizationId),
       suspendedResourceIds(organizationId, 'connection'),
+      isOrgAdmin(c),
+      canOperate(c),
     ])
 
     // Map database connections to API response format
@@ -65,39 +88,49 @@ const app = new Hono()
       prefix: conn.prefix,
       allowSelfSignedCerts: conn.allowSelfSignedCerts,
       enabled: conn.enabled,
-      kind: connectionKind(conn.url),
+      ...connectionKind(conn.url),
       // Paused by the plan's connection limit; reversible from Settings → Billing.
       suspended: suspended.has(conn.id),
     }))
 
-    return c.json({ connections })
+    // Travels with the list so the UI knows what to offer as soon as it can show anything.
+    return c.json({ connections, canManage, canOperate: mayOperate })
   })
 
   // Get a single connection by ID (includes sensitive URL for org admins/owners only)
   .get('/:id', async (c) => {
     const { id } = c.req.param()
     const organizationId = c.get('organizationId')!
-    const user = c.get('user')
 
     const conn = await redisConnectionRepository.findById(id, organizationId)
     if (!conn) {
       return c.json({ error: 'Connection not found' }, 404)
     }
 
-    const canViewSecret = user ? await isOrgAdmin(user.id, organizationId) : false
+    // Only its connector knows the address of a private one.
+    const canViewSecret = !isConnectorRedisUrl(conn.url) && (await isOrgAdmin(c))
+    const suspended = await isResourceSuspended('connection', conn.id)
+    // Last, so nothing can fail between counting the view and showing the URL. HEAD shows nothing.
+    if (canViewSecret && c.req.method !== 'HEAD' && isFirstUrlView(c.get('user')?.id, conn.id)) {
+      describeActivity(c, {
+        action: 'connection.url_viewed',
+        connectionId: conn.id,
+        connectionName: conn.name,
+      })
+    }
 
     return c.json({
       connection: {
         id: conn.id,
         name: conn.name,
-        url: canViewSecret && !isConnectorRedisUrl(conn.url) ? conn.url : null,
-        kind: connectionKind(conn.url),
+        url: canViewSecret ? conn.url : null,
+        ...connectionKind(conn.url),
         isDefault: conn.isDefault,
         environment: conn.environment,
         prefix: conn.prefix,
         allowSelfSignedCerts: conn.allowSelfSignedCerts,
         enabled: conn.enabled,
-        suspended: await isResourceSuspended('connection', conn.id),
+        suspended,
         createdAt: conn.createdAt.toISOString(),
         updatedAt: conn.updatedAt.toISOString(),
       },
@@ -107,6 +140,8 @@ const app = new Hono()
   // Create a new connection for the organization
   .post(
     '/',
+    rejectEnvConnections,
+    adminOnly,
     zValidator(
       'json',
       z.object({
@@ -120,16 +155,6 @@ const app = new Hono()
       })
     ),
     async (c) => {
-      if (shouldUseEnvConnections()) {
-        return c.json(
-          {
-            error:
-              'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
-          },
-          403
-        )
-      }
-
       const body = c.req.valid('json')
       const organizationId = c.get('organizationId')!
 
@@ -177,6 +202,7 @@ const app = new Hono()
         enabled: body.enabled ?? true,
         organizationId,
       })
+      describeActivity(c, { connectionId: conn.id, connectionName: conn.name })
 
       return c.json(
         {
@@ -198,6 +224,8 @@ const app = new Hono()
   // Update an existing connection
   .patch(
     '/:id',
+    rejectEnvConnections,
+    adminOnly,
     zValidator(
       'json',
       z.object({
@@ -211,16 +239,6 @@ const app = new Hono()
       })
     ),
     async (c) => {
-      if (shouldUseEnvConnections()) {
-        return c.json(
-          {
-            error:
-              'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
-          },
-          403
-        )
-      }
-
       const { id } = c.req.param()
       const body = c.req.valid('json')
       const organizationId = c.get('organizationId')!
@@ -229,6 +247,12 @@ const app = new Hono()
       if (!existing) {
         return c.json({ error: 'Connection not found' }, 404)
       }
+      describeActivity(c, {
+        connectionId: id,
+        connectionName: existing.name,
+        targetName: body.name !== undefined && body.name !== existing.name ? body.name : null,
+        detail: { changed: changedFields(body, existing) },
+      })
       if (body.enabled === true && !existing.enabled) {
         await assertCapacity(organizationId, 'connections.enabled')
       }
@@ -296,6 +320,11 @@ const app = new Hono()
         await redisDiscoveredQueueRepository.deleteByConnection(id)
         resetQueueDiscoveryState(id)
       }
+      // The totals of another Redis or prefix would look like a sudden wave of jobs. With only a new
+      // password it is the same data, and rules must not lose their window.
+      if (historySource(conn) !== historySource(existing)) {
+        await alertCheckCursorRepository.deleteByConnection(id)
+      }
       if (
         (body.url !== undefined && body.url !== existing.url) ||
         (body.allowSelfSignedCerts !== undefined &&
@@ -323,17 +352,7 @@ const app = new Hono()
   )
 
   // Delete a connection
-  .delete('/:id', async (c) => {
-    if (shouldUseEnvConnections()) {
-      return c.json(
-        {
-          error:
-            'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
-        },
-        403
-      )
-    }
-
+  .delete('/:id', rejectEnvConnections, adminOnly, async (c) => {
     const { id } = c.req.param()
     const organizationId = c.get('organizationId')!
 
@@ -341,6 +360,7 @@ const app = new Hono()
     if (!existing) {
       return c.json({ error: 'Connection not found' }, 404)
     }
+    describeActivity(c, { connectionId: id, connectionName: existing.name })
 
     const deleteResult = await redisConnectionRepository.deleteIfNoAlertRules(id, organizationId)
     if (deleteResult === 'blocked') {
@@ -369,9 +389,11 @@ const app = new Hono()
   })
 
   // Test a connection URL
-  // Rate limited to prevent SSRF scanning attacks
+  // Dials whatever host it is given, so it is limited to the people who can save
+  // a connection, and rate limited to prevent SSRF scanning attacks
   .post(
     '/test',
+    adminOnly,
     connectionTestRateLimiter,
     zValidator(
       'json',

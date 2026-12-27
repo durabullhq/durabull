@@ -41,7 +41,7 @@ The build disables source maps and telemetry. API traffic is handled by local MS
 - **Email:** production invitation and incident templates in isolated documents.
 - **MCP Apps:** one card per production app view (Apps SDK UI), shown in ChatGPT and Claude host surfaces, light/dark, phone width, plus error/empty/connecting states.
 
-Stories live in `src/stories` and import production components directly. Fixtures live in `src/fixtures`; add invented data there, never copy customer data or load `.env`. Use `satisfies Meta<typeof Component>` and `StoryObj<typeof meta>` for typed args. Add meaningful variants and keep controlled inputs interactive. The global toolbar switches web themes; MCP previews additionally expose the host theme as a control.
+Stories live in `src/stories` and import production components directly. Fixtures live in `src/fixtures`; the records shared with the demo come from `apps/web/src/demo/fixtures.ts`. Add invented data there, never copy customer data or load `.env`. Use `satisfies Meta<typeof Component>` and `StoryObj<typeof meta>` for typed args. Add meaningful variants and keep controlled inputs interactive. The global toolbar switches web themes; MCP previews additionally expose the host theme as a control.
 
 `bun run test` checks component modules, route screens, and MCP view coverage. Infrastructure-only providers and telemetry injections have explicit exclusions in `scripts/check-coverage.ts`; new UI files fail the check until they have stories. `test:browser` renders every indexed story and checks for render errors, missing fixtures, and MCP bridge failures, then exercises MCP job navigation and the assistant handoff.
 

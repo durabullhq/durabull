@@ -1,4 +1,5 @@
 import {
+  canOperateRole,
   type SlackInstallation,
   type SlackInstallationWithOrganization,
   type SlackOrganizationMember,
@@ -32,7 +33,10 @@ export type SlackActorResult =
         | 'suspended'
         | 'not_entitled'
         | 'actions_disabled'
+        | 'read_only_role'
       message: string
+      /** Known when only their role stood in the way. */
+      member?: SlackOrganizationMember
     }
 
 /**
@@ -111,7 +115,23 @@ export async function resolveSlackActor(
       message: `Your seat in ${orgLabel} is paused by its plan's member limit.`,
     }
   }
+  if (options.requireActions && !canOperateRole(member.role)) {
+    return {
+      ok: false,
+      reason: 'read_only_role',
+      member,
+      message: `Your role in ${orgLabel} lets you look but not make changes. Ask an owner or admin if you need to.`,
+    }
+  }
   return { ok: true, member, slackUser }
+}
+
+/** Whether to offer this member buttons that change something. */
+export function mayUseSlackActions(
+  installation: Pick<SlackInstallation, 'actionsEnabled'>,
+  member: Pick<SlackOrganizationMember, 'role'>
+): boolean {
+  return installation.actionsEnabled && canOperateRole(member.role)
 }
 
 export interface SlackDenial {
@@ -125,7 +145,8 @@ export function isMemberDenial(denial: SlackDenial): boolean {
   return (
     denial.reason === 'suspended' ||
     denial.reason === 'not_entitled' ||
-    denial.reason === 'actions_disabled'
+    denial.reason === 'actions_disabled' ||
+    denial.reason === 'read_only_role'
   )
 }
 

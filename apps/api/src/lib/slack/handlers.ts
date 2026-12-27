@@ -12,6 +12,8 @@ import {
   type SlackInstallationWithOrganization,
   slackInstallationRepository,
 } from '@durabull/dal'
+import type { ActivityAction } from '../../activity/catalog'
+import { type ActivityInput, recordActivity } from '../../activity/recorder'
 import { SLACK_ACTIONS, SNOOZE_OPTIONS } from './alert-message'
 import {
   buildIncidentUrls,
@@ -50,7 +52,12 @@ import {
   slackInline,
   slackLink,
 } from './format'
-import { isMemberDenial, resolveSlackActor, resolveSlackUserOrganizations } from './identity'
+import {
+  isMemberDenial,
+  mayUseSlackActions,
+  resolveSlackActor,
+  resolveSlackUserOrganizations,
+} from './identity'
 import {
   findJob,
   findQueueConnections,
@@ -58,6 +65,7 @@ import {
   listUsableConnections,
   retryFailedJob,
   SlackOperationError,
+  SlackRedisTimeoutError,
   setQueuePaused,
 } from './operations'
 import { withSlackToken } from './token'
@@ -351,11 +359,11 @@ async function runCommandForMember(
       case 'alerts': {
         const perOrg = allowed.length > 1 ? 5 : 10
         const blocks: unknown[] = []
-        for (const { installation } of allowed) {
+        for (const { installation, member } of allowed) {
           const { incidents, totalOpen } = await loadOpenIncidents(installation, perOrg)
           blocks.push(
             ...incidentListBlocks(installation.organizationName, incidents, {
-              actionsEnabled: installation.actionsEnabled,
+              actionsEnabled: mayUseSlackActions(installation, member),
               totalOpen,
               alertsUrl: `${appBaseUrl()}/${encodeURIComponent(installation.organizationSlug)}/alerts`,
             })
@@ -376,7 +384,7 @@ async function runCommandForMember(
         const blocks: unknown[] = []
         let lookups = 0
         let failedLookups = 0
-        for (const { installation } of allowed) {
+        for (const { installation, member } of allowed) {
           const connections = await findQueueConnections(
             installation.organizationId,
             queueName,
@@ -387,7 +395,11 @@ async function runCommandForMember(
             try {
               const overview = await getQueueOverview(connection, queueName)
               blocks.push(
-                ...queueBlocks(installation.organizationSlug, overview, installation.actionsEnabled)
+                ...queueBlocks(
+                  installation.organizationSlug,
+                  overview,
+                  mayUseSlackActions(installation, member)
+                )
               )
             } catch (error) {
               failedLookups++
@@ -591,12 +603,33 @@ export interface ActionResult {
   text: string
 }
 
-/** Filled in by an action as it learns who and which organization it is for (analytics only). */
+/** Filled in by an action as it learns who and which organization it is for. */
 interface ActionContext {
   organizationId?: string
   userId?: string
   /** Why an action was refused, as a fixed label. */
   reason?: string
+  /** What the organization's activity log says about it, once the person is known. */
+  activity?: ActivityInput
+  /** The change itself happened, whatever goes wrong in Slack afterwards. */
+  done?: boolean
+}
+
+const INCIDENT_ACTIVITY: Record<IncidentActionKind, ActivityAction> = {
+  acknowledge: 'alert.incident_acknowledged',
+  unacknowledge: 'alert.incident_unacknowledged',
+  resolve: 'alert.incident_resolved',
+  retry: 'job.retried',
+  snooze: 'alert.rule_snoozed',
+}
+
+function recordActionActivity(context: ActionContext): void {
+  const { activity, done, reason } = context
+  if (!activity) return
+  const refused = reason === 'read_only_role'
+  // Anything else, such as "already resolved", changed nothing and was explained to the person.
+  if (!done && !refused && reason !== 'error' && reason !== 'timeout') return
+  recordActivity({ ...activity, outcome: done ? 'success' : refused ? 'refused' : 'failed' })
 }
 
 async function findIncident(
@@ -633,11 +666,23 @@ export async function performIncidentAction(
   const { installation, event } = found
   context.organizationId = installation.organizationId
   const actor = await resolveSlackActor(installation, input.slackUserId, { requireActions: true })
+  const activityFor = (member: { userId: string; name: string }): ActivityInput => ({
+    organizationId: installation.organizationId,
+    source: 'slack',
+    actor: { id: member.userId, name: member.name },
+    action: INCIDENT_ACTIVITY[input.kind],
+    connectionId: event.connectionId,
+    queueName: event.queueName,
+    targetId: event.id,
+  })
   if (!actor.ok) {
     context.reason = actor.reason
+    if (actor.member) context.activity = activityFor(actor.member)
     return { ok: false, text: actor.message }
   }
   const { member } = actor
+  const activity = activityFor(member)
+  context.activity = activity
   context.userId = member.userId
   const orgId = installation.organizationId
 
@@ -653,6 +698,7 @@ export async function performIncidentAction(
               : 'This incident is already acknowledged.',
         }
       }
+      context.done = true
       await syncSlackAlertMessages({ alertEventIds: [event.id] })
       return { ok: true, text: 'Incident acknowledged.' }
     }
@@ -660,6 +706,7 @@ export async function performIncidentAction(
       const updated = await alertEventRepository.unacknowledge(event.id, orgId)
       if (!updated)
         return { ok: false, text: 'Only acknowledged, open incidents can be unacknowledged.' }
+      context.done = true
       await syncSlackAlertMessages({ alertEventIds: [event.id] })
       return { ok: true, text: 'Acknowledgement cleared.' }
     }
@@ -669,6 +716,7 @@ export async function performIncidentAction(
       }
       const updated = await alertEventRepository.resolve(event.id, orgId, 'manual', member.userId)
       if (!updated) return { ok: false, text: 'This incident is already resolved.' }
+      context.done = true
       await syncSlackAlertMessages({ alertEventIds: [event.id] })
       return { ok: true, text: 'Incident resolved.' }
     }
@@ -678,7 +726,10 @@ export async function performIncidentAction(
       const rule = await alertRuleRepository.findById(event.alertRuleId, orgId)
       if (!rule) return { ok: false, text: 'The alert rule for this incident no longer exists.' }
       const until = new Date(Date.now() + option.minutes * 60_000)
+      activity.targetId = rule.id
+      activity.targetName = rule.name
       await alertRuleRepository.setMutedUntil(rule.id, orgId, until)
+      context.done = true
       await refreshSlackAlertMessages(event, {
         note: `:zzz: *${escapeSlackText(member.name || member.email)}* snoozed *${slackInline(rule.name, 100)}* for ${option.label}, until ${slackDate(until, '{date_short_pretty} {time}')}. Open incidents stay open.`,
       })
@@ -689,13 +740,16 @@ export async function performIncidentAction(
         return { ok: false, text: 'Only job-failed incidents have a job to retry.' }
       const jobId = jobIdFromEventContext(event.context)
       if (!jobId) return { ok: false, text: 'This incident does not reference a job.' }
+      activity.targetId = jobId
       try {
         await retryFailedJob(orgId, {
           connectionId: event.connectionId,
           queueName: event.queueName,
           jobId,
         })
+        context.done = true
       } catch (error) {
+        if (error instanceof SlackRedisTimeoutError) context.reason = 'timeout'
         if (error instanceof SlackOperationError) return { ok: false, text: error.message }
         throw error
       }
@@ -730,6 +784,17 @@ async function performQueueAction(
     if (!connection) continue
     context.organizationId = installation.organizationId
     const actor = await resolveSlackActor(installation, input.slackUserId, { requireActions: true })
+    if (actor.member) {
+      context.activity = {
+        organizationId: installation.organizationId,
+        source: 'slack',
+        actor: { id: actor.member.userId, name: actor.member.name },
+        action: input.paused ? 'queue.paused' : 'queue.resumed',
+        connectionId,
+        connectionName: connection.name,
+        queueName,
+      }
+    }
     if (!actor.ok) {
       context.reason = actor.reason
       return { ok: false, text: actor.message }
@@ -741,6 +806,7 @@ async function performQueueAction(
         queueName,
         paused: input.paused,
       })
+      context.done = true
       return {
         ok: true,
         text: `${queueName} ${input.paused ? 'paused' : 'resumed'}.`,
@@ -766,6 +832,7 @@ async function performQueueAction(
         ],
       }
     } catch (error) {
+      if (error instanceof SlackRedisTimeoutError) context.reason = 'timeout'
       if (error instanceof SlackOperationError) return { ok: false, text: error.message }
       throw error
     }
@@ -875,6 +942,7 @@ export async function handleBlockActions(payload: SlackBlockActionsPayload): Pro
       }
     }
     if (!result) continue
+    recordActionActivity(context)
     recordSlackEvent(
       AnalyticsEvents.SLACK_ACTION_PERFORMED,
       { ...slack, organizationId: context.organizationId, userId: context.userId },
@@ -990,7 +1058,7 @@ export async function publishHomeTab(
   if (!tokenInstallation) return
 
   const orgs = await Promise.all(
-    allowed.map(async ({ installation }) => {
+    allowed.map(async ({ installation, member }) => {
       const [status, open] = await Promise.all([
         loadOrganizationStatus(installation),
         loadOpenIncidents(installation, 5),
@@ -999,7 +1067,7 @@ export async function publishHomeTab(
         status,
         incidents: open.incidents,
         totalOpen: open.totalOpen,
-        actionsEnabled: installation.actionsEnabled,
+        actionsEnabled: mayUseSlackActions(installation, member),
       }
     })
   )
@@ -1278,6 +1346,13 @@ export async function handleAppUninstalled(
   if (revoked.length === 0) return
   console.info('[slack] Workspace access removed', { teamId, reason, count: revoked.length })
   for (const organizationId of revoked) {
+    // Slack does not say who removed the app.
+    recordActivity({
+      organizationId,
+      source: 'slack',
+      actor: null,
+      action: 'integration.slack_disconnected',
+    })
     recordSlackEvent(
       AnalyticsEvents.SLACK_UNINSTALLED_FROM_SLACK,
       { organizationId },

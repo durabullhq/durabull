@@ -1,5 +1,15 @@
 // Relations (consolidated to avoid circular dependencies)
 
+// Activity log schema exports
+export {
+  type ActivityDetail,
+  type ActivityOutcome,
+  type ActivitySource,
+  activityOutcomes,
+  activitySources,
+  organizationActivity,
+} from './activity/schema'
+export type { NewOrganizationActivity, OrganizationActivity } from './activity/types'
 // Alert Check Cursor schema exports
 export { alertCheckCursor } from './alert-check-cursor/schema'
 export type { AlertCheckCursor, NewAlertCheckCursor } from './alert-check-cursor/types'
@@ -18,11 +28,15 @@ export {
   type AlertDestinationType,
   type AlertEmailDestinationConfig,
   type AlertLinearDestinationConfig,
+  type AlertPagerDutyDestinationConfig,
   type AlertSlackDestinationConfig,
   alertDestination,
   alertDestinationTypes,
   alertWebhookDestination,
   type SlackMentionMode,
+  isPagerDutyRegion,
+  type PagerDutyRegion,
+  pagerDutyRegions,
   slackMentionModes,
 } from './alert-destination/schema'
 export type {
@@ -148,6 +162,8 @@ export type {
   NewOrganization,
   Organization,
 } from './organization/types'
+export { queueHistory } from './queue-history/schema'
+export type { NewQueueHistoryRow, QueueHistoryRow } from './queue-history/types'
 // Redis Connection schema exports
 export {
   type ConnectionEnvironment,
@@ -196,3 +212,4 @@ export type { NewUser, User } from './user/types'
 export { type Theme, ThemeValues } from './user-settings/enums'
 export { userSettings } from './user-settings/schema'
 export type { NewUserSettings, UserSettings } from './user-settings/types'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './weekly-email/schema'

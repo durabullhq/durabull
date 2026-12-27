@@ -21,6 +21,10 @@ const { routeState, topBarState, navigateMock, removeMutateMock, trackEventMock 
   })
 )
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/">{children}</a>,
   createFileRoute: () => (options: unknown) => ({
@@ -146,6 +150,23 @@ describe('job detail scheduled removal', () => {
     navigateMock.mockReset()
     removeMutateMock.mockReset()
     trackEventMock.mockReset()
+  })
+
+  it.each([
+    [false],
+    [undefined],
+  ])('offers no way to change the job when canOperate is %s', (canOperate) => {
+    access.canOperate = canOperate
+    try {
+      const Component = Route.options.component as () => React.ReactNode
+      render(<Component />)
+      render(<div>{topBarState.config?.actions}</div>)
+      for (const name of [/remove/i, /retry/i, /edit payload/i, /run again|re-?run|promote/i]) {
+        expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+      }
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('routes scheduled job removal through scheduler stop after confirmation', async () => {

@@ -7,11 +7,14 @@ import { ArrowUpRight, Check, CircleAlert, Eye, EyeOff, Github, Loader2 } from '
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { GoogleIcon } from '@/components/auth-layout'
+import { useConnection } from '@/components/connection-provider'
 import { ConnectorSetup } from '@/components/connections/connector-setup'
 import {
   type RedisNetwork,
   RedisNetworkChoice,
 } from '@/components/connections/redis-network-choice'
+import { DemoLink } from '@/components/demo-link'
+import { OutboundAddresses } from '@/components/outbound-addresses'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -28,6 +31,7 @@ import {
   useTestConnection,
 } from '@/hooks/use-connections'
 import { useCreatePrivateConnection, useRefreshConnections } from '@/hooks/use-connector'
+import { useEntitlement } from '@/hooks/use-entitlement'
 import {
   type MemberRole,
   useActiveOrganization,
@@ -35,6 +39,7 @@ import {
   useOrganizationInvitations,
   useOrganizationMembers,
 } from '@/hooks/use-organization'
+import { ASSIGNABLE_ROLES, memberRoleInfo } from '@/lib/member-roles'
 import { cn } from '@/lib/utils'
 
 interface OrganizationOnboardingProps {
@@ -71,6 +76,11 @@ const socialProviders: Array<{
   { id: 'github', name: 'GitHub', icon: Github },
 ]
 
+/** The role most teammates need comes first. */
+const ONBOARDING_ROLES = [...ASSIGNABLE_ROLES].sort(
+  (a, b) => Number(b.value === 'member') - Number(a.value === 'member')
+)
+
 /**
  * First-run flow for a workspace with no Redis connection. Connecting Redis is
  * the one required step and leads the page; on a hosted workspace two optional
@@ -84,11 +94,18 @@ export function OrganizationOnboarding({
   onConnectorSetup,
 }: OrganizationOnboardingProps) {
   const { envConnections, isAuthless } = useAppMode()
+  const { canManage: canManageConnections } = useConnection()
   const { user } = useAuth()
   const { data: activeOrg } = useActiveOrganization()
-  const { data: members = [], isLoading: membersLoading } = useOrganizationMembers()
+  const {
+    data: members = [],
+    isLoading: membersLoading,
+    isError: membersFailed,
+  } = useOrganizationMembers()
   const { data: invitations = [], isLoading: invitationsLoading } = useOrganizationInvitations()
   const inviteMember = useInviteMember()
+  const entitlement = useEntitlement()
+  const canInviteViewers = entitlement.isKnown && entitlement.can('members.viewer_role')
 
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<MemberRole>('member')
@@ -185,6 +202,7 @@ export function OrganizationOnboarding({
     }
   }
 
+  const askAdmin = !envConnections && canManageConnections === false
   // Steps are numbered only when there is more than one of them.
   const numbered = !isAuthless
 
@@ -193,7 +211,8 @@ export function OrganizationOnboarding({
       {isAuthless ? null : (
         <p className="text-[13px] leading-5 text-muted-foreground">
           <span className="font-medium text-foreground">{organizationName}</span> needs one thing
-          before it can show queues: a Redis connection. The other steps can wait.
+          before it can show queues: a Redis connection.
+          {askAdmin ? null : ' The other steps can wait.'}
         </p>
       )}
 
@@ -201,10 +220,14 @@ export function OrganizationOnboarding({
         <StepHeader number={numbered ? 1 : undefined} title="Connect a Redis instance" />
         {envConnections ? (
           <EnvConnectionGuide orgSlug={orgSlug} />
+        ) : askAdmin ? (
+          <AskAdminToConnect orgSlug={orgSlug} />
         ) : (
           <ConnectRedisForm local={isAuthless} onConnectorSetup={onConnectorSetup} />
         )}
       </Panel>
+
+      <DemoLink orgSlug={orgSlug} surface="onboarding" />
 
       {isAuthless ? null : (
         <>
@@ -244,8 +267,14 @@ export function OrganizationOnboarding({
                           value={inviteRole}
                           onChange={(event) => setInviteRole(event.target.value as MemberRole)}
                         >
-                          <option value="member">Member</option>
-                          <option value="admin">Admin</option>
+                          {/* The team page explains the plan when it does not include viewers. */}
+                          {ONBOARDING_ROLES.filter(
+                            (role) => role.value !== 'viewer' || canInviteViewers
+                          ).map((role) => (
+                            <option key={role.value} value={role.value} title={role.description}>
+                              {role.label}
+                            </option>
+                          ))}
                         </Select>
                       </div>
                       <Button
@@ -261,6 +290,10 @@ export function OrganizationOnboarding({
                       </Button>
                     </div>
                   </div>
+
+                  <p className="text-xs text-muted-foreground">
+                    {memberRoleInfo(inviteRole).description}.
+                  </p>
 
                   {inviteSuccess ? (
                     <p className="flex items-center gap-1.5 text-[13px] leading-5 text-status-success">
@@ -279,7 +312,9 @@ export function OrganizationOnboarding({
                 <p className="text-[13px] leading-5 text-muted-foreground">
                   {membersLoading
                     ? 'Loading team permissions…'
-                    : 'Only owners and admins can invite members to this organization.'}{' '}
+                    : membersFailed
+                      ? 'Team permissions could not be loaded.'
+                      : 'Only owners and admins can invite members to this organization.'}{' '}
                   <Link
                     to="/$orgSlug/team"
                     params={{ orgSlug }}
@@ -587,6 +622,7 @@ function ConnectRedisForm({
               </p>
             )}
           </div>
+          <OutboundAddresses />
         </div>
       )}
 
@@ -668,6 +704,23 @@ function ConnectRedisForm({
         </a>
       </div>
     </form>
+  )
+}
+
+/** Members cannot add connections, so they get the next step instead of a form that would fail. */
+function AskAdminToConnect({ orgSlug }: { orgSlug: string }) {
+  return (
+    <div className="space-y-4 p-4" data-testid="onboarding-ask-admin">
+      <p className="text-[13px] leading-5 text-muted-foreground">
+        Only owners and admins can add a Redis connection. Ask one of them to connect the Redis your
+        BullMQ workers use, and your queues will show up here.
+      </p>
+      <Button asChild variant="outline">
+        <Link to="/$orgSlug/team" params={{ orgSlug }}>
+          View team
+        </Link>
+      </Button>
+    </div>
   )
 }
 

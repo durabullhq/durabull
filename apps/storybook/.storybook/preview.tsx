@@ -3,10 +3,12 @@ import { CatalogProvider } from '../src/catalog-provider'
 import { controlledStory } from '../src/controlled-story'
 import {
   setBillingScenario,
+  setCanManageOrganization,
   setConnectorFixture,
   setFixtureState,
   setSlackFixture,
   setUpdateAvailable,
+  setViewer,
   startFixtures,
 } from '../src/fixtures/network'
 import { setSignedIn } from '../src/mocks/auth'
@@ -28,6 +30,8 @@ const preview: Preview = {
       setFixtureState(parameters.fixtureState ?? 'ready')
       setUpdateAvailable(parameters.updateAvailable === true)
       setBillingScenario(parameters.billingScenario ?? 'team')
+      setCanManageOrganization(parameters.canManageOrganization ?? true)
+      setViewer(parameters.viewer === true)
       setSlackFixture(parameters.slackFixture ?? 'connected')
       setConnectorFixture(parameters.connectorFixture ?? 'off')
       setSignedIn(parameters.signedIn !== false)

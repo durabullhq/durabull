@@ -10,7 +10,6 @@ import {
   billingRepository,
   closeDb,
   getDb,
-  member,
   organization,
   redisConnection,
   redisConnectionRepository,
@@ -23,6 +22,7 @@ import { CONNECTOR_REDIS_URL } from '@durabull/utils/connector-url'
 import { createApiApp } from '../app'
 import * as entitlements from '../billing/entitlements'
 import { allocateCapacity } from '../billing/suspension'
+import { startConnectorGateway } from '../connector'
 import { connectorHub } from '../connector/hub'
 import { fakeRedis, runConnector, runGateway, until } from '../connector/testing'
 import { __alertMonitorTestUtils } from '../lib/alert-monitor'
@@ -197,18 +197,6 @@ describe('private connections API', () => {
     expect((await redisConnectionRepository.findByIdUnsafe(id))?.url).toBe(CONNECTOR_REDIS_URL)
   })
 
-  it('lets members see the state, but only owners and admins manage tokens', async () => {
-    const { id } = await create()
-    const db = await getDb()
-    await db.update(member).set({ role: 'member' })
-    expect((await call('GET', `/connectors/${id}`)).status).toBe(200)
-    expect((await call('POST', '/connectors', { name: 'Mine' })).status).toBe(403)
-    expect((await call('POST', `/connectors/${id}/rotate`)).status).toBe(403)
-    expect((await call('POST', `/connectors/${id}/revoke`)).status).toBe(403)
-    await db.update(member).set({ role: 'admin' })
-    expect((await call('POST', `/connectors/${id}/rotate`)).status).toBe(200)
-  })
-
   it('does not know connections of another organization', async () => {
     const db = await getDb()
     const now = new Date()
@@ -269,14 +257,59 @@ describe('private connections API', () => {
     expect((await call('POST', '/connectors', { name: 'Second' })).status).toBe(404)
   })
 
+  it('changes nothing for others while the switch is off', async () => {
+    mutableEnv.DURABULL_CONNECTOR_ENABLED = undefined
+    const timers = [spyOn(globalThis, 'setInterval'), spyOn(globalThis, 'setTimeout')]
+    expect(await startConnectorGateway()).toBeNull()
+    for (const timer of timers) {
+      expect(timer).not.toHaveBeenCalled()
+      timer.mockRestore()
+    }
+    expect(connectorHub.size).toBe(0)
+
+    app = (await createApiApp({ enableLogging: false })).app
+    // Before the first request, because no route can be added after it.
+    app.get('/closed/:kind', (c) => {
+      const isPrivate = c.req.param('kind') === 'private'
+      c.set('connectionUrl', isPrivate ? CONNECTOR_REDIS_URL : 'redis://127.0.0.1:6379')
+      throw new Error('Connection is closed.')
+    })
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    const direct = await app.request('/closed/direct')
+    expect([direct.status, await direct.json()]).toEqual([
+      500,
+      {
+        error: 'Internal server error',
+        message: 'An unexpected error occurred while processing this request.',
+      },
+    ])
+    expect(log.mock.calls[0]?.[0]).toBe('[api] Unhandled error:')
+    expect((await app.request('/closed/private')).status).toBe(503)
+    log.mockRestore()
+
+    await call('POST', '/connections', { name: 'Direct', url: 'redis://127.0.0.1:6379' })
+    const { connections } = (await call('GET', '/connections')).json
+    expect(connections).toHaveLength(1)
+    expect(connections[0]).not.toHaveProperty('kind')
+    expect(
+      (await call('GET', `/connections/${connections[0].id}`)).json.connection
+    ).not.toHaveProperty('kind')
+    // The same answer as for an address that never existed.
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const [off, unknown] = [
+        await call(method, '/connectors', method === 'GET' ? undefined : {}),
+        await call(method, '/never-existed', method === 'GET' ? undefined : {}),
+      ]
+      expect([off.status, off.text]).toEqual([unknown.status, unknown.text])
+    }
+  })
+
   it('does not exist while the switch is off', async () => {
     const { id } = await create()
     mutableEnv.DURABULL_CONNECTOR_ENABLED = false
     app = (await createApiApp({ enableLogging: false })).app
-    expect((await call('GET', '/app/config')).json).toMatchObject({
-      connectors: false,
-      connectorsByOrganization: false,
-    })
+    const config = (await call('GET', '/app/config')).json
+    expect(Object.keys(config).filter((key) => key.startsWith('connector'))).toEqual([])
     expect((await call('GET', `/connectors/${id}`)).status).toBe(404)
     expect((await call('POST', '/connectors', { name: 'Private' })).status).toBe(404)
     // A connection from before is unreachable. Nothing is dialled and nothing breaks.

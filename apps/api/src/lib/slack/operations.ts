@@ -20,6 +20,9 @@ export class SlackOperationError extends Error {
   }
 }
 
+/** Redis may still carry the command out later, so it is unknown whether it happened. */
+export class SlackRedisTimeoutError extends SlackOperationError {}
+
 export async function withRedisTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -27,7 +30,7 @@ export async function withRedisTimeout<T>(promise: Promise<T>, label: string): P
       promise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new SlackOperationError(`Redis did not answer in time (${label}).`)),
+          () => reject(new SlackRedisTimeoutError(`Redis did not answer in time (${label}).`)),
           SLACK_REDIS_TIMEOUT_MS
         )
       }),

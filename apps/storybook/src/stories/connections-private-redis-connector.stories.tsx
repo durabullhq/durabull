@@ -94,6 +94,7 @@ export const Unavailable: Story = {
         lastSeenAt: new Date(Date.now() - 12 * 60_000).toISOString(),
       }}
       showRulesLink={false}
+      canManageConnection
     />
   ),
 }

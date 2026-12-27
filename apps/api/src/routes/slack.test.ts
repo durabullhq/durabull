@@ -14,6 +14,7 @@ import {
   getDb,
   member,
   organization,
+  organizationActivity,
   redisConnection,
   slackAlertMessage,
   slackAlertMessageRepository,
@@ -26,6 +27,7 @@ import { setBillingConfigForTests } from '../billing/config'
 import { invalidateEntitlementCache } from '../billing/entitlements'
 import { toBillingHttpError } from '../billing/errors'
 import { dispatchAlertNotification } from '../lib/alert-notifier'
+import { drainBackgroundTasks } from '../lib/background-tasks'
 import { SLACK_ACTIONS } from '../lib/slack/alert-message'
 import { syncSlackAlertMessages } from '../lib/slack/alerts'
 import { clearSlackAnalyticsCache, flushSlackAnalytics } from '../lib/slack/analytics'
@@ -247,6 +249,12 @@ async function seed() {
 const ADA = { id: 'user-ada', email: 'ada@example.com', name: 'Ada Lovelace' }
 const BOB = { id: 'user-bob', email: 'bob@example.com', name: 'Bob Member' }
 let sessionUser = ADA
+
+/** The activity log, oldest first. */
+async function activity() {
+  await drainBackgroundTasks()
+  return (await getDb()).select().from(organizationActivity).orderBy(organizationActivity.id)
+}
 
 async function createApp() {
   const { default: integrationRoutes } = await import('./slack-integration')
@@ -534,6 +542,17 @@ describe('Slack integration', () => {
 
     const acknowledged = await alertEventRepository.findById(event.id, ORG_ID)
     expect(acknowledged?.acknowledgedBy).toBe('user-ada')
+    expect(await activity()).toMatchObject([
+      {
+        organizationId: ORG_ID,
+        source: 'slack',
+        actorId: 'user-ada',
+        actorName: 'Ada Lovelace',
+        action: 'alert.incident_acknowledged',
+        outcome: 'success',
+        connectionId: CONNECTION_ID,
+      },
+    ])
     const update = slack.callsTo('chat.update').at(-1)
     expect(update?.body).toMatchObject({ channel: 'C0ALERTS', ts: message?.messageTs })
     expect(JSON.stringify(update?.body.attachments)).toContain('Acknowledged by *Ada Lovelace*')
@@ -599,6 +618,55 @@ describe('Slack integration', () => {
     expect(String(slack.callsTo('chat.postMessage').at(-1)?.body.text)).toContain(
       'snoozed *Email failures* for 4 hours'
     )
+    // Someone without an account here cannot write into the log.
+    expect((await activity()).map((entry) => [entry.action, entry.outcome])).toEqual([
+      ['alert.rule_snoozed', 'success'],
+    ])
+  })
+
+  it('answers a viewer in Slack but refuses their actions and offers no buttons', async () => {
+    const { event } = await seed()
+    const app = await createApp()
+    await install(app)
+    const db = await getDb()
+    await db.update(member).set({ role: 'viewer' }).where(eq(member.id, 'm-ada'))
+
+    for (const action of [SLACK_ACTIONS.acknowledge, SLACK_ACTIONS.resolve]) {
+      await app.request(
+        interaction({
+          type: 'block_actions',
+          team: { id: 'T0ACME' },
+          user: { id: 'UADA', team_id: 'T0ACME' },
+          container: { type: 'message' },
+          response_url: 'https://hooks.slack.com/actions/T0ACME/9/viewer',
+          actions: [{ action_id: action, value: event.id }],
+        })
+      )
+      await flushSlackBackgroundWork()
+      expect(String(slack.responseUrlPosts.at(-1)?.text)).toContain('look but not make changes')
+    }
+    const untouched = await alertEventRepository.findById(event.id, ORG_ID)
+    expect(untouched).toMatchObject({ status: 'firing', acknowledgedAt: null })
+    expect((await activity()).map((entry) => [entry.actorId, entry.action, entry.outcome])).toEqual(
+      [
+        ['user-ada', 'alert.incident_acknowledged', 'refused'],
+        ['user-ada', 'alert.incident_resolved', 'refused'],
+      ]
+    )
+
+    const form = new URLSearchParams({
+      command: '/durabull',
+      text: 'alerts',
+      team_id: 'T0ACME',
+      user_id: 'UADA',
+      api_app_id: 'A0DURABULL',
+      response_url: 'https://hooks.slack.com/commands/T0ACME/9/viewer',
+    }).toString()
+    await app.request(signed('/api/slack/commands', form, 'application/x-www-form-urlencoded'))
+    await flushSlackBackgroundWork()
+    const reply = JSON.stringify(slack.responseUrlPosts.at(-1)?.blocks)
+    expect(reply).toContain('Job 42 failed in email-send')
+    expect(reply).not.toContain(SLACK_ACTIONS.acknowledge)
   })
 
   it('turns off Slack actions when the organization disables them', async () => {
@@ -793,6 +861,11 @@ describe('Slack integration', () => {
     expect(await slackInstallationRepository.findByOrganization(ORG_ID)).toMatchObject({
       status: 'revoked',
       statusReason: 'app_uninstalled',
+    })
+    expect((await activity()).at(-1)).toMatchObject({
+      source: 'slack',
+      actorId: null,
+      action: 'integration.slack_disconnected',
     })
   })
 

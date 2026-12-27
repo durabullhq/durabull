@@ -50,6 +50,10 @@ const {
   trackEventMock: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/">{children}</a>,
   Outlet: () => null,
@@ -79,6 +83,10 @@ vi.mock('@/components/app-top-bar', () => ({
   useAppTopBar: (config: { actions?: React.ReactNode; left?: React.ReactNode }) => {
     topBarState.config = config
   },
+}))
+
+vi.mock('@/components/analytics/queue-history', () => ({
+  QueueHistory: () => null,
 }))
 
 vi.mock('@/components/add-job-dialog', () => ({
@@ -252,6 +260,20 @@ describe('queue detail scheduled job creation', () => {
       },
       to: '/$orgSlug/c/$connectionId/queues/$queueName/scheduled-jobs/new',
     })
+  })
+
+  it.each([[false], [undefined]])('offers no queue actions when canOperate is %s', (canOperate) => {
+    access.canOperate = canOperate
+    try {
+      const Component = Route.options.component as () => React.ReactNode
+      render(<Component />)
+      render(<div>{topBarState.config?.actions}</div>)
+      for (const name of ['Queue actions', /add job/i, /pause|resume/i, /create the first/i]) {
+        expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+      }
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('opens flow controls from the queue actions menu', async () => {

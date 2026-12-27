@@ -79,6 +79,8 @@ ACL SETUSER durabull on >a-long-password ~bull:* +@all -@admin -@dangerous +info
 - Only a hash of the token is stored. **Replace token** and **Revoke token** in
   **Settings → Connections → Connector** disconnect the old one at once. So does disabling or
   deleting the connection.
+- **Another Redis:** create a new connection instead of changing `REDIS_URL` to a different Redis. Durabull
+  cannot see that change, so it would compare the history and alerts of the two.
 
 ## If it does not work
 

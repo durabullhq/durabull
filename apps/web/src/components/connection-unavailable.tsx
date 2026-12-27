@@ -18,6 +18,7 @@ export function ConnectionUnavailable({
   reason,
   connector,
   showRulesLink,
+  canManageConnection,
 }: {
   orgSlug: string
   connectionId: string
@@ -27,6 +28,8 @@ export function ConnectionUnavailable({
   connector?: Pick<ConnectorStatus, 'state' | 'lastSeenAt'>
   /** False when the alert rules are already what is on screen. */
   showRulesLink: boolean
+  /** Owners and admins may enable the connection again. */
+  canManageConnection: boolean
 }) {
   const { canManageBilling } = useEntitlement()
   const paused = reason === 'paused'
@@ -73,6 +76,12 @@ export function ConnectionUnavailable({
           {paused && !canManageBilling
             ? 'Ask your organization owner to restore it or upgrade.'
             : null}
+          {reason === 'disabled' && !canManageConnection
+            ? 'Ask an organization owner or admin to enable it.'
+            : null}
+          {reason === 'connector' && connector?.state === 'revoked' && !canManageConnection
+            ? 'Only an organization owner or admin can create it.'
+            : null}
         </p>
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
@@ -91,13 +100,13 @@ export function ConnectionUnavailable({
               </Link>
             </Button>
           ) : null
-        ) : (
+        ) : canManageConnection ? (
           <Button asChild size="xs">
             <Link to="/$orgSlug/settings/connections" params={{ orgSlug }}>
               Connection settings
             </Link>
           </Button>
-        )}
+        ) : null}
       </div>
     </div>
   )

@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ServiceAccountsPage } from '@/components/settings/service-accounts-page'
 import { setTestEntitlement } from '@/test/entitlement'
 
-const { useServiceAccountsMock } = vi.hoisted(() => ({
+const { useServiceAccountsMock, mode, team } = vi.hoisted(() => ({
+  mode: { isAuthless: false },
+  team: { members: [{ userId: 'u1', role: 'owner' }] },
   useServiceAccountsMock: vi.fn(),
 }))
 
@@ -12,9 +14,10 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/billing">{children}</a>,
   useParams: () => ({ orgSlug: 'acme' }),
 }))
+vi.mock('@/hooks/use-app-mode', () => ({ useAppMode: () => mode }))
 vi.mock('@/hooks/use-auth', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }))
 vi.mock('@/hooks/use-organization', () => ({
-  useOrganizationMembers: () => ({ data: [{ userId: 'u1', role: 'owner' }] }),
+  useOrganizationMembers: () => ({ data: team.members }),
   useActiveOrganization: () => ({ data: { id: 'org1', slug: 'acme' } }),
 }))
 vi.mock('@/hooks/use-service-accounts', () => {
@@ -42,6 +45,8 @@ const account = {
 
 describe('ServiceAccountsPage', () => {
   beforeEach(() => {
+    mode.isAuthless = false
+    team.members = [{ userId: 'u1', role: 'owner' }]
     useServiceAccountsMock.mockReturnValue({
       data: { serviceAccounts: [account] },
       isLoading: false,
@@ -55,6 +60,19 @@ describe('ServiceAccountsPage', () => {
     expect(screen.getByRole('button', { name: /New service account/ })).toBeEnabled()
     expect(screen.getByTestId('capacity-count')).toHaveTextContent('1 of 5')
     expect(screen.queryByTestId('service-accounts-plan-locked')).not.toBeInTheDocument()
+  })
+
+  it('lets the local user manage accounts when there is no member list', () => {
+    mode.isAuthless = true
+    team.members = []
+    render(<ServiceAccountsPage />)
+    expect(screen.getByRole('button', { name: /New service account/ })).toBeInTheDocument()
+  })
+
+  it('hides management from members', () => {
+    team.members = [{ userId: 'u1', role: 'member' }]
+    render(<ServiceAccountsPage />)
+    expect(screen.queryByRole('button', { name: /New service account/ })).not.toBeInTheDocument()
   })
 
   it('marks accounts locked and hides creation when the plan does not include them', () => {

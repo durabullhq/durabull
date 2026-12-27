@@ -22,6 +22,8 @@ const {
   acknowledgeEventMutateAsyncMock: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
     children,
@@ -46,6 +48,7 @@ vi.mock('@/components/app-top-bar', () => ({
 
 vi.mock('@/components/connection-provider', () => ({
   useConnection: () => ({
+    ...access,
     connections: [
       { id: 'conn-1', name: 'Primary Redis' },
       { id: 'conn-2', name: 'Analytics Redis' },
@@ -212,6 +215,23 @@ describe('OrgAlertsFeed', () => {
     expect(toastSuccessMock).toHaveBeenCalledWith('Incident acknowledged', {
       description: 'The alert event is now marked as being handled.',
     })
+  })
+
+  it.each([
+    [false],
+    [undefined],
+  ])('offers no incident actions when canOperate is %s', async (canOperate) => {
+    access.canOperate = canOperate
+    try {
+      render(<OrgAlertsFeed orgSlug="acme" status="open" onFiltersChange={vi.fn()} />)
+      for (const menu of screen.queryAllByRole('button', { name: 'Incident actions' })) {
+        await userEvent.click(menu)
+        expect(screen.queryByRole('menuitem', { name: /resolve|acknowledge/i })).toBeNull()
+        await userEvent.keyboard('{Escape}')
+      }
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('resolves incidents through the org-scoped mutation', async () => {

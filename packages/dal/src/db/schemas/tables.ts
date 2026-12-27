@@ -3,6 +3,8 @@
  * This file exists to avoid circular dependencies in the relations definition.
  */
 
+// Activity log schema tables
+export { organizationActivity } from './activity/schema'
 // Alert schema tables
 export { alertCheckCursor } from './alert-check-cursor/schema'
 export { alertDelivery } from './alert-delivery/schema'
@@ -37,6 +39,7 @@ export {
 export { oauthAccessToken, oauthApplication, oauthConsent } from './oauth-mcp/schema'
 // Organization schema tables
 export { invitation, member, organization } from './organization/schema'
+export { queueHistory } from './queue-history/schema'
 // Redis Connection schema tables
 export { connectionEnvironments, redisConnection } from './redis-connection/schema'
 export { connectorInstance, redisConnector } from './redis-connector/schema'
@@ -51,3 +54,4 @@ export { telemetryInstallation } from './telemetry-installation/schema'
 export { user } from './user/schema'
 // User settings schema tables
 export { userSettings } from './user-settings/schema'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './weekly-email/schema'

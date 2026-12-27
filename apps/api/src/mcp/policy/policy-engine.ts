@@ -1,8 +1,10 @@
-import { mcpPolicyRepository } from '@durabull/dal'
-import { getMcpToolRequiredScopes, MCP_APP_URI } from '@durabull/mcp'
+import { canOperateRole, mcpPolicyRepository } from '@durabull/dal'
+import { getMcpToolRequiredScopes, MCP_APP_URI, MCP_WRITE_TOOL_NAMES } from '@durabull/mcp'
 
 import type { McpSession } from '../auth/mcp-session-middleware'
 import type { McpPolicyDecision, McpPrincipal, McpToolCallRequest } from './types'
+
+const WRITE_TOOLS = new Set(MCP_WRITE_TOOL_NAMES)
 
 function parseScopes(scopeString: string): string[] {
   return scopeString
@@ -43,6 +45,9 @@ function deny(
 ): McpPolicyDecision {
   return { ...base, effectiveScopes: [], granted: false, denialReason }
 }
+
+/** The user's organization role may read but not change anything, whatever the token allows. */
+export const READ_ONLY_ROLE_DENIAL = 'read_only_role'
 
 export async function evaluateMcpToolPolicy(input: {
   correlationId: string
@@ -87,12 +92,17 @@ export async function evaluateMcpToolPolicy(input: {
 
   if (input.principal.type === 'delegated_user') {
     if (input.call.connectionId) {
-      const canAccess = await mcpPolicyRepository.canDelegatedUserAccessConnection(
+      const role = await mcpPolicyRepository.findDelegatedUserConnectionRole(
         input.principal.userId,
         input.call.connectionId
       )
-      if (!canAccess) {
+      if (role === null) {
         return deny({ ...base, organizationId: null }, 'connection_out_of_scope')
+      }
+      // Read on every call, so a role change also applies to tokens already issued.
+      // Every write tool names a connection; without one it has nothing to act on.
+      if (WRITE_TOOLS.has(input.call.toolName) && !canOperateRole(role)) {
+        return deny(base, READ_ONLY_ROLE_DENIAL)
       }
     }
 

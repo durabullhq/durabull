@@ -12,7 +12,8 @@ instances before using it with production workloads.
 - Terminate HTTPS at your reverse proxy or load balancer.
 - Set `APP_BASE_URL` and `VITE_PUBLIC_APP_URL` to the public app origin.
 - Generate and preserve `DURABULL_REDIS_URL_ENCRYPTION_KEY` using `openssl rand -hex 32`.
-- Set a separate `DURABULL_SECRET_ENCRYPTION_KEY` for Slack and Linear tokens or webhook signing secrets.
+- Set a separate `DURABULL_SECRET_ENCRYPTION_KEY` for Slack and Linear tokens,
+  PagerDuty integration keys or webhook signing secrets.
 - If you enable the [Slack App](/documentation/integrations/slack), keep `SLACK_SIGNING_SECRET`
   private (it authenticates every Slack request), set `SLACK_APP_ID`, and connect only workspaces
   whose administrators you trust: Slack actions run as the Durabull member whose email matches the
@@ -60,6 +61,13 @@ Enable `TRUST_PROXY=true` only if a trusted proxy replaces forwarding headers an
 to the upstream is restricted. Without trusted forwarding headers, anonymous callers can share
 a fallback rate-limit key. Durabull Cloud enables proxy trust automatically.
 
+### Activity log
+
+Owners and admins can see [who changed what](/documentation/workflows/activity-log) in **Settings →
+Activity**. Entries hold names, ids and counts, never job data, Redis URLs, tokens or IP addresses.
+The log is a table in the application database: someone with write access to that database can change
+it, so export it if you need a copy they cannot reach.
+
 ### MCP
 
 MCP adds OAuth bearer validation, resource binding, per-operation scopes, and organization checks.
@@ -71,7 +79,9 @@ write scopes must be requested explicitly.
   The [MCP guide](/documentation/integrations/mcp-server#safety-controls) lists the heavy tools.
 - **Output redaction:** sensitive keys, Redis URLs, and token patterns are sanitized.
 - **Audit:** tool and resource calls write `mcp_audit_event` rows on a best-effort basis. Records
-  can be dropped under backpressure; transport auth failures are not included.
+  can be dropped when 1,000 are waiting, or 400 of one organization; reads and denied calls may use only
+  750 and 250 of those places. Transport auth failures are not included. Changes appear in the activity
+  log, which also shows how many could not be written, unless Durabull restarted meanwhile.
 - **Logs:** `mcp_telemetry` JSON records policy denies, rate limits, and tool outcomes. Monitor
   HTTP access logs for transport auth failures.
 

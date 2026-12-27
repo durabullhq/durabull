@@ -1,0 +1,120 @@
+---
+title: PagerDuty Integration
+description: Page your on-call engineer from Durabull alerts and close the PagerDuty incident when the alert resolves.
+---
+
+A PagerDuty destination opens an incident on one of your PagerDuty services when an alert fires,
+and resolves it when the alert is resolved in Durabull. It uses the PagerDuty Events API v2 and
+needs only an integration key, no PagerDuty login.
+
+On Durabull Cloud, PagerDuty alerts are part of the Team, Business and Enterprise plans. They are
+always available when you self-host or use the desktop app.
+
+## Setup
+
+In PagerDuty:
+
+1. Open **Services → Service Directory** and choose the service that should page.
+2. On its **Integrations** tab, add an integration of the type **Events API V2**.
+3. Open the new integration and copy its **Integration Key** (32 characters).
+
+In Durabull:
+
+1. Open **Settings → Alert destinations** and choose **Add destination → PagerDuty**.
+2. Paste the integration key and choose the **Service region**. Choose EU if your PagerDuty address
+   ends in `.eu.pagerduty.com`, otherwise US.
+3. Use **Test**. It opens a low-severity incident and closes it right away. Depending on the
+   service's urgency settings, PagerDuty may still notify someone. Durabull only learns that PagerDuty
+   accepted the test, so check that the incident appeared on the right service.
+4. Select the destination in your alert rules under **Saved destinations**.
+
+Self-hosted instances need `DURABULL_SECRET_ENCRYPTION_KEY` to store the key, and outbound HTTPS to
+`events.pagerduty.com` or `events.eu.pagerduty.com`. See
+[Environment Variables](/documentation/getting-started/environment-variables).
+
+## Incidents
+
+Each Durabull incident has one PagerDuty deduplication key, `durabull-<incident id>`. Retries repeat
+it, so they never open a second PagerDuty incident. When the same rule fires again after it was
+resolved, that is a new incident with a new key.
+
+| Alert condition | PagerDuty severity |
+| --- | --- |
+| Redis health, queue stalled, workers missing | `critical` |
+| Failure threshold, failure rate, failed job, backlog, scheduled job missed | `error` |
+| Test | `info` |
+
+### Failed-job rules
+
+A failed-job rule opens one alert per failed job. To keep PagerDuty usable, only some of them page:
+
+- Jobs that failed before the rule was created, or before PagerDuty was added to it, do not page.
+- Each time Durabull checks the queues, a rule pages for up to 5 newly failed jobs per PagerDuty
+  destination. If more failed, the rest share one incident such as "95 more jobs failed in
+  email-send". It says "At least" when the check stopped at the rule's limit of failed jobs per poll.
+  That incident is closed once all alerts in it are resolved.
+
+Every failed job is still listed under **Alerts**, and other destinations still get all of them. The
+alert event details show **Not paged** with the reason, and **Page now** sends the page anyway.
+
+### Rules for many queues
+
+When a rule fires for many queues at once, the first three get their own page and one more page names
+the others. That page stays open until every queue it stands for has recovered. If the queue that
+carries it recovers before PagerDuty accepted the page, or PagerDuty rejects it, Durabull pages for
+the remaining ones on their own, up to three per check.
+
+If that page arrived but another destination missed the message, the other queues are announced again
+there. In PagerDuty the page still stands for them, so their alert event details show **Not paged**
+with that reason. **Page now** pages for one of them on its own.
+
+### Closing incidents
+
+Durabull closes the PagerDuty incident whenever its own incident is resolved: by hand, automatically,
+or because the rule was edited, disabled or deleted. This also works after the destination was
+changed or removed, or your plan no longer includes PagerDuty, because Durabull uses the key the
+incident was opened with.
+
+Deleting an organization deletes its alerts at once and closes nothing in PagerDuty. Resolve open
+incidents first.
+
+Acknowledging or resolving in PagerDuty does not change the incident in Durabull. An alert rule that
+is paused by a plan limit is not evaluated, so its open incidents stay open until you resolve them.
+
+## What Durabull sends
+
+- the alert summary, with the connection name in front
+- the rule, connection and queue name, the numbers behind the alert, and the job ID for a failed job
+- the time it fired, and links to the alert and the queue or job in Durabull
+
+Durabull does not send Redis URLs, job data, or a failed job's error message. Open the link to see
+the error in Durabull. The integration key is encrypted at rest and never shown again. To replace it,
+edit the destination; leave the field blank to keep the saved key.
+
+## Failures and retries
+
+- **Timeouts and PagerDuty errors (HTTP 5xx)** are retried with growing pauses, from 30 seconds up
+  to an hour, for up to 7 days while the alert is firing. Pressing
+  **Retry** starts a new 7 days, also when the alert is older.
+- **Rate limits (HTTP 429)** are retried after at least two minutes.
+- **A rejected key (HTTP 400)** is not retried. The reason is shown under **Deliveries** in the alert
+  event details. Fix the destination, then choose **Retry** there.
+- **Closing an incident** is retried for about a day. If it still fails, or PagerDuty rejects it, the
+  alert event details say so and you need to resolve the incident in PagerDuty.
+
+If you change the key or region while a page is being retried, the next attempt uses the new one.
+An unclear earlier attempt may have opened an incident under the old key; it is closed together with
+the alert.
+
+When you delete an alert rule, its history is deleted once its incidents are closed. If PagerDuty
+refuses to close one, there is no place left in Durabull to show that, only a line in the server log.
+Check PagerDuty after deleting a rule with open incidents, above all if you also changed the key there.
+
+If you regenerate the integration key in PagerDuty while an incident is open, PagerDuty ignores the
+old key, so resolve that incident in PagerDuty yourself.
+
+## Related Docs
+
+- [Slack App](/documentation/integrations/slack)
+- [Webhook Notifications](/documentation/integrations/webhooks)
+- [Redis Health Alerts](/documentation/workflows/redis-health-alerts)

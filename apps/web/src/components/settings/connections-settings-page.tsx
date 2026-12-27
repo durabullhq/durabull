@@ -1,6 +1,5 @@
 import { trackEvent } from '@durabull/analytics/browser'
 import { AnalyticsEvents } from '@durabull/analytics/events'
-import { isOwnerOrAdminRole } from '@durabull/utils/roles'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import {
   CircleAlert,
@@ -14,6 +13,7 @@ import {
   Plus,
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { toast } from 'sonner'
 import {
   BillingLink,
   CapacityCount,
@@ -27,7 +27,13 @@ import {
   type RedisNetwork,
   RedisNetworkChoice,
 } from '@/components/connections/redis-network-choice'
-import { CopyButton, SettingsPage, useSettingsTopBar } from '@/components/settings/settings-layout'
+import { OutboundAddresses } from '@/components/outbound-addresses'
+import {
+  AdminActions,
+  CopyButton,
+  SettingsPage,
+  useSettingsTopBar,
+} from '@/components/settings/settings-layout'
 import { StatusIndicator } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -61,7 +67,6 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useAppMode } from '@/hooks/use-app-mode'
-import { useAuth } from '@/hooks/use-auth'
 import {
   useConnectionDetail,
   useConnectionQueueDiscoveryStatus,
@@ -74,7 +79,6 @@ import {
 } from '@/hooks/use-connections'
 import { useCreatePrivateConnection, useRefreshConnections } from '@/hooks/use-connector'
 import { useEntitlement } from '@/hooks/use-entitlement'
-import { useOrganizationMembers } from '@/hooks/use-organization'
 import { ApiError, isPlanDenial } from '@/lib/api'
 import { limitDenial } from '@/lib/billing'
 import { cn } from '@/lib/utils'
@@ -88,7 +92,7 @@ interface RedisConnection {
   environment: ConnectionEnvironment | null
   prefix: string
   /** `connector`: in a private network, reached through the customer's connector. */
-  kind?: 'direct' | 'connector'
+  kind?: 'connector'
   enabled?: boolean
   /** Paused by the organization's plan connection limit. */
   suspended?: boolean
@@ -131,12 +135,11 @@ export function ConnectionsSettingsPage({
 }: {
   createFromSearch?: boolean
 }) {
-  const { envConnections, isAuthless, connectors } = useAppMode()
-  const { connections, isLoading, error } = useConnection()
-  const { user } = useAuth()
-  const { data: members } = useOrganizationMembers()
-  const currentMembership = members?.find((m) => m.userId === user?.id)
-  const canViewSecrets = isAuthless || isOwnerOrAdminRole(currentMembership?.role)
+  const { envConnections, connectors } = useAppMode()
+  const { connections, canManage, error } = useConnection()
+  // Unknown role and unknown list are the same state: nothing has loaded yet.
+  const isLoading = canManage === undefined
+  const canEdit = canManage === true && !envConnections
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
   // A new dialog for every connection, so the token of the last one is never shown again.
   const [createDialogKey, setCreateDialogKey] = useState(0)
@@ -151,18 +154,18 @@ export function ConnectionsSettingsPage({
       limitDenial('connections.enabled', current)
       return
     }
-    setCreateDialogKey((key) => key + 1)
+    if (connectors) setCreateDialogKey((key) => key + 1)
     setCreateDialogOpen(true)
-  }, [entitlement])
+  }, [entitlement, connectors])
   const mobileActions = useMemo(
     () =>
-      !envConnections ? (
+      canEdit ? (
         <DropdownMenuItem onClick={openCreateDialog}>
           <Plus className="mr-2 h-4 w-4" />
           Add connection
         </DropdownMenuItem>
       ) : undefined,
-    [envConnections, openCreateDialog]
+    [canEdit, openCreateDialog]
   )
 
   useSettingsTopBar('Connections', { mobileActions })
@@ -176,7 +179,7 @@ export function ConnectionsSettingsPage({
   // cannot be saved. Closing the form ends the link's effect.
   const [createLinkDismissed, setCreateLinkDismissed] = useState(false)
   const createLinkActive =
-    createFromSearch && !envConnections && !createLinkDismissed && !entitlement.isLoading
+    createFromSearch && canEdit && !createLinkDismissed && !entitlement.isLoading
   const linkAtLimit = createLinkActive && entitlement.capacity('connections.enabled').atLimit
   const createFormOpen = createDialogOpen || (createLinkActive && !linkAtLimit)
   const setCreateFormOpen = (open: boolean) => {
@@ -222,13 +225,15 @@ export function ConnectionsSettingsPage({
     .join(' · ')
 
   const addButton = !envConnections ? (
-    <div className="flex items-center gap-3">
-      <CapacityCount limit="connections.enabled" />
-      <Button onClick={openCreateDialog} size="xs" data-testid="add-connection-button">
-        <Plus className="h-3.5 w-3.5" aria-hidden />
-        Add connection
-      </Button>
-    </div>
+    <AdminActions canManage={canManage} note="Only owners and admins can change connections.">
+      <div className="flex items-center gap-3">
+        <CapacityCount limit="connections.enabled" />
+        <Button onClick={openCreateDialog} size="xs" data-testid="add-connection-button">
+          <Plus className="h-3.5 w-3.5" aria-hidden />
+          Add connection
+        </Button>
+      </div>
+    </AdminActions>
   ) : null
   const hasConnections = connections.length > 0
 
@@ -263,9 +268,11 @@ export function ConnectionsSettingsPage({
           description={
             envConnections
               ? 'No Redis connections were found in the environment. Set DURABULL_REDIS_URL_* variables and restart.'
-              : 'Add a Redis connection to see its BullMQ queues, jobs and workers.'
+              : canManage
+                ? 'Add a Redis connection to see its BullMQ queues, jobs and workers.'
+                : 'Ask an organization owner or admin to add the Redis your BullMQ workers use.'
           }
-          actions={addButton}
+          actions={canManage ? addButton : undefined}
         />
       ) : (
         <Panel>
@@ -277,7 +284,7 @@ export function ConnectionsSettingsPage({
                 <TableHead>URL</TableHead>
                 <TableHead>Prefix</TableHead>
                 <TableHead>Status</TableHead>
-                {!envConnections ? (
+                {canEdit ? (
                   <TableHead className="w-px">
                     <span className="sr-only">Actions</span>
                   </TableHead>
@@ -289,8 +296,8 @@ export function ConnectionsSettingsPage({
                 <ConnectionRow
                   key={connection.id}
                   connection={connection}
-                  readOnly={envConnections}
-                  canViewSecrets={canViewSecrets}
+                  readOnly={!canEdit}
+                  canViewSecrets={canManage === true}
                   onEdit={() => setEditingConnection(connection)}
                   onDelete={() => setDeletingConnection(connection)}
                   onConnector={connectors ? () => setConnectorOf(connection) : undefined}
@@ -322,7 +329,7 @@ export function ConnectionsSettingsPage({
           {connectorOf ? (
             <ConnectorDialog
               connection={connectorOf}
-              canManage={canViewSecrets}
+              canManage={canEdit}
               onClose={() => setConnectorOf(null)}
             />
           ) : null}
@@ -360,6 +367,11 @@ function ConnectionRow({
   )
   const setDefaultMutation = useSetDefaultConnection()
   const updateMutation = useUpdateConnection()
+  // Menu actions have no form to show a refusal in.
+  const reportChangeError = (error: Error) => {
+    if (isPlanDenial(error)) return
+    toast.error(`Could not update ${connection.name}`, { description: error.message })
+  }
   const envConfig = getEnvironmentConfig(connection.environment)
   const enabled = connection.enabled !== false
   const suspended = connection.suspended === true
@@ -473,7 +485,8 @@ function ConnectionRow({
                 <DropdownMenuItem
                   disabled={connection.isDefault || setDefaultMutation.isPending}
                   onClick={() => {
-                    if (!connection.isDefault) setDefaultMutation.mutate(connection.id)
+                    if (!connection.isDefault)
+                      setDefaultMutation.mutate(connection.id, { onError: reportChangeError })
                   }}
                 >
                   {connection.isDefault ? 'Default connection' : 'Set as default'}
@@ -483,7 +496,10 @@ function ConnectionRow({
                 <DropdownMenuItem
                   disabled={updateMutation.isPending}
                   onClick={() =>
-                    updateMutation.mutate({ id: connection.id, data: { enabled: !enabled } })
+                    updateMutation.mutate(
+                      { id: connection.id, data: { enabled: !enabled } },
+                      { onError: reportChangeError }
+                    )
                   }
                 >
                   {enabled ? 'Disable' : 'Enable'}
@@ -598,7 +614,7 @@ function ConnectionFormDialog({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     // A create link closes the form at the plan's limit, which this connection may reach.
-    if (mode === 'create') onOpenChange(true)
+    if (mode === 'create' && isPrivate) onOpenChange(true)
 
     try {
       if (mode === 'create' && isPrivate) {
@@ -671,11 +687,11 @@ function ConnectionFormDialog({
           <DialogTitle>
             {mode === 'edit'
               ? 'Edit connection'
-              : discoveryConnectionId
-                ? 'Connection added'
-                : connector
-                  ? 'Start the connector'
-                  : 'Add connection'}
+              : !connector
+                ? 'Add connection'
+                : discoveryConnectionId
+                  ? 'Connection added'
+                  : 'Start the connector'}
           </DialogTitle>
           <DialogDescription>
             {mode === 'create'
@@ -883,6 +899,7 @@ function ConnectionFormDialog({
                       </a>
                     </p>
                   ) : null}
+                  <OutboundAddresses />
                 </div>
               )}
 

@@ -13,6 +13,10 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/x">{children}</a>,
 }))
 vi.mock('@/components/app-top-bar', () => ({ useAppTopBar: () => {} }))
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => ({ canManage: true }) }))
+vi.mock('@/hooks/use-app-config', () => ({
+  useAppConfig: () => ({ config: { outboundAddresses: ['203.0.113.7'] } }),
+}))
 vi.mock('@/hooks/use-app-mode', () => ({ useAppMode: () => mode }))
 vi.mock('@/hooks/use-auth', () => ({
   useAuth: () => ({ user: null }),
@@ -70,8 +74,11 @@ describe('OrganizationOnboarding with a private Redis', () => {
     const onConnectorSetup = vi.fn()
     render(<OrganizationOnboarding {...PROPS} onConnectorSetup={onConnectorSetup} />)
     expect(screen.getByLabelText('Redis URL')).toBeInTheDocument()
+    expect(screen.getByText(/203\.0\.113\.7/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: /private network/ }))
     expect(screen.queryByLabelText('Redis URL')).not.toBeInTheDocument()
+    // The connector calls Durabull, so there is no firewall to open.
+    expect(screen.queryByText(/203\.0\.113\.7/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect(createPrivate).toHaveBeenCalledWith({

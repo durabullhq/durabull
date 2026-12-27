@@ -1,18 +1,18 @@
 diff --git a/.env.example b/.env.example
-index 05a1b0a..a4c69f7 100644
+index e3f37396..39b9a0ae 100644
 --- a/.env.example
 +++ b/.env.example
-@@ -13,6 +13,8 @@
- # MCP_AUTHLESS_BEARER_TOKEN=use-a-long-random-string-for-local-mcp
- # Optional: force env-based connections even when DATABASE_URL is set
- # DURABULL_ENV_CONNECTIONS=true
+@@ -16,6 +16,8 @@
+ # Optional: addresses or CIDR ranges this deployment reaches Redis from, shown to people who add a
+ # connection so they can allow them in their firewall. Separate them with commas.
+ # DURABULL_OUTBOUND_IPS=203.0.113.7,198.51.100.0/24
 +# Optional: offer the connector for Redis servers in private networks (docs/adr/0003)
 +# DURABULL_CONNECTOR_ENABLED=true
  
  # -----------------------------------------------------------------------------
  # Env-Driven Redis Connections (works in authenticated or authless mode)
 diff --git a/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx b/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx
-index 7c12089..7bbadc0 100644
+index 7c120897..7bbadc03 100644
 --- a/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx
 +++ b/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx
 @@ -14,7 +14,8 @@ description: Choose between Durabull Cloud and self-hosted deployment based on t
@@ -26,10 +26,10 @@ index 7c12089..7bbadc0 100644
  
  ## Cost
 diff --git a/apps/web/content/documentation/deployment/plans-and-billing.mdx b/apps/web/content/documentation/deployment/plans-and-billing.mdx
-index 4fc91f2..ff5771f 100644
+index 3a16d1b6..c5fa9f74 100644
 --- a/apps/web/content/documentation/deployment/plans-and-billing.mdx
 +++ b/apps/web/content/documentation/deployment/plans-and-billing.mdx
-@@ -39,7 +39,8 @@ contractual SLAs are not part of any plan today.
+@@ -42,7 +42,8 @@ contractual SLAs are not part of any plan today.
  - **Connections**: each enabled connection to a Redis logical database counts once, however many
    queues it holds. A disconnected but enabled connection still counts. Disable a connection in
    **Settings → Connections** to stop its polling, alert evaluation, and operational access; disabled
@@ -37,15 +37,15 @@ index 4fc91f2..ff5771f 100644
 +  connections do not count. A Redis in a private network, connected through the
 +  [connector](/documentation/getting-started/private-redis-connector), counts the same on every plan. Different logical databases (or duplicate saved records) count separately.
  - **Members**: the owner and active members count. Pending invitations reserve a seat until they are
-   accepted, revoked, or expire. A person in two organizations uses a seat in each.
+   accepted, revoked, or expire. Viewers count like any other member. A person in two organizations uses a seat in each.
  - **Alert rules and destinations**: enabled rules and saved destinations count. Disabling an extra rule
 diff --git a/apps/web/content/documentation/getting-started/connection-management.mdx b/apps/web/content/documentation/getting-started/connection-management.mdx
-index fb0ed14..b8e1054 100644
+index ba279ac6..748a817c 100644
 --- a/apps/web/content/documentation/getting-started/connection-management.mdx
 +++ b/apps/web/content/documentation/getting-started/connection-management.mdx
-@@ -39,6 +39,10 @@ Connections are managed in UI/API:
- - Edit name, URL, environment, default selection, BullMQ prefix, and TLS options
- - Delete with guardrails
+@@ -44,6 +44,10 @@ they can see a connection's URL. Members can list connections and use them;
+ viewers can only look. In authless mode the
+ local user is the owner.
  
 +A Redis that Durabull cannot reach is connected through the
 +[Private Redis Connector](/documentation/getting-started/private-redis-connector). Such a connection has a
@@ -55,7 +55,7 @@ index fb0ed14..b8e1054 100644
  
  When creating/testing a connection URL:
 diff --git a/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx b/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx
-index 3bf5aba..a8c7bd7 100644
+index d00ccf82..4c64e50d 100644
 --- a/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx
 +++ b/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx
 @@ -20,6 +20,13 @@ Use this guide if you are adding a new Redis connection and the test or create f
@@ -73,19 +73,19 @@ index 3bf5aba..a8c7bd7 100644
  
  Use `rediss://` when your Redis provider requires TLS. Use `redis://` only for a connection that does not require TLS.
 diff --git a/apps/web/content/documentation/getting-started/environment-variables.mdx b/apps/web/content/documentation/getting-started/environment-variables.mdx
-index adc4f69..51f9839 100644
+index c8ceabc3..e1a96c6a 100644
 --- a/apps/web/content/documentation/getting-started/environment-variables.mdx
 +++ b/apps/web/content/documentation/getting-started/environment-variables.mdx
-@@ -22,6 +22,7 @@ configuration; see [Docker configuration](/documentation/deployment/docker#add-s
- | `VITE_PUBLIC_APP_URL` | Unset | Browser app URL fallback; normally match `APP_BASE_URL`. Vite embeds client environment values at build time. |
+@@ -23,6 +23,7 @@ configuration; see [Docker configuration](/documentation/deployment/docker#add-s
  | `DURABULL_AUTHLESS` | `false` | Bypass login and grant owner access. Use only in trusted local/private environments. |
  | `DURABULL_ENV_CONNECTIONS` | `false` | Manage Redis connections through environment variables instead of UI/API create/edit/delete. |
+ | `DURABULL_OUTBOUND_IPS` | Unset | Addresses or CIDR ranges this deployment reaches Redis from, separated by commas. Shown beside the connection URL field so people can allow them in their firewall, and readable without signing in. Values that are not an address or range are ignored. |
 +| `DURABULL_CONNECTOR_ENABLED` | `false` | Offer the [Private Redis Connector](/documentation/getting-started/private-redis-connector) for Redis servers this server cannot reach: `true`, or organization ids separated by commas. |
  | `TRUST_PROXY` | `false` | Honor forwarding headers for rate-limit keys; enable only behind a proxy that controls those headers. Cloud enables this behavior automatically. |
  | `DISABLE_RATE_LIMIT` | `false` | Disable all in-memory API and MCP rate limits. Keep unset in production. |
  
 diff --git a/apps/web/content/documentation/meta.json b/apps/web/content/documentation/meta.json
-index e5caa9b..8dc8eac 100644
+index 618f5ba7..ffb11dba 100644
 --- a/apps/web/content/documentation/meta.json
 +++ b/apps/web/content/documentation/meta.json
 @@ -10,6 +10,7 @@
@@ -97,14 +97,14 @@ index e5caa9b..8dc8eac 100644
      "self-hosting/setup",
      "self-hosting/installation",
 diff --git a/apps/web/content/documentation/reference/http-api.mdx b/apps/web/content/documentation/reference/http-api.mdx
-index 302fca4..e5edaf1 100644
+index e536d355..9cab8055 100644
 --- a/apps/web/content/documentation/reference/http-api.mdx
 +++ b/apps/web/content/documentation/reference/http-api.mdx
-@@ -139,6 +139,26 @@ When `DURABULL_ENV_CONNECTIONS=true`, create/update/delete routes return `403`.
- still available. Connection payloads support `name`, `url`, `environment`, `isDefault`, `prefix`,
- and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (default `bull`).
+@@ -147,6 +147,26 @@ receive `403` with `"code": "org_admin_required"`. `GET /api/connections` return
+ tells whether the caller has that role, and `canOperate`, which is `false` for viewers.
+ `GET /api/connections/:id` returns `url: null` to members and viewers.
  
-+A private connection has `kind: "connector"` and no `url`. It exists only with
++A private connection has `kind: "connector"` and no `url`; others have no `kind`. It exists only with
 +`DURABULL_CONNECTOR_ENABLED=true`:
 +
 +| Method | Path | Purpose |
@@ -127,3 +127,16 @@ index 302fca4..e5edaf1 100644
  ### Organization resources
  
  | Method | Path | Purpose |
+diff --git a/apps/web/content/documentation/workflows/activity-log.mdx b/apps/web/content/documentation/workflows/activity-log.mdx
+index 94a33544..4fe875d9 100644
+--- a/apps/web/content/documentation/workflows/activity-log.mdx
++++ b/apps/web/content/documentation/workflows/activity-log.mdx
+@@ -21,7 +21,7 @@ Durabull Cloud records activity on every plan, so an upgrade shows up to 90 days
+ | Queues | Pause, resume, clean, purge, delete, flow controls |
+ | Jobs | Add, retry, run now, change data, remove, clear logs or stack traces |
+ | Schedulers | Create, change, delete |
+-| Connections | Add, change, delete, delete a Redis key, open a connection together with its Redis URL |
++| Connections | Add, change, delete, delete a Redis key, open a connection together with its Redis URL, create or revoke a connector token |
+ | Alerts | Rules, snoozes, destinations, acknowledged and resolved incidents, alerts sent again |
+ | Team | Invitations, joins, role changes, removals, organization settings |
+ | Service accounts | Create, replace the token, enable or disable, delete |
