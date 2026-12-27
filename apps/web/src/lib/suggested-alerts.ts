@@ -19,7 +19,7 @@ export interface SuggestedAlert {
   reason: string
   /** Why it cannot be turned on. Undefined when it can. */
   unavailable?: string
-  /** Left for the user to select: it might report what is normal. */
+  /** Left for the user to select: its limit is not based on a measurement, so it might report what is normal. */
   isUncertain?: boolean
 }
 
@@ -47,6 +47,9 @@ function roundUp(value: number): number {
   const step = 10 ** Math.max(0, Math.floor(Math.log10(value)) - 1)
   return Math.ceil(value / step) * step
 }
+
+const NOT_MEASURED =
+  'could not be measured, for example because there are more than 500 queues or Redis did not answer in time. If you turn it on, check its limit on the Rules page.'
 
 /** Most useful first: a plan with little room gets the first ones. */
 export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert[] {
@@ -85,7 +88,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
     if (facts.failuresUnclear)
       return ' Not selected: a queue has failed jobs, but only from a short time or a single burst, so how many are normal is not known. If you turn it on, check its limit on the Rules page.'
     if (facts.mostFailuresLastHour === null)
-      return ' How many jobs fail normally could not be checked, so check the limit on the Rules page afterwards.'
+      return ` Not selected: how many jobs fail normally ${NOT_MEASURED}`
     if (!failuresRaised) return ''
     if (isBursty)
       return ` The limit is above the ${formatNumber(failuresTenMinutes)} jobs that failed within 10 minutes in one queue in the last hour.`
@@ -100,7 +103,9 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
       draft: failures,
       condition: `Any queue has ${formatNumber(Number(failures.failureThresholdCount))} or more failed jobs within ${failures.failureThresholdWindowMinutes} minutes.`,
       reason: `A bad deploy or a broken API shows up here first.${describeFailureLimit()}`,
-      ...(facts.failuresUnclear ? { isUncertain: true } : {}),
+      ...(facts.failuresUnclear || facts.mostFailuresLastHour === null
+        ? { isUncertain: true }
+        : {}),
       ...(failuresTooMany
         ? {
             unavailable: `Not available: ${failuresText} jobs an hour fail in one queue, and the limit cannot be set safely above that. The maximum is ${formatNumber(FAILURES_MAX)} in ${failures.failureThresholdWindowMinutes} minutes.`,
@@ -121,10 +126,12 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
       condition: `Any queue has had ${formatNumber(Number(backlog.backlogMinWaiting))} or more waiting jobs for ${backlog.backlogMinutes} minutes.`,
       reason:
         facts.mostWaiting === null
-          ? 'Your workers cannot keep up. How many jobs wait now could not be checked, so check the limit on the Rules page afterwards.'
+          ? `Your workers cannot keep up. Not selected: how many jobs wait normally ${NOT_MEASURED}`
           : backlogRaised
             ? `Your workers cannot keep up. The limit is above the ${formatNumber(waiting)} jobs waiting in one queue now.`
             : 'Your workers cannot keep up with new jobs.',
+      // Many busy queues always have more than the default waiting.
+      ...(facts.mostWaiting === null ? { isUncertain: true } : {}),
       ...(backlogTooLarge
         ? {
             unavailable: `Not available: one queue already has ${formatNumber(waiting)} jobs waiting, and the limit cannot be set safely above that. The maximum is ${formatNumber(BACKLOG_MAX)}.`,

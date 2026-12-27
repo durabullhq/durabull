@@ -53,6 +53,7 @@ const server = {
   hasSchedules: false as boolean | null,
   mostWaiting: 0 as number | null,
   problem: null as string | null,
+  mostFailuresLastHour: 0 as number | null,
   failuresUnclear: false,
   canManage: undefined as boolean | undefined,
   posted: [] as RuleBody[],
@@ -72,7 +73,7 @@ async function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<
     return json({
       hasSchedules: server.hasSchedules,
       mostWaiting: server.mostWaiting,
-      mostFailuresLastHour: 0,
+      mostFailuresLastHour: server.mostFailuresLastHour,
       mostFailuresTenMinutes: 0,
       failuresEstimated: false,
       failuresUnclear: server.failuresUnclear,
@@ -145,6 +146,7 @@ beforeEach(() => {
   toastMock.warning.mockReset()
   Object.assign(server, {
     problem: null,
+    mostFailuresLastHour: 0,
     failuresUnclear: false,
     rules: [],
     destinations: [],
@@ -246,6 +248,16 @@ describe('SuggestedAlerts', () => {
     await user.click(failures)
     await user.click(await confirmButton(/^Turn on 3 alerts/))
     await waitFor(() => expect(server.posted).toHaveLength(3))
+  })
+
+  it('selects only rules without a limit when nothing could be measured', async () => {
+    const user = userEvent.setup()
+    server.mostWaiting = null
+    server.mostFailuresLastHour = null
+    show()
+    await user.click(await confirmButton(/^Turn on 1 alert$/))
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+    expect(postedTypes()).toEqual(['workers_missing'])
   })
 
   it('names a permission that Redis refused', async () => {

@@ -31,8 +31,9 @@ before you confirm.
   (at least 1,000), and three times the average failures of the last hour or 1.5 times its worst 10 minutes
   (at least 25 in 5 minutes). If a queue keeps only its last failed jobs, or collects
   [metrics](/documentation/workflows/bullmq-native-metrics) for less than an hour, the average is estimated
-  from the time that is covered. With more than 500 queues, or if Redis does not answer, the smallest
-  limits are used, and the suggestion asks you to check them on the **Rules** page.
+  from the time that is covered. With more than 500 queues, or if Redis does not answer in time, nothing
+  is measured. The failure and backlog rules are then not selected, because their smallest limits can be
+  normal for busy queues. If you turn them on, check their limits on the **Rules** page.
 - The failure rule is not selected if a queue's failed jobs cover only seconds, or look like part of a
   burst: how many are normal is then not known. If you turn it on, check its limit on the **Rules** page.
 - What happens now counts as normal. If you connect during an outage, or within an hour after one, the

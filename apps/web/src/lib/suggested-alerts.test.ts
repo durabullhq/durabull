@@ -51,7 +51,7 @@ describe('buildSuggestedAlerts', () => {
     }
     expect(backlog(null)).toMatchObject({
       limit: 1000,
-      reason: expect.stringContaining('could not be checked'),
+      reason: expect.stringContaining('could not be measured'),
     })
     expect(backlog(6_000_000).unavailable).toMatch(/6,000,000 .* 10,000,000/)
   })
@@ -69,8 +69,8 @@ describe('buildSuggestedAlerts', () => {
       condition: expect.stringContaining('150'),
       reason: expect.stringContaining('600'),
     })
-    expect(failures(null).reason).toContain('could not be checked')
-    expect(failures(0).reason).not.toContain('could not be checked')
+    expect(failures(null).reason).toContain('could not be measured')
+    expect(failures(0).reason).not.toContain('could not be measured')
   })
 
   it('calls an estimated number of failures an estimate', () => {
@@ -89,6 +89,22 @@ describe('buildSuggestedAlerts', () => {
     })
     expect(draft.failureThresholdCount).toBe('150')
     expect(reason).toContain('the 100 jobs that failed within 10 minutes')
+  })
+
+  it('selects no rule with a limit that nothing was measured for', () => {
+    const selected = (facts: Partial<Facts>) =>
+      buildSuggestedAlerts({ ...NOTHING_MEASURED, ...facts })
+        .filter((suggestion) => !suggestion.isUncertain)
+        .map((suggestion) => suggestion.key)
+    // More than 500 queues, or no answer in time. Missing workers and schedules need no limit.
+    expect(selected({ hasSchedules: true })).toEqual(['workers-gone', 'missed-schedule'])
+    expect(selected({ mostFailuresLastHour: 0 })).toEqual(['failure-spike', 'workers-gone'])
+    expect(selected({ mostWaiting: 0 })).toEqual(['workers-gone', 'growing-backlog'])
+    for (const key of ['failure-spike', 'growing-backlog']) {
+      expect(suggestionFor(key, {}).reason).toMatch(
+        /Not selected: .*could not be measured.*500 queues.*Rules page/
+      )
+    }
   })
 
   it('leaves the failure rule to the user when it is unclear what is normal', () => {
