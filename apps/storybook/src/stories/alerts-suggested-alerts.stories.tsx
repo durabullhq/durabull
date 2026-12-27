@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
+import { setSuggestedAlertsDismissed } from '@/lib/suggested-alerts'
 
 const meta = {
   title: 'Web Components/Alerts/Suggested Alerts',
@@ -7,7 +8,7 @@ const meta = {
   args: { orgSlug: 'acme', connectionId: 'demo-redis', placement: 'incidents' },
   parameters: { fixtureState: 'no-alerts' },
   // "Not now" is remembered in the browser; every story starts with the offer.
-  beforeEach: () => localStorage.removeItem('durabull:suggested-alerts-dismissed:demo-redis'),
+  beforeEach: () => setSuggestedAlertsDismissed('demo-redis', false),
 } satisfies Meta<typeof SuggestedAlerts>
 export default meta
 type Story = StoryObj<typeof meta>

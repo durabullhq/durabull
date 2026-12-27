@@ -236,9 +236,15 @@ function watchesTheSame(
     return redisHealthMetric(rule.config) === redisHealthMetric(input.config)
   }
   const names = (list: string[] | null) => JSON.stringify([...new Set(list ?? [])].sort())
+  // Neither a queue nor a filter: every queue, like "exclude" without names.
+  const mode = ({
+    queueName,
+    queueFilterMode,
+  }: Pick<AlertRuleRow, 'queueName' | 'queueFilterMode'>) =>
+    queueFilterMode ?? (queueName ? null : 'exclude')
   return (
     (rule.queueName ?? null) === (input.queueName ?? null) &&
-    (rule.queueFilterMode ?? null) === (input.queueFilterMode ?? null) &&
+    mode(rule) === mode(input) &&
     names(rule.filterQueueNames) === names(input.filterQueueNames)
   )
 }
@@ -400,22 +406,36 @@ const app = new Hono()
       organizationId,
     }
     const isSame = (rule: AlertRuleRow) => watchesTheSame(rule, ruleInput)
-    if (onlyIfMissing) {
-      // Before the limits: a rule that is already there needs no room, so a retry
-      // succeeds on a full plan. The create below repeats the check under a lock.
+    const answerExisting = async () => {
+      if (!onlyIfMissing) return null
       const rules = await alertRuleRepository.findByConnection(connectionId, organizationId)
       const existing = rules.find(isSame)
-      if (existing) {
-        const suspended = await isResourceSuspended('alert_rule', existing.id)
-        return c.json({ rule: serializeAlertRule(existing, suspended), created: false }, 200)
-      }
+      if (!existing) return null
+      const suspended = await isResourceSuspended('alert_rule', existing.id)
+      return c.json({ rule: serializeAlertRule(existing, suspended), created: false }, 200)
     }
+    // Before the limits: a rule that is already there needs no room, so a retry succeeds on a
+    // full plan. The create below repeats the check under a lock.
+    const answer = await answerExisting()
+    if (answer) return answer
 
+    // At a limit it is looked for again: a parallel request may have taken the last place for it.
     const count = await alertRuleRepository.countByConnection(connectionId, organizationId)
     if (count >= 50) {
-      return c.json({ error: 'Maximum of 50 alert rules per connection' }, 400)
+      return (
+        (await answerExisting()) ??
+        c.json({ error: 'Maximum of 50 alert rules per connection' }, 400)
+      )
     }
-    if (body.enabled) await assertCapacity(organizationId, 'alerts.enabled')
+    if (body.enabled) {
+      try {
+        await assertCapacity(organizationId, 'alerts.enabled')
+      } catch (error) {
+        const created = await answerExisting()
+        if (created) return created
+        throw error
+      }
+    }
 
     if (onlyIfMissing) {
       const { rule, created } = await alertRuleRepository.createIfMissing(ruleInput, isSame)

@@ -440,7 +440,8 @@ type Outcome =
   /** `recipient` is null for a rule that already existed: it may notify someone else. */
   | { status: 'on'; recipient: Recipient | null }
   | { status: 'existing'; message: string }
-  | { status: 'failed'; message: string }
+  /** `isRefused`: the plan has no room for it. */
+  | { status: 'failed'; message: string; isRefused?: boolean }
 
 type CreatedRule = Awaited<ReturnType<ReturnType<typeof useCreateAlertRule>['mutateAsync']>>
 
@@ -562,7 +563,12 @@ function SuggestedAlertsForm({
     (suggestion) => !isDone(suggestion.key) && suggestion.unavailable === undefined
   )
   const { remaining, used } = entitlement.capacity('alerts.enabled')
-  const room = remaining === null ? open.length : Math.max(0, remaining)
+  // A rule whose answer got lost may exist and need no room, so it can be tried again on a full plan.
+  const unanswered = open.filter(({ key }) => {
+    const outcome = outcomes.get(key)
+    return outcome?.status === 'failed' && !outcome.isRefused
+  }).length
+  const room = remaining === null ? open.length : Math.max(remaining, unanswered)
   const selected = open
     .filter((suggestion) =>
       chosen === null ? !suggestion.isUncertain : chosen.has(suggestion.key)
@@ -598,7 +604,7 @@ function SuggestedAlertsForm({
     let planDenied: string | null = null
     for (const suggestion of batch) {
       if (planDenied !== null) {
-        results.set(suggestion.key, { status: 'failed', message: planDenied })
+        results.set(suggestion.key, { status: 'failed', message: planDenied, isRefused: true })
         continue
       }
       try {
@@ -613,9 +619,10 @@ function SuggestedAlertsForm({
         results.set(suggestion.key, outcomeOf(result, recipient))
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Something went wrong.'
-        results.set(suggestion.key, { status: 'failed', message })
+        const isRefused = isPlanDenial(error)
+        results.set(suggestion.key, { status: 'failed', message, isRefused })
         // The rest would be refused for the same reason.
-        if (isPlanDenial(error)) planDenied = message
+        if (isRefused) planDenied = message
       }
       setOutcomes(new Map(results))
     }

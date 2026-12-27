@@ -12,13 +12,17 @@ import { alertRuleRepository } from './alert-rule'
  */
 const postgresUrl = process.env.DURABULL_TEST_POSTGRES_URL
 const describePostgres = postgresUrl ? describe : describe.skip
-const mutableEnv = env as { DATABASE_URL?: string }
-const originalDatabaseUrl = mutableEnv.DATABASE_URL
+const mutableEnv = env as { DATABASE_URL?: string; DATABASE_MIGRATION_URL?: string }
+const original = {
+  DATABASE_URL: mutableEnv.DATABASE_URL,
+  DATABASE_MIGRATION_URL: mutableEnv.DATABASE_MIGRATION_URL,
+}
 const ORG = `pg-alert-rule-${Date.now()}`
 
 describePostgres('alert rules on PostgreSQL', () => {
   beforeAll(async () => {
     mutableEnv.DATABASE_URL = postgresUrl
+    mutableEnv.DATABASE_MIGRATION_URL = undefined
     await closeDb()
     const db = await getDb()
     await db.insert(organization).values({ id: ORG, name: 'PG', slug: ORG })
@@ -28,7 +32,7 @@ describePostgres('alert rules on PostgreSQL', () => {
     const db = await getDb()
     await db.delete(organization).where(eq(organization.id, ORG))
     await closeDb()
-    mutableEnv.DATABASE_URL = originalDatabaseUrl
+    Object.assign(mutableEnv, original)
   })
 
   it('creates each suggested rule once under 20 parallel sessions', async () => {

@@ -9,6 +9,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeDb, getDb, organization, redisConnection, redisDiscoveredQueue } from '@durabull/dal'
+import { env } from '@durabull/env'
 import { Queue, Worker } from 'bullmq'
 import { Hono } from 'hono'
 import { Redis } from 'ioredis'
@@ -82,6 +83,10 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
     const directory = await mkdtemp(join(tmpdir(), 'durabull-suggestions-'))
     const previous = process.env.DURABULL_PGLITE_DIR
     process.env.DURABULL_PGLITE_DIR = directory
+    // Otherwise it would write to a configured PostgreSQL.
+    const mutableEnv = env as { DATABASE_URL?: string }
+    const databaseUrl = mutableEnv.DATABASE_URL
+    mutableEnv.DATABASE_URL = undefined
     await closeDb()
     try {
       const db = await getDb()
@@ -119,6 +124,7 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
     } finally {
       closeRedisConnection(connectionId)
       await closeDb()
+      mutableEnv.DATABASE_URL = databaseUrl
       if (previous === undefined) delete process.env.DURABULL_PGLITE_DIR
       else process.env.DURABULL_PGLITE_DIR = previous
       await rm(directory, { recursive: true, force: true })

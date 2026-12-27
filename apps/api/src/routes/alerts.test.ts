@@ -1855,6 +1855,44 @@ describe('alerts routes', () => {
       expect(new Set(results.map((result) => result.rule.id)).size).toBe(1)
     })
 
+    it('knows a rule for all queues that was stored without a filter', async () => {
+      const { onlyIfMissing: _, queueFilterMode: __, ...plain } = suggestion
+      const first = await postRule(plain)
+      expect(await postRule(suggestion)).toMatchObject({
+        status: 200,
+        created: false,
+        rule: { id: first.rule.id },
+      })
+    })
+
+    it('answers both of two parallel requests that want the last place', async () => {
+      for (let index = 1; index < 50; index += 1) {
+        await alertRuleRepository.create({
+          organizationId: TEST_ORG_ID,
+          connectionId: TEST_CONNECTION_ID,
+          queueName: `queue-${index}`,
+          name: `Rule ${index}`,
+          type: 'failure_threshold',
+          config: { count: 5, windowMinutes: 5 },
+        })
+      }
+      // The first request is done between the second one's look at the rules and its count.
+      const count = alertRuleRepository.countByConnection
+      let first: Awaited<ReturnType<typeof postRule>> | undefined
+      alertRuleRepository.countByConnection = async (...args) => {
+        alertRuleRepository.countByConnection = count
+        first = await postRule(suggestion)
+        return count.apply(alertRuleRepository, args)
+      }
+      try {
+        const second = await postRule(suggestion)
+        expect(first).toMatchObject({ status: 201 })
+        expect(second).toMatchObject({ status: 200, created: false, rule: { id: first?.rule.id } })
+      } finally {
+        alertRuleRepository.countByConnection = count
+      }
+    })
+
     it('still adds a second rule when the caller did not ask for only one', async () => {
       const { onlyIfMissing: _, ...plain } = suggestion
       expect(await postRule(plain)).toMatchObject({ status: 201, created: true })

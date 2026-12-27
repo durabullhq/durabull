@@ -433,6 +433,25 @@ describe('SuggestedAlerts', () => {
       expect(queues.container).toBeEmptyDOMElement()
     })
 
+    it('can try again on a plan that is full now, because the rule may exist', async () => {
+      const user = userEvent.setup()
+      setTestEntitlement({ plan: 'free', usage: { 'alerts.enabled': 0 } })
+      server.respond = (body) => {
+        if (body.type !== 'workers_missing') return undefined
+        // It is created, but the answer gets lost.
+        server.rules.push({ ...body, id: 'lost' })
+        setTestEntitlement({ plan: 'free', usage: { 'alerts.enabled': 3 } })
+        return json({ error: 'Bad gateway' }, 502)
+      }
+      show()
+      await user.click(await confirmButton())
+      const retry = await screen.findByRole('button', { name: 'Try again' })
+      server.respond = undefined
+      await user.click(retry)
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalled())
+      expect(server.rules.filter((rule) => rule.type === 'workers_missing')).toHaveLength(1)
+    })
+
     it('stops at a plan refusal instead of asking again for every rule', async () => {
       const user = userEvent.setup()
       server.respond = (body) =>
