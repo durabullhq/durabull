@@ -19,6 +19,48 @@ time since the last check. Rules with different windows can watch the same queue
 Only final failures count. A failed attempt that BullMQ will retry does not. The
 [Redis Health rule](/documentation/workflows/redis-health-alerts) is described separately.
 
+## Suggested Alerts
+
+While a connection has no alert rules, Durabull offers a few on its queues and alerts pages: a failure
+spike, no workers, a growing backlog, and, if the connection has job schedulers, a missed schedule.
+Choose the ones you want and who gets the messages, then turn them on together. Nothing is created
+before you confirm.
+
+- They are ordinary rules. Edit, mute, or delete them on the **Rules** page.
+- The limits allow for what is normal on your queues: a backlog of twice what waits in the fullest queue
+  (at least 1,000), and three times the average failures of the last hour or 1.5 times its worst 10 minutes
+  (at least 25 in 5 minutes). If a queue keeps only its last failed jobs, or collects
+  [metrics](/documentation/workflows/bullmq-native-metrics) for less than an hour, the average is estimated
+  from the time that is covered. With more than 500 queues, or if Redis does not answer in time, nothing
+  is measured. The failure and backlog rules are then not selected, because their smallest limits can be
+  normal for busy queues. If you turn them on, check their limits on the **Rules** page.
+- The failure rule is not selected if a queue's failed jobs cover only seconds, or look like part of a
+  burst: how many are normal is then not known. If you turn it on, check its limit on the **Rules** page.
+- The failure rule does not notice a quiet queue that fails completely. 25 failures in 5 minutes are about
+  300 an hour, and a queue with fewer jobs than that stays below the limit even if all of them fail. For
+  such queues, add a **failure rate** rule whose minimum sample is below the number of jobs that finish
+  within its window, for example more than 50% of at least 10 jobs in 60 minutes. With fewer jobs than
+  the minimum sample, a failure rate rule does not fire either: the **Elevated error rate** template needs
+  250 jobs in 15 minutes, so lower its minimum sample.
+- What happens now counts as normal. If you connect during an outage, or within an hour after one, the
+  limits can be too high. Check them on the **Rules** page when things are back to normal.
+- A paused queue does not count as a backlog. Its waiting jobs count again when you resume it, so a large
+  one can open an incident if it is not worked off in time.
+- A suggestion cannot be selected if its limit would exceed the maximum: 10,000 failures in 5 minutes, or
+  10,000,000 waiting jobs.
+- If the Redis user lacks a permission, the offer names it. Rules that need it are then listed as
+  **Cannot be checked**.
+- Schedules that ended through a `limit` or `endDate` stay in Redis, so the rule can be suggested although
+  none is active any more. It does not report them, see [Missed Schedules](#missed-schedules).
+- If Durabull cannot tell whether there are job schedulers, it says so instead of suggesting the rule.
+- Messages go to a saved destination or to your own email. The email, Slack, or Linear destination that
+  most rules use is selected first, otherwise your own email. A destination that could page someone, such
+  as a webhook, is only used if you choose it. If nothing is selected, incidents only show in Durabull. On some teams, only owners and admins can add destinations. Self-hosted installs need [`RESEND_API_KEY`](/documentation/getting-started/environment-variables)
+  for email.
+- If your plan has less room, only the first ones that fit are selected.
+- **Not now** hides the offer for this connection in this browser. **Show suggested alerts** on the
+  **Rules** page brings it back.
+
 ## Windows
 
 Windows can be 1 to 1440 minutes long. A failure belongs to the poll that first saw it, so with the
@@ -136,7 +178,8 @@ resolves an open incident, and **Run live test** shows **Unavailable** with the 
   scripts (`EVALSHA` and `EVAL`).
 
 If a queue is deleted, or you change the prefix of the connection, incidents about queues that are no
-longer found are resolved for rules that watch all queues. Two cases are different, because checking a
+longer found are resolved for rules that watch all queues, except incidents about a single failed job;
+resolve those yourself. Two cases are different, because checking a
 queue can create its entry in Redis again:
 
 - A rule that names the queue keeps watching it, so a workers rule set to **Always** keeps its incident

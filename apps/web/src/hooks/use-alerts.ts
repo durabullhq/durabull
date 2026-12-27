@@ -17,6 +17,10 @@ type ConnectionAlertEventsResponse = InferResponseType<
   200
 >
 type CreateAlertRuleResponse = InferResponseType<ConnectionAlertsEndpoint['rules']['$post'], 201>
+type SuggestedAlertFactsResponse = InferResponseType<
+  ConnectionAlertsEndpoint['suggestions']['$get'],
+  200
+>
 type UpdateAlertRuleResponse = InferResponseType<
   ConnectionAlertsEndpoint['rules'][':ruleId']['$patch'],
   200
@@ -243,6 +247,8 @@ export interface AlertDestinationRecord {
   organizationId: string
   name: string
   type: AlertDestinationType
+  /** As the server sent it. `type` is "webhook" for one that this version does not know. */
+  serverType?: string
   url: string | null
   config: Record<string, unknown>
   enabled: boolean
@@ -340,6 +346,8 @@ export interface AlertRuleMutationInput {
   notificationChannels: AlertNotificationChannel[]
   cooldownMinutes: number
   enabled: boolean
+  /** Create only: keep the rule that already watches the same thing instead of adding a second. */
+  onlyIfMissing?: boolean
 }
 
 export interface AlertEventFilterOptions {
@@ -368,6 +376,8 @@ export const alertKeys = {
       : (['alerts', 'destinations', organizationId ?? 'unknown'] as const),
   connectionRules: (connectionId: string) =>
     ['alerts', 'connection', connectionId, 'rules'] as const,
+  // Outside ['alerts', 'connection', id], so that creating a rule does not ask Redis again.
+  suggestions: (connectionId: string) => ['alerts', 'suggestions', connectionId] as const,
   connectionEvents: (connectionId: string, filters: AlertEventFilterOptions = {}) =>
     ['alerts', 'connection', connectionId, 'events', filters] as const,
 }
@@ -454,6 +464,7 @@ function normalizeAlertDestination(value: unknown): AlertDestinationRecord {
     organizationId: typeof source.organizationId === 'string' ? source.organizationId : '',
     name: typeof source.name === 'string' ? source.name : 'Destination',
     type: isAlertDestinationType(source.type) ? source.type : 'webhook',
+    serverType: typeof source.type === 'string' ? source.type : undefined,
     url: typeof source.url === 'string' ? source.url : null,
     config: isRecord(source.config) ? source.config : {},
     enabled: source.enabled !== false,
@@ -731,6 +742,23 @@ export function useConnectionAlertRules(connectionId: string | undefined) {
   })
 }
 
+/** What the suggested alerts need to know about the connection. Asked once, never polled. */
+export function useSuggestedAlertFacts(connectionId: string) {
+  return useQuery({
+    queryKey: alertKeys.suggestions(connectionId),
+    queryFn: async () => {
+      const res = await api.c[':connectionId'].alerts.suggestions.$get({ param: { connectionId } })
+      return handleRes<SuggestedAlertFactsResponse>(res)
+    },
+    // Measured whenever the choices open, and then left alone: the numbers must not change
+    // between reading and confirming them.
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+    // The suggestions have defaults for everything it says; not worth waiting for retries.
+    retry: false,
+  })
+}
+
 export function useConnectionAlertEvents(
   connectionId: string | undefined,
   filters: AlertEventFilterOptions = {}
@@ -783,7 +811,11 @@ export function useCreateAlertRule(connectionId: string | undefined) {
         json: input,
       })
       const data = await handleRes<CreateAlertRuleResponse>(res)
-      return { rule: normalizeAlertRule(data.rule) }
+      return {
+        rule: normalizeAlertRule(data.rule),
+        created: data.created !== false,
+        suspended: data.rule.suspended === true,
+      }
     },
     onSuccess: () => invalidateAlertQueries(queryClient, connectionId),
   })

@@ -251,7 +251,7 @@ const effectiveWindow = (minutes: number) => Math.min(minutes, MAX_WINDOW_MINUTE
  * So does the oldest point: after a silence longer than `maxDataPoints`, BullMQ stores all jobs from
  * before it there, however old they are.
  */
-function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
+export function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
   const minuteOf = (time: number) => Math.floor(time / MINUTE_MS)
   const first = minuteOf(now - windowMinutes * MINUTE_MS)
   if (!series.prevTS) return { count: 0, atMost: 0, active: false, covered: false }

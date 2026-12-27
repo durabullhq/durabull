@@ -15,6 +15,7 @@ import {
 import { AlertsHeader } from '@/components/alerts/alerts-view-switcher'
 import { RuleTemplateCards } from '@/components/alerts/rule-template-cards'
 import { SnoozeMenu } from '@/components/alerts/snooze-menu'
+import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PausedBadge } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -141,6 +142,13 @@ export function ConnectionRulesView({
   return (
     <div className="space-y-4">
       <AlertsHeader orgSlug={orgSlug} connectionId={connectionId} />
+
+      <SuggestedAlerts
+        key={connectionId}
+        orgSlug={orgSlug}
+        connectionId={connectionId}
+        placement="rules"
+      />
 
       {rulesQuery.isError ? (
         <Panel>

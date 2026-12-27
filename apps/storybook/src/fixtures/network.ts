@@ -23,8 +23,18 @@ import { failedJobGroupsFixture } from './failed-job-groups'
 import { jobDependenciesFixture } from './job-dependencies'
 import { queueHistoryFixture } from './queue-history'
 
-export type FixtureState = 'ready' | 'empty' | 'empty-connections' | 'loading' | 'error'
+export type FixtureState =
+  | 'ready'
+  | 'empty'
+  | 'empty-connections'
+  | 'no-alerts'
+  | 'no-alerts-no-recipient'
+  | 'no-alerts-late'
+  | 'no-alerts-equal'
+  | 'loading'
+  | 'error'
 let state: FixtureState = 'ready'
+let queuesAnswered = Promise.withResolvers<void>()
 let updateAvailable = false
 const flowControlLimits = {
   globalConcurrency: 8,
@@ -45,9 +55,14 @@ export function setUpdateAvailable(value: boolean) {
 }
 /**
  * Plan states for billing UI previews: paused resources on Free, a failed
- * renewal still in its grace period, and Free with its limits reached.
+ * renewal still in its grace period, and Free with its limits reached or not.
  */
-export type BillingScenarioFixture = 'team' | 'paused' | 'payment-failed' | 'free-at-limit'
+export type BillingScenarioFixture =
+  | 'team'
+  | 'paused'
+  | 'payment-failed'
+  | 'free-at-limit'
+  | 'free-with-room'
 let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
   billingScenario = value
@@ -123,6 +138,17 @@ function scenarioOverview() {
           'service_accounts.enabled': 0,
         },
       }
+    case 'free-with-room':
+      return {
+        ...free,
+        usage: {
+          'connections.enabled': 1,
+          'members.reserved': 1,
+          'alerts.enabled': 1,
+          'alerts.destinations': 0,
+          'service_accounts.enabled': 0,
+        },
+      }
     default:
       return billingOverview
   }
@@ -192,6 +218,9 @@ function slackFixtureResponse(path: string) {
   }
 }
 export function setFixtureState(next: FixtureState) {
+  // Storybook can load a story twice; a request that waits for the first must not hang.
+  queuesAnswered.resolve()
+  queuesAnswered = Promise.withResolvers<void>()
   state = next
 }
 export const appConfig = {
@@ -211,6 +240,7 @@ export const appConfig = {
   },
   billing: { enabled: true },
   weeklyEmail: { enabled: true },
+  email: { enabled: true },
   version: {
     version: 'storybook',
     buildId: 'public-preview',
@@ -230,7 +260,7 @@ function readFixture(path: string, url: URL): unknown {
             reason: updateAvailable ? 'build_mismatch' : 'up_to_date',
           },
         }
-      : appConfig
+      : { ...appConfig, email: { enabled: state !== 'no-alerts-no-recipient' } }
   if (path.startsWith('/mcp/oauth-consent/'))
     return {
       clientId: 'demo-assistant',
@@ -297,7 +327,10 @@ function readFixture(path: string, url: URL): unknown {
       acknowledgedCount: 0,
     }
   if (path.endsWith('/alerts/destinations'))
-    return { destinations: list(destinations), canManage: canManageOrganization }
+    return {
+      destinations: state === 'no-alerts-no-recipient' ? [] : list(destinations),
+      canManage: canManageOrganization,
+    }
   if (path.startsWith('/integrations/slack')) return slackFixtureResponse(path)
   if (path.includes('/integrations/linear'))
     return {
@@ -310,7 +343,18 @@ function readFixture(path: string, url: URL): unknown {
     }
   if (path.endsWith('/alerts/events'))
     return { events: list([event]), total: state === 'empty' ? 0 : 1, hasMore: false }
-  if (path.endsWith('/alerts/rules')) return { rules: list(rules) }
+  if (path.endsWith('/alerts/suggestions'))
+    return {
+      hasSchedules: true,
+      mostWaiting: 4200,
+      mostFailuresLastHour: 7,
+      mostFailuresTenMinutes: 3,
+      failuresEstimated: false,
+      failuresUnclear: false,
+      problem: null,
+    }
+  if (path.endsWith('/alerts/rules'))
+    return { rules: state.startsWith('no-alerts') ? [] : list(rules) }
   if (path.includes('/alerts/rules/')) return { rule }
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))
@@ -441,6 +485,14 @@ export const worker = setupWorker(
         { error: 'Demo connection unavailable. Try again.' },
         { status: 503 }
       )
+    // After the queues page stopped waiting for the offer, or while it still waits.
+    if (state === 'no-alerts-late' || state === 'no-alerts-equal') {
+      if (path.endsWith('/queues')) queuesAnswered.resolve()
+      if (path.endsWith('/alerts/rules')) {
+        await queuesAnswered.promise
+        await delay(state === 'no-alerts-late' ? 1500 : 50)
+      }
+    }
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))

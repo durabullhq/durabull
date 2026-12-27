@@ -16,7 +16,7 @@ function renderSentence(draft: Partial<AlertRuleDraft>) {
 describe('AlertRuleSentence', () => {
   it.each([
     ['workers_missing', 'When any queue has no workers for 5 min while jobs wait, notify'],
-    ['backlog', 'When any queue has ≥ 1000 waiting jobs for 10 min, notify'],
+    ['backlog', 'When any queue has ≥ 1,000 waiting jobs for 10 min, notify'],
     ['schedule_missed', 'When any queue has a scheduled job that is 10 min late, notify'],
     ['queue_stalled', 'When any queue records no completions for 10 min while jobs wait, notify'],
   ] as const)('says that one queue is enough for %s', (type, text) => {
