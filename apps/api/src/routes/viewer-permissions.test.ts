@@ -16,6 +16,7 @@ import {
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
+import { type FakeRedis, fakeRedis } from '../connector/testing'
 import { setBillingConfigForTests } from '../billing/config'
 
 const KEY = '0123456789abcdef'.repeat(4)
@@ -238,6 +239,8 @@ const RULE_BODY = {
   notificationChannels: [],
 }
 
+let redis: FakeRedis
+
 describe('viewer role', () => {
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'durabull-viewer-'))
@@ -262,10 +265,14 @@ describe('viewer role', () => {
         .values({ id: `m-${name}`, organizationId: ORG, userId: userIds[name], role: name })
     }
     await signUp('outsider')
+    // One that answers: a discovery that fails before the request waits for it is an unhandled error.
+    redis = await fakeRedis(([name]) =>
+      name?.toLowerCase() === 'scan' ? '*2\r\n$1\r\n0\r\n*0\r\n' : undefined
+    )
     connectionId = (
       await redisConnectionRepository.create({
         name: 'Production',
-        url: 'redis://user:secret@127.0.0.1:1',
+        url: redis.url.replace('redis://', 'redis://user:secret@'),
         environment: 'production',
         isDefault: true,
         prefix: 'bull',
@@ -283,6 +290,7 @@ describe('viewer role', () => {
 
   afterAll(async () => {
     setBillingConfigForTests(null)
+    redis.close()
     await closeDb()
     Object.assign(mutableEnv, original)
     if (originalPgliteDir) process.env.DURABULL_PGLITE_DIR = originalPgliteDir
@@ -312,7 +320,7 @@ describe('viewer role', () => {
     // Only that the role is no obstacle. Saving a theme fails for every role here,
     // because user_settings.id is a uuid column and these user ids are not uuids.
     for (const route of OPEN) {
-      // Waited for, or the scan of the unreachable Redis would fail after this test ended.
+      // Waited for, so that the scan does not outlive this test.
       const url = route.replace(/discovery$/, 'discovery?wait=1')
       expect([route, (await call('viewer', url)).body?.code]).not.toEqual([route, 'read_only_role'])
     }
