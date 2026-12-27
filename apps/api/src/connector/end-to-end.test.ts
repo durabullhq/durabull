@@ -24,7 +24,7 @@ import { createApiApp } from '../app'
 import { __alertMonitorTestUtils } from '../lib/alert-monitor'
 import { resetAuthlessStateForTests } from '../lib/authless'
 import { waitForQueueDiscovery } from '../lib/queue-discovery'
-import { getQueue, getRedis } from '../lib/redis'
+import { getRedis } from '../lib/redis'
 import { connectorHub } from './hub'
 import { ConnectorSession } from './session'
 import {
@@ -193,24 +193,24 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
 
   it('is there again seconds after Durabull has room, however often it had none', async () => {
     const { limits } = connectorHub.budget
-    const { streams, idleMs, stuckMs } = limits
+    const { streams, idleMs, busyMs } = limits
     const clock = Date.now
     let ahead = 0
     Date.now = () => clock() + ahead
     const connect = () => getRedis(id, CONNECTOR_REDIS_URL, undefined, undefined, { cache: false })
     try {
       const never = Number.POSITIVE_INFINITY
-      Object.assign(limits, { streams: 0, idleMs: never, stuckMs: never })
+      Object.assign(limits, { streams: 0, idleMs: never, busyMs: never })
       for (let i = 0; i < 4; i += 1) {
         await expect(connect()).rejects.toMatchObject({ problem: 'connector_busy' })
         ahead += 5_001
       }
-      Object.assign(limits, { streams, idleMs, stuckMs })
+      Object.assign(limits, { streams, idleMs, busyMs })
       const redis = await connect()
       expect(await redis.ping()).toBe('PONG')
       redis.disconnect()
     } finally {
-      Object.assign(limits, { streams, idleMs, stuckMs })
+      Object.assign(limits, { streams, idleMs, busyMs })
       Date.now = clock
     }
   }, 15_000)
@@ -282,64 +282,140 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
     }
   }, 40_000)
 
-  it.each([
-    'tunnel',
-    'redis',
-  ])('adds a job once when the %s goes before the reply', async (what) => {
-    // Stands between the connector and Redis, and loses the reply to the next queue.add().
-    let armed = false
-    const target = new URL(redisUrl as string)
-    const lossy = net.createServer((client) => {
-      const upstream = net.connect(Number(target.port || 6379), target.hostname)
-      let lost = false
-      client.on('data', (chunk) => {
-        if (armed && chunk.includes('once-only')) {
-          armed = false
-          lost = true
-        }
-        upstream.write(chunk)
-      })
-      upstream.on('data', (chunk) => {
-        if (!lost) return void client.write(chunk)
-        lost = false
-        if (what === 'redis') return void client.end()
-        for (const session of connectorHub.all()) {
-          connectorHub.remove(session)
-          session.close(1012)
-        }
-      })
-      for (const socket of [client, upstream]) {
-        socket.on('error', () => {})
-        socket.on('close', () => {
-          client.destroy()
-          upstream.destroy()
+  describe('when the connection goes before the reply', () => {
+    /** Stands between the connector and Redis, and loses the reply to the next command with this text. */
+    let lossy: net.Server
+    let armedFor: string | null = null
+    let lose: (client: net.Socket) => void
+
+    beforeAll(async () => {
+      const target = new URL(redisUrl as string)
+      lossy = net.createServer((client) => {
+        const upstream = net.connect(Number(target.port || 6379), target.hostname)
+        let lost = false
+        client.on('data', (chunk) => {
+          if (armedFor && chunk.includes(armedFor)) {
+            armedFor = null
+            lost = true
+          }
+          upstream.write(chunk)
         })
+        upstream.on('data', (chunk) => {
+          if (!lost) return void client.write(chunk)
+          lost = false
+          lose(client)
+        })
+        for (const socket of [client, upstream]) {
+          socket.on('error', () => {})
+          socket.on('close', () => {
+            client.destroy()
+            upstream.destroy()
+          })
+        }
+      })
+      await new Promise<void>((resolve) => lossy.listen(0, '127.0.0.1', resolve))
+      const url = new URL(connectorRedisUrl())
+      url.hostname = '127.0.0.1'
+      url.port = String((lossy.address() as net.AddressInfo).port)
+      await reconnect(url.href)
+    })
+
+    afterAll(async () => {
+      await reconnect(connectorRedisUrl())
+      lossy.close()
+    })
+
+    async function reconnect(url: string) {
+      running.connector.stop()
+      await until(() => !connectorHub.isOnline(id), 'connector gone')
+      running = runConnector(gateway.url, token, url)
+      await until(() => connectorHub.isOnline(id), 'connector online')
+    }
+
+    const ways: Array<[string, typeof lose]> = [
+      [
+        'Durabull needs the place for another organization',
+        () => {
+          const { budget } = connectorHub
+          const { streams, busyMs } = budget.limits
+          Object.assign(budget.limits, { streams: 0, busyMs: 0 })
+          while (budget.makeRoomForStream('newcomer'));
+          Object.assign(budget.limits, { streams, busyMs })
+        },
+      ],
+      [
+        'the tunnel is lost',
+        () => {
+          for (const session of connectorHub.all()) {
+            connectorHub.remove(session)
+            session.close(1012)
+          }
+        },
+      ],
+      ['Redis closes it', (client) => void client.end()],
+    ]
+
+    /** What the API answers when the reply to a command with `text` is lost. */
+    async function losing(text: string, method: string, path: string, body?: unknown) {
+      armedFor = text
+      const response = await app.request(`/api${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+      expect(armedFor).toBeNull()
+      const { message } = (await response.json()) as { message?: string }
+      return { status: response.status, message }
+    }
+
+    it.each(ways)('says that a job may have been added, and adds it once: %s', async (_, way) => {
+      lose = way
+      const name = `lossy-${ways.findIndex(([, other]) => other === way)}`
+      const lossyQueue = new Queue(name, { connection: queue.opts.connection, prefix })
+      try {
+        const path = `/c/${id}/queues/${name}/jobs`
+        expect(await losing('once-only', 'POST', path, { name: 'once-only', data: {} })).toEqual({
+          status: 503,
+          message:
+            'The connection ended before Redis replied. The change may have been made; check before you repeat it.',
+        })
+        expect(await lossyQueue.getWaitingCount()).toBe(1)
+        // Over a new connection, on which nothing is sent again.
+        expect((await call('GET', `${path}?status=waiting`)).jobs).toHaveLength(1)
+        expect(await lossyQueue.getWaitingCount()).toBe(1)
+      } finally {
+        await lossyQueue.close()
       }
     })
-    await new Promise<void>((resolve) => lossy.listen(0, '127.0.0.1', resolve))
-    const url = new URL(connectorRedisUrl())
-    url.hostname = '127.0.0.1'
-    url.port = String((lossy.address() as net.AddressInfo).port)
-    running.connector.stop()
-    await until(() => !connectorHub.isOnline(id), 'connector gone')
-    running = runConnector(gateway.url, token, url.href)
-    const name = `lossy-${what}`
-    const direct = new Queue(name, { connection: queue.opts.connection, prefix })
-    try {
-      const tunneled = await getQueue(id, CONNECTOR_REDIS_URL, name, prefix)
-      await tunneled.waitUntilReady()
-      armed = true
-      const added = tunneled.add('once-only', {}).catch((error: Error) => error)
-      await Bun.sleep(1_000)
-      expect(armed).toBe(false)
-      expect(await direct.getWaitingCount()).toBe(1)
-      expect(await added).toBeInstanceOf(Error)
-      const again = await getQueue(id, CONNECTOR_REDIS_URL, name, prefix)
-      expect(await again.getWaitingCount()).toBe(1)
-    } finally {
-      await direct.close()
-      lossy.close()
-    }
+
+    it.each(ways)('does not say so for a page: %s', async (_, way) => {
+      lose = way
+      const [job] = await queue.getJobs(['completed'])
+      const path = `/c/${id}/queues/${QUEUE}/jobs/${job?.id}`
+      expect(await losing(`${QUEUE}:${job?.id}`, 'GET', path)).toEqual({
+        status: 503,
+        message: 'The connection ended before Redis replied. Try again.',
+      })
+      expect((await call('GET', path)).id).toBe(job?.id)
+    })
+
+    // The last one here: afterwards nobody listens any more.
+    it('says the same for a Redis without a connector that does not come back', async () => {
+      const url = new URL(redisUrl as string)
+      url.hostname = '127.0.0.1'
+      url.port = String((lossy.address() as net.AddressInfo).port)
+      const created = await call('POST', '/connections', { name: 'Direct', url: url.href, prefix })
+      lose = (client) => {
+        lossy.close()
+        client.destroy()
+      }
+      const path = `/c/${created.connection?.id ?? created.id}/queues/direct/jobs`
+      expect(await losing('only-direct', 'POST', path, { name: 'only-direct', data: {} })).toEqual({
+        status: 503,
+        message:
+          'The connection ended before Redis replied. The change may have been made; check before you repeat it.',
+      })
+    })
   })
 
   it('works again after the connector was restarted', async () => {

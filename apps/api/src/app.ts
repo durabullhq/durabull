@@ -14,7 +14,7 @@ import {
   isConnectorEnabledFor,
   isConnectorLimitedToOrganizations,
 } from './connector'
-import { StreamAbortError } from './connector/resp-scanner'
+import { LOST_REPLY, StreamAbortError } from './connector/resp-scanner'
 import { getAuth } from './lib/auth'
 import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
@@ -121,12 +121,26 @@ function redactSensitiveErrorData(message: string): string {
     .replace(/(args:\s*\[[^\]]*?"[^"]*?",\s*")[^"]*(")/gi, '$1[REDACTED]$2')
 }
 
+/** What ioredis says for every command that has no reply when its connection ends. */
+function isRedisConnectionClosed(error: unknown): boolean {
+  return error instanceof Error && error.message === 'Connection is closed.'
+}
+
+/** Redis may have run the command, so whoever sent a write has to look before sending it again. */
+function noReplyMessage(error: Error, method: string): string {
+  const reason = isRedisConnectionClosed(error) ? LOST_REPLY : error.message
+  if (method !== 'GET' && method !== 'HEAD') {
+    return `${reason} The change may have been made; check before you repeat it.`
+  }
+  return reason === LOST_REPLY ? `${reason} Try again.` : reason
+}
+
 function isRedisConnectionError(error: unknown): boolean {
   if (error instanceof RedisUnavailableError) {
     return true
   }
 
-  if (error instanceof StreamAbortError) return true
+  if (error instanceof StreamAbortError || isRedisConnectionClosed(error)) return true
 
   const message = normalizeErrorMessage(error).toLowerCase()
   if (message.includes('failed to decrypt redis connection url')) {
@@ -320,10 +334,12 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
                 code: error.problem,
                 message: error.publicMessage ?? REDIS_CONNECTION_ERROR_MESSAGE,
               }
-            : error instanceof StreamAbortError
+            : error instanceof StreamAbortError || isRedisConnectionClosed(error)
               ? {
-                  ...(error.overLimit ? { code: 'connector_limit' } : {}),
-                  message: error.message,
+                  ...(error instanceof StreamAbortError && error.overLimit
+                    ? { code: 'connector_limit' }
+                    : {}),
+                  message: noReplyMessage(error, c.req.method),
                 }
               : { message: REDIS_CONNECTION_ERROR_MESSAGE }),
           detail: env.NODE_ENV === 'production' ? undefined : detail,
