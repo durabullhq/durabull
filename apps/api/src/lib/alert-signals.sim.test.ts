@@ -88,7 +88,6 @@ class SimulatedQueue {
     /** Its last run was removed, so only what the incident remembers shows that it stopped. */
     lastRunIsGone?: boolean
   }> = []
-  deleted = false
   readonly opts = { prefix: 'bull' }
   readonly keys = { '': 'p:', meta: 'm', delayed: 'd', events: 'e', limiter: 'l' }
 
@@ -109,7 +108,6 @@ class SimulatedQueue {
 
   client = Promise.resolve({
     defineCommand: () => {},
-    exists: async () => (this.deleted ? 0 : 1),
     info: () => this.server.info(),
     client: () => this.server.client(),
     zcount: async () => this.dueDelayed,

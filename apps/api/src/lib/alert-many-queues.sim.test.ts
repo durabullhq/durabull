@@ -90,6 +90,10 @@ async function setUp(
   mock.module('./redis', () => ({
     ...realRedis,
     getQueue: async (_id: string, _url: string, name: string) => queues.get(name),
+    getRedis: async () => ({
+      exists: async (key: string) =>
+        queues.has(key.slice('bull:'.length, -':meta'.length)) ? 1 : 0,
+    }),
   }))
   const rule = await alertRuleRepository.create({
     organizationId: ORG,
@@ -211,8 +215,7 @@ describe('one rule for many queues', () => {
 
     it('ends its incident if it was deleted', async () => {
       const { poll, events } = await openIncidents()
-      const [gone] = queues.values()
-      if (gone) gone.deleted = true
+      queues.delete('queue-000')
       await forget('queue-000')
       await poll()
       const all = await events()

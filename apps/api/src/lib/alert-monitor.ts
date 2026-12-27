@@ -279,10 +279,24 @@ const QUEUE_IS_GONE: AlertEvaluation = {
   context: {},
 }
 
-/** BullMQ keeps this key as long as the queue is there, also when it is empty. */
-async function queueExists(queue: Queue): Promise<boolean> {
-  const client = await queue.client
-  return (await client.exists(queue.keys.meta ?? '')) > 0
+/**
+ * BullMQ keeps the `meta` key as long as the queue is there, also when it is empty. Ask before
+ * `getQueue`, which writes that key and so brings a deleted queue back.
+ */
+async function queueExists(connection: RedisConnection, queueName: string): Promise<boolean> {
+  const redis = await getRedis(
+    connection.id,
+    connection.url,
+    undefined,
+    toRedisConnectionOptions(connection.allowSelfSignedCerts)
+  )
+  try {
+    return (await redis.exists(`${connection.prefix}:${queueName}:meta`)) > 0
+  } catch (error) {
+    // Not allowed to ask, so go on as if it were there.
+    if (describeRefusal(error)) return true
+    throw error
+  }
 }
 
 async function loadDiscoveredQueueNames(connectionId: string): Promise<string[]> {
@@ -709,6 +723,14 @@ async function processConnection(
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
       tried += 1
+      if (undiscovered.has(queueName) && !(await queueExists(connection, queueName))) {
+        for (const rule of queueRules) {
+          if (!activeScopes.has(`${rule.id}:${queueName}`)) continue
+          await processAlertEvaluation(rule, queueName, QUEUE_IS_GONE, connection)
+        }
+        return
+      }
+
       const queue = await getQueue(
         connectionId,
         connection.url,
@@ -716,14 +738,6 @@ async function processConnection(
         connection.prefix,
         toRedisConnectionOptions(connection.allowSelfSignedCerts)
       )
-
-      if (undiscovered.has(queueName) && !(await queueExists(queue))) {
-        for (const rule of queueRules) {
-          if (!activeScopes.has(`${rule.id}:${queueName}`)) continue
-          await processAlertEvaluation(rule, queueName, QUEUE_IS_GONE, connection)
-        }
-        return
-      }
 
       let cursorRow = cursorMap.get(queueName) as MonitorCursorRow | undefined
       let cursor: CursorState | null = cursorRow
@@ -1575,10 +1589,15 @@ async function autoResolveCompletedJobEvents(
   if (!connection) return []
 
   const resolved: AlertEvent[] = []
+  const existing = new Map<string, boolean>()
   for (const event of events) {
     if (!mayContinueBackgroundWork()) break
     const jobId = getEventJobId(event.context)
     if (!jobId) continue
+
+    const exists = existing.get(event.queueName) ?? (await queueExists(connection, event.queueName))
+    existing.set(event.queueName, exists)
+    if (!exists) continue
 
     const queue = await getQueue(
       connectionId,

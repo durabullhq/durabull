@@ -1746,6 +1746,7 @@ describe('alert monitor', () => {
     )
     mock.module('./redis', () => ({
       ...realRedisModule,
+      getRedis: async () => ({ exists: async () => 1 }),
       getQueue: mock(async () => ({ getJobState: getJobStateMock })),
     }))
 
@@ -1802,6 +1803,7 @@ describe('alert monitor', () => {
   it('job auto-resolve cycle only touches firing events that carry a job id', async () => {
     mock.module('./redis', () => ({
       ...realRedisModule,
+      getRedis: async () => ({ exists: async () => 1 }),
       getQueue: mock(async () => ({ getJobState: mock(async () => 'completed') })),
     }))
 
