@@ -34,6 +34,9 @@ export type FixtureState =
   | 'loading'
   | 'error'
 let state: FixtureState = 'ready'
+const queueIsVisible = async () => {
+  while (!document.querySelector('main tbody a[href*="/queues/"]')) await delay(50)
+}
 let queuesAnswered = Promise.withResolvers<void>()
 let updateAvailable = false
 const flowControlLimits = {
@@ -491,7 +494,10 @@ export const worker = setupWorker(
       if (path.endsWith('/queues')) queuesAnswered.resolve()
       if (path.endsWith('/alerts/rules')) {
         await queuesAnswered.promise
-        await delay(state === 'no-alerts-late' ? 1500 : 50)
+        // By the clock it could still be in time on a slow machine. The page shows no queue before it
+        // stopped waiting.
+        if (state === 'no-alerts-late') await queueIsVisible()
+        await delay(50)
       }
     }
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
