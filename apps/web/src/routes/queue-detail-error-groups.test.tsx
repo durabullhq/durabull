@@ -2,13 +2,14 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { search, navigateMock, useJobs, idle } = vi.hoisted(() => ({
+const { search, navigateMock, useJobs, access, idle } = vi.hoisted(() => ({
   search: { current: {} as Record<string, unknown> },
   navigateMock: vi.fn(),
   useJobs: vi.fn((..._args: unknown[]) => ({
     data: { pages: [{ jobs: [], total: 0 }] },
     isLoading: false,
   })),
+  access: { canManage: false, canOperate: true },
   idle: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
@@ -24,6 +25,7 @@ vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigateMock,
 }))
 vi.mock('@durabull/analytics/browser', () => ({ trackEvent: vi.fn() }))
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
 vi.mock('@/components/app-top-bar', () => ({ useAppTopBar: () => {} }))
 vi.mock('@/components/add-job-dialog', () => ({ AddJobDialog: () => null }))
 vi.mock('@/components/delete-queue-dialog', () => ({ DeleteQueueDialog: () => null }))

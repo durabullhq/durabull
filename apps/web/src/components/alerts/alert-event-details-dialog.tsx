@@ -62,6 +62,7 @@ interface AlertEventDetailsDialogProps {
   event: AlertEventRecord | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  canRetryDelivery?: boolean
 }
 
 export function AlertEventDetailsDialog({
@@ -69,12 +70,18 @@ export function AlertEventDetailsDialog({
   event,
   open,
   onOpenChange,
+  canRetryDelivery = false,
 }: AlertEventDetailsDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         {event ? (
-          <AlertEventDetails orgSlug={orgSlug} event={event} onLeave={() => onOpenChange(false)} />
+          <AlertEventDetails
+            orgSlug={orgSlug}
+            event={event}
+            canRetryDelivery={canRetryDelivery}
+            onLeave={() => onOpenChange(false)}
+          />
         ) : null}
       </DialogContent>
     </Dialog>
@@ -84,10 +91,12 @@ export function AlertEventDetailsDialog({
 function AlertEventDetails({
   orgSlug,
   event,
+  canRetryDelivery,
   onLeave,
 }: {
   orgSlug: string
   event: AlertEventRecord
+  canRetryDelivery: boolean
   onLeave: () => void
 }) {
   const retryMutation = useRetryAlertDelivery()
@@ -207,7 +216,7 @@ function AlertEventDetails({
               <DeliveryRow
                 key={delivery.id}
                 delivery={delivery}
-                onRetry={() => handleRetry(delivery)}
+                onRetry={canRetryDelivery ? () => handleRetry(delivery) : undefined}
                 isRetrying={
                   retryMutation.isPending && retryMutation.variables?.deliveryId === delivery.id
                 }
@@ -226,7 +235,7 @@ function DeliveryRow({
   isRetrying,
 }: {
   delivery: AlertDeliveryRecord
-  onRetry: () => void
+  onRetry?: () => void
   isRetrying: boolean
 }) {
   const httpStatus = delivery.providerMetadata?.httpStatus
@@ -262,7 +271,7 @@ function DeliveryRow({
             <p className="truncate font-mono text-xs text-muted-foreground">{deliveryTarget}</p>
           ) : null}
         </div>
-        {isRetryable(delivery.status) ? (
+        {onRetry && isRetryable(delivery.status) ? (
           <Button type="button" size="xs" variant="outline" onClick={onRetry} disabled={isRetrying}>
             {isRetrying ? (
               <>

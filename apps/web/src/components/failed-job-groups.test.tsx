@@ -90,6 +90,13 @@ describe('FailedJobGroups', () => {
     expect(screen.getByRole('status')).toHaveTextContent('701 failed jobs examined')
   })
 
+  it('offers no retry to somebody who may only look', () => {
+    query.current = { data: listing }
+    render(<FailedJobGroups orgSlug="acme" connectionId="c" queueName="emails" canRetry={false} />)
+    expect(screen.getByText('Order <n> not found')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Retry these/ })).not.toBeInTheDocument()
+  })
+
   it('says when only the newest jobs were examined, and sums up the rest', () => {
     query.current = {
       data: {

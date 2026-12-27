@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   trackEvent: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('@durabull/analytics/browser', () => ({ trackEvent: mocks.trackEvent }))
 
 vi.mock('sonner', () => ({

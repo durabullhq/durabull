@@ -11,6 +11,7 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const Default: Story = {}
+export const Viewer: Story = { parameters: { viewer: true } }
 export const Dependencies: Story = {
   args: { path: '/acme/c/demo-redis/queues/email%3Areceipts/jobs/job-1042?tab=dependencies' },
 }

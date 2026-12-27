@@ -53,6 +53,8 @@ interface FailedAttemptsProps {
   finishedOn?: number
   backoff?: BackoffConfig
   status?: string
+  /** Whether recorded stack traces can be deleted. */
+  canClear?: boolean
   className?: string
 }
 
@@ -70,6 +72,7 @@ export function FailedAttempts({
   finishedOn,
   backoff,
   status,
+  canClear,
   className,
 }: FailedAttemptsProps) {
   const clearStacktracesMutation = useClearJobStacktraces()
@@ -220,7 +223,7 @@ export function FailedAttempts({
             <span className="font-mono text-xs text-muted-foreground">{summary}</span>
           ) : null}
         </div>
-        {totalItems > 0 && (
+        {canClear && totalItems > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="xs" disabled={clearStacktracesMutation.isPending}>

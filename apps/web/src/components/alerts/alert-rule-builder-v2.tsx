@@ -78,6 +78,8 @@ interface AlertRuleBuilderProps {
   isSaving?: boolean
   isTesting?: boolean
   linearIntegrationConfigured?: boolean
+  /** Shows the rule without letting it be changed, for people whose role may only look. */
+  readOnly?: boolean
 }
 
 const ADVANCED_COOLDOWN_DEFAULT = '30'
@@ -170,6 +172,7 @@ export function AlertRuleBuilder({
   isSaving = false,
   isTesting = false,
   linearIntegrationConfigured = false,
+  readOnly = false,
 }: AlertRuleBuilderProps) {
   const initialTemplate = mode === 'create' ? getAlertRuleTemplate(initialTemplateKey) : null
 
@@ -202,6 +205,8 @@ export function AlertRuleBuilder({
   const [formError, setFormError] = useState<string | null>(null)
   const [lastTestResult, setLastTestResult] = useState<AlertTestResult | null>(null)
   const [advancedOpen, setAdvancedOpen] = useState(() => hasNonDefaultAdvancedValues(draft))
+  // Its toggle is disabled with the rest of the form, also when the role changes meanwhile.
+  const showAdvanced = readOnly || advancedOpen
 
   const destinationsQuery = useAlertDestinations()
   const destinations = destinationsQuery.data?.destinations ?? EMPTY_DESTINATIONS
@@ -231,12 +236,12 @@ export function AlertRuleBuilder({
       actions: (
         <Button asChild size="xs" variant="outline">
           <Link to="/$orgSlug/c/$connectionId/alerts/rules" params={{ orgSlug, connectionId }}>
-            Cancel
+            {readOnly ? 'Back to rules' : 'Cancel'}
           </Link>
         </Button>
       ),
     }),
-    [connectionId, connectionName, orgSlug, pageTitle, rulesPath]
+    [connectionId, connectionName, orgSlug, pageTitle, readOnly, rulesPath]
   )
 
   useAppTopBar(topBarConfig)
@@ -363,35 +368,41 @@ export function AlertRuleBuilder({
             </p>
           ) : null}
         </div>
-        <div className="space-y-2 border-t px-4 py-3">
-          <Button type="button" className="w-full" onClick={handleSubmit} disabled={isSaving}>
-            {isSaving ? 'Saving...' : mode === 'create' ? 'Create rule' : 'Save changes'}
-          </Button>
-          {mode === 'edit' && onTest ? (
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={handleTest}
-              disabled={isTesting}
-            >
-              <TestTube2 className="h-4 w-4" />
-              {isTesting ? 'Running live test...' : 'Run live test'}
+        {readOnly ? (
+          <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+            Your role can view this rule but not change it.
+          </p>
+        ) : (
+          <div className="space-y-2 border-t px-4 py-3">
+            <Button type="button" className="w-full" onClick={handleSubmit} disabled={isSaving}>
+              {isSaving ? 'Saving...' : mode === 'create' ? 'Create rule' : 'Save changes'}
             </Button>
-          ) : null}
-          {mode === 'edit' && rule ? (
-            <Button asChild type="button" variant="ghost" className="w-full">
-              <Link
-                to="/$orgSlug/c/$connectionId/alerts/new"
-                params={{ orgSlug, connectionId }}
-                search={{ from: rule.id }}
+            {mode === 'edit' && onTest ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                onClick={handleTest}
+                disabled={isTesting}
               >
-                <Copy className="h-4 w-4" />
-                Duplicate
-              </Link>
-            </Button>
-          ) : null}
-        </div>
+                <TestTube2 className="h-4 w-4" />
+                {isTesting ? 'Running live test...' : 'Run live test'}
+              </Button>
+            ) : null}
+            {mode === 'edit' && rule ? (
+              <Button asChild type="button" variant="ghost" className="w-full">
+                <Link
+                  to="/$orgSlug/c/$connectionId/alerts/new"
+                  params={{ orgSlug, connectionId }}
+                  search={{ from: rule.id }}
+                >
+                  <Copy className="h-4 w-4" />
+                  Duplicate
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        )}
       </section>
       {lastTestResult ? <LiveTestResultPanel result={lastTestResult} /> : null}
     </aside>
@@ -402,7 +413,7 @@ export function AlertRuleBuilder({
       {/* On small screens the summary and save action lead; on large ones they sit beside the form. */}
       <div className="lg:order-2 lg:sticky lg:top-0">{summary}</div>
 
-      <div className="min-w-0 space-y-4 lg:order-1">
+      <fieldset disabled={readOnly} className="min-w-0 space-y-4 lg:order-1">
         {formError ? (
           <div
             className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-4 py-2.5 text-[13px] text-status-danger"
@@ -857,7 +868,7 @@ export function AlertRuleBuilder({
           tabIndex={-1}
           className="rounded-lg border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <Collapsible open={showAdvanced} onOpenChange={setAdvancedOpen}>
             <CollapsibleTrigger
               className="flex w-full items-center justify-between gap-3 rounded-lg px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               data-testid="alert-rule-advanced-trigger"
@@ -871,7 +882,7 @@ export function AlertRuleBuilder({
               <ChevronDown
                 className={cn(
                   'h-4 w-4 shrink-0 text-muted-foreground transition-transform',
-                  advancedOpen && 'rotate-180'
+                  showAdvanced && 'rotate-180'
                 )}
               />
             </CollapsibleTrigger>
@@ -918,7 +929,7 @@ export function AlertRuleBuilder({
             </CollapsibleContent>
           </Collapsible>
         </section>
-      </div>
+      </fieldset>
     </div>
   )
 }

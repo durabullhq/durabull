@@ -11,6 +11,7 @@ const meta = {
     orgSlug: 'acme',
     event: event as ComponentProps<typeof AlertEventDetailsDialog>['event'],
     open: true,
+    canRetryDelivery: true,
     onOpenChange: fn(),
   },
 } satisfies Meta<typeof AlertEventDetailsDialog>

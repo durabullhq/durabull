@@ -64,6 +64,8 @@ interface ScheduledJobFormProps {
   isSubmitting?: boolean
   onSubmit: (payload: Omit<ScheduledJobMutationInput, 'queueName'>) => Promise<void> | void
   onCancel: () => void
+  /** Shows the schedule without letting it be changed, for people whose role may only look. */
+  readOnly?: boolean
 }
 
 const CRON_PRESETS = [
@@ -111,6 +113,7 @@ export function ScheduledJobForm({
   isSubmitting = false,
   onSubmit,
   onCancel,
+  readOnly = false,
 }: ScheduledJobFormProps) {
   const browserTimeZone = useMemo(
     () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
@@ -351,7 +354,10 @@ export function ScheduledJobForm({
 
   return (
     <div className="flex min-h-full flex-col">
-      <div className="mx-auto w-full max-w-3xl flex-1 space-y-4 pb-4">
+      <fieldset
+        disabled={readOnly}
+        className="mx-auto w-full min-w-0 max-w-3xl flex-1 space-y-4 pb-4"
+      >
         {mode === 'edit' && initialValue ? (
           <MetricStrip>
             <Metric
@@ -445,6 +451,7 @@ export function ScheduledJobForm({
               <JsonEditor
                 value={jobData}
                 onChange={handleJsonChange}
+                readOnly={readOnly}
                 minHeight="160px"
                 className="[&_.cm-editor]:max-h-[320px] [&_.cm-scroller]:overflow-auto"
               />
@@ -692,41 +699,45 @@ export function ScheduledJobForm({
             />
           </div>
         </Panel>
-      </div>
+      </fieldset>
 
       <div className="sticky bottom-0 z-20 -mx-4 -mb-4 border-t bg-background/95 px-4 backdrop-blur md:-mx-5 md:-mb-5 md:px-5">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 py-2.5">
           <p
             className={cn(
               'min-w-0 truncate text-xs',
-              blockingReason && !nameMissing && !isSubmitting
+              blockingReason && !nameMissing && !isSubmitting && !readOnly
                 ? 'text-status-danger'
                 : 'text-muted-foreground'
             )}
             aria-live="polite"
           >
-            {blockingReason && !isSubmitting
-              ? blockingReason
-              : mode === 'create'
-                ? `Creates a scheduler on ${queueName}.`
-                : 'Saved changes apply to the next run.'}
+            {readOnly
+              ? 'Your role can view this schedule but not change it.'
+              : blockingReason && !isSubmitting
+                ? blockingReason
+                : mode === 'create'
+                  ? `Creates a scheduler on ${queueName}.`
+                  : 'Saved changes apply to the next run.'}
           </p>
           <div className="flex shrink-0 items-center gap-2">
             <Button type="button" variant="outline" onClick={onCancel} disabled={isSubmitting}>
-              Cancel
+              {readOnly ? 'Back' : 'Cancel'}
             </Button>
-            <Button type="button" onClick={handleSubmit} disabled={!canSubmit}>
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  {mode === 'create' ? 'Creating...' : 'Saving...'}
-                </>
-              ) : mode === 'create' ? (
-                'Create scheduled job'
-              ) : (
-                'Save changes'
-              )}
-            </Button>
+            {readOnly ? null : (
+              <Button type="button" onClick={handleSubmit} disabled={!canSubmit}>
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {mode === 'create' ? 'Creating...' : 'Saving...'}
+                  </>
+                ) : mode === 'create' ? (
+                  'Create scheduled job'
+                ) : (
+                  'Save changes'
+                )}
+              </Button>
+            )}
           </div>
         </div>
       </div>

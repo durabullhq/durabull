@@ -16,6 +16,7 @@ import {
 } from '@/components/billing/plan-access'
 import { SlackLogo } from '@/components/brand/slack-logo'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { useConnection } from '@/components/connection-provider'
 import { SecretInput } from '@/components/secret-input'
 import { PagerDutyDestinationFields } from '@/components/settings/pagerduty-destination-fields'
 import { AdminActions } from '@/components/settings/settings-layout'
@@ -128,6 +129,7 @@ export function AlertDestinationsPage() {
   const testDestination = useTestAlertDestination()
   const linearIntegrationQuery = useLinearIntegration()
   const slackQuery = useSlackIntegration()
+  const { canOperate } = useConnection()
   useSlackOauthResultToast()
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -277,7 +279,7 @@ export function AlertDestinationsPage() {
                 destination={destination}
                 canManage={canManage === true}
                 isTesting={testingId === destination.id}
-                onTest={() => void handleTest(destination)}
+                onTest={canOperate ? () => void handleTest(destination) : undefined}
                 onEdit={() => setEditTarget(destination)}
                 onDelete={() => setDeleteTarget(destination)}
               />
@@ -358,7 +360,8 @@ function DestinationRow({
   destination: AlertDestinationRecord
   canManage: boolean
   isTesting: boolean
-  onTest: () => void
+  /** Absent when the user may not send test messages. */
+  onTest?: () => void
   onEdit: () => void
   onDelete: () => void
 }) {
@@ -414,15 +417,17 @@ function DestinationRow({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={onTest}
-            disabled={isTesting || !destination.enabled}
-          >
-            {isTesting ? 'Testing...' : 'Test'}
-          </Button>
+          {onTest ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={onTest}
+              disabled={isTesting || !destination.enabled}
+            >
+              {isTesting ? 'Testing...' : 'Test'}
+            </Button>
+          ) : null}
           {canManage ? (
             <Button type="button" variant="outline" size="xs" onClick={onEdit}>
               Edit

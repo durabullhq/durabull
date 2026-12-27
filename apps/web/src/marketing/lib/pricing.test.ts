@@ -24,6 +24,7 @@ describe('published Cloud pricing', () => {
         linearAlerts: enforced.features.includes('alerts.linear'),
         pagerDutyAlerts: enforced.features.includes('alerts.pagerduty'),
         slackApp: enforced.features.includes('integrations.slack'),
+        viewerRole: enforced.features.includes('members.viewer_role'),
       })
       expect(plan.support).toBe(enforced.support)
     }

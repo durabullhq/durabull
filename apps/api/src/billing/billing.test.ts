@@ -820,8 +820,56 @@ describe('Cloud billing', () => {
       policy?.beforeCreateInvitation?.({
         organizationId: AUTHLESS_ORG_ID,
         email: 'new@example.com',
+        role: 'member',
       })
     ).rejects.toMatchObject({ status: 'CONFLICT', body: { code: 'plan_limit_reached' } })
+  })
+
+  it('assigns the viewer role only on plans that have it', async () => {
+    const policy = createBillingOrganizationPolicy()
+    const invite = (role: string) =>
+      policy?.beforeCreateInvitation?.({
+        organizationId: AUTHLESS_ORG_ID,
+        email: 'new@example.com',
+        role,
+      })
+    const change = (previousRole: string, role: string) =>
+      policy?.beforeUpdateMemberRole?.({ organizationId: AUTHLESS_ORG_ID, previousRole, role })
+    const refusal = {
+      status: 'FORBIDDEN',
+      body: {
+        code: 'feature_not_entitled',
+        feature: 'members.viewer_role',
+        requiredPlan: 'business',
+      },
+    }
+
+    await subscribe(AUTHLESS_ORG_ID)
+    await expect(invite('viewer')).rejects.toMatchObject(refusal)
+    await expect(change('member', 'viewer')).rejects.toMatchObject(refusal)
+    await expect(invite('member')).resolves.toBeUndefined()
+
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.business.month })
+    await expect(invite('viewer')).resolves.toBeUndefined()
+    await expect(change('member', 'viewer')).resolves.toBeUndefined()
+
+    // After a downgrade an existing viewer can be given another role, not made anew.
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.team.month })
+    await expect(change('viewer', 'viewer')).resolves.toBeUndefined()
+    await expect(change('viewer', 'member')).resolves.toBeUndefined()
+    await expect(change('member', 'viewer')).rejects.toMatchObject(refusal)
+  })
+
+  it('gives existing Business subscribers a feature added by a new catalog version', async () => {
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.business.month })
+    const db = await getDb()
+    await db
+      .update(organizationEntitlement)
+      .set({ catalogVersion: '2026-11-12', features: ['mcp.write'] })
+      .where(eq(organizationEntitlement.organizationId, AUTHLESS_ORG_ID))
+    invalidateEntitlementCache()
+    const entitlement = await getEntitlement(AUTHLESS_ORG_ID)
+    expect(entitlement.features).toContain('members.viewer_role')
   })
 
   it('tells an invitee who to ask when the organization is above its seat limit', async () => {

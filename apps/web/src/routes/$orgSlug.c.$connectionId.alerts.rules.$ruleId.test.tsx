@@ -118,6 +118,7 @@ vi.mock('@/components/alerts/alert-rule-builder-v2', () => ({
 
 vi.mock('@/components/connection-provider', () => ({
   useConnection: () => ({
+    canOperate: true,
     currentConnection: {
       id: 'conn-1',
       name: 'Primary Redis',

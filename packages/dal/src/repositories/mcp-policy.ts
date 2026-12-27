@@ -232,9 +232,17 @@ export const mcpPolicyRepository = {
   },
 
   async canDelegatedUserAccessConnection(userId: string, connectionId: string): Promise<boolean> {
+    return (await this.findDelegatedUserConnectionRole(userId, connectionId)) !== null
+  },
+
+  /** The user's stored role in the connection's organization, or null without access to it. */
+  async findDelegatedUserConnectionRole(
+    userId: string,
+    connectionId: string
+  ): Promise<string | null> {
     const db = await getDb()
     const rows = await db
-      .select({ id: redisConnection.id })
+      .select({ role: member.role })
       .from(redisConnection)
       .innerJoin(
         member,
@@ -242,7 +250,7 @@ export const mcpPolicyRepository = {
       )
       .where(eq(redisConnection.id, connectionId))
       .limit(1)
-    return rows.length > 0
+    return rows[0]?.role ?? null
   },
 
   async listDelegatedUserConnections(userId: string): Promise<

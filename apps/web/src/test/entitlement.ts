@@ -16,6 +16,7 @@ function unrestricted(): Entitlement {
   return {
     ...createEntitlementAccess(UNRESTRICTED_ENTITLEMENT),
     isLoading: false,
+    isKnown: true,
     plan: null,
     canManageBilling: false,
     trialOfferDays: null,
@@ -75,6 +76,7 @@ export function setTestEntitlement(options: {
       usage: plan.usage,
     }),
     isLoading: false,
+    isKnown: true,
     plan,
     canManageBilling,
     trialOfferDays: plan.trialOfferDays ?? null,

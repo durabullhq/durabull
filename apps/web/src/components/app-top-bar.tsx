@@ -7,6 +7,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { ViewOnlyBadge } from '@/components/view-only'
 import { useIsElectronShell } from '@/hooks/use-electron-shell'
 import { cn } from '@/lib/utils'
 
@@ -141,6 +142,7 @@ export function AppTopBar({
           >
             {left ?? <div className="h-6" />}
           </div>
+          <ViewOnlyBadge />
         </div>
 
         <div

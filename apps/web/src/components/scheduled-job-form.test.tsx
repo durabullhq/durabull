@@ -11,6 +11,25 @@ describe('ScheduledJobForm', () => {
     onSubmit.mockResolvedValue(undefined)
   })
 
+  it('can be read but not edited or saved in read-only mode', () => {
+    render(
+      <ScheduledJobForm
+        mode="create"
+        queueName="emails"
+        existingSchedulerIds={[]}
+        onCancel={vi.fn()}
+        onSubmit={onSubmit}
+        readOnly
+      />
+    )
+    expect(screen.getByLabelText('Job name')).toBeDisabled()
+    // The payload editor is no form control, so the disabled fieldset does not reach it.
+    expect(document.querySelector('.cm-content')).toHaveAttribute('aria-readonly', 'true')
+    expect(
+      screen.queryByRole('button', { name: /create scheduled job|save/i })
+    ).not.toBeInTheDocument()
+  })
+
   it('submits a fixed-interval scheduler payload in create mode', async () => {
     const user = userEvent.setup()
 

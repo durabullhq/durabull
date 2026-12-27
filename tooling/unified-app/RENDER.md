@@ -78,6 +78,16 @@ Run the workflow **Redeploy an Earlier Release** with the full hash of a commit 
 before. It takes the image that is already published, so nothing is rebuilt. **Rollback** in Render's
 dashboard works too, but the next restart by a change of settings uses the tag `cloud` again.
 
+**Before rolling back to a release without the viewer role**, check whether anybody has it. Such a
+release treats viewers as members: they could retry, remove and purge jobs.
+
+```sql
+SELECT count(*) FROM member WHERE role LIKE '%viewer%';
+SELECT count(*) FROM invitation WHERE status = 'pending' AND role LIKE '%viewer%';
+```
+
+If either is above zero, ask the owners of those organizations first, or fix forward instead.
+
 Neither undoes a database migration. `scripts/build.ts` therefore ships migrations only up to a
 reviewed ceiling, and a new one fails the build until somebody has checked that the previous release
 still works with it.

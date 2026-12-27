@@ -34,6 +34,8 @@ const {
   },
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
     children,
@@ -67,6 +69,7 @@ vi.mock('@/components/app-top-bar', () => ({
 
 vi.mock('@/components/connection-provider', () => ({
   useConnection: () => ({
+    ...access,
     currentConnection: connectionState.current,
     connections: [connectionState.current],
   }),
@@ -168,6 +171,22 @@ describe('ConnectionRulesView', () => {
       mutateAsync: unsnoozeRuleMutateAsyncMock,
       isPending: false,
     })
+  })
+
+  it.each([
+    [false],
+    [undefined],
+  ])('lists rules without controls when canOperate is %s', (canOperate) => {
+    access.canOperate = canOperate
+    try {
+      render(<ConnectionRulesView orgSlug="acme" connectionId="conn-1" />)
+      expect(screen.getByText('Delivery failures')).toBeInTheDocument()
+      for (const name of ['Mute', 'Delete', 'Duplicate', /snooze/i]) {
+        expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+      }
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('toggles rules and deletes them through the confirm dialog', async () => {

@@ -65,6 +65,7 @@ export type BillingScenarioFixture =
   | 'paused'
   | 'payment-failed'
   | 'free-at-limit'
+  | 'disabled'
   | 'free-with-room'
 let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
@@ -74,6 +75,11 @@ let canManageOrganization = true
 /** False previews the page as a member who is neither owner nor admin. */
 export function setCanManageOrganization(value: boolean) {
   canManageOrganization = value
+}
+let isViewer = false
+/** True previews the page as someone with the read-only viewer role. */
+export function setViewer(value: boolean) {
+  isViewer = value
 }
 function inDays(days: number): string {
   return new Date(Date.now() + days * 86_400_000).toISOString()
@@ -93,6 +99,8 @@ function scenarioOverview() {
     trialOfferDays: 14,
   }
   switch (billingScenario) {
+    case 'disabled':
+      return { enabled: false, planCode: 'self_hosted' }
     case 'paused':
       return {
         ...free,
@@ -283,7 +291,8 @@ function readFixture(path: string, url: URL): unknown {
     }
   if (path === '/connections')
     return {
-      canManage: canManageOrganization,
+      canManage: canManageOrganization && !isViewer,
+      canOperate: !isViewer,
       connections:
         state === 'empty-connections'
           ? []
@@ -333,7 +342,7 @@ function readFixture(path: string, url: URL): unknown {
   if (path.endsWith('/alerts/destinations'))
     return {
       destinations: state === 'no-alerts-no-recipient' ? [] : list(destinations),
-      canManage: canManageOrganization,
+      canManage: canManageOrganization && !isViewer,
     }
   if (path.startsWith('/integrations/slack')) return slackFixtureResponse(path)
   if (path.includes('/integrations/linear'))

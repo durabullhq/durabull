@@ -41,8 +41,8 @@ function handleAuthError(error: BetterAuthError | undefined, fallback: string): 
 
 /**
  * The error to throw for a failed Better Auth organization call. Invitations
- * go through the auth plugin rather than our API client, so a plan denial
- * (the seat limit) is announced here: the global upgrade prompt explains it
+ * and role changes go through the auth plugin rather than our API client, so a
+ * plan denial (the seat limit, the viewer role) is announced here: the global upgrade prompt explains it
  * the same way as for every other limit, and the thrown ApiError lets the
  * form skip its own copy of the message.
  */
@@ -107,13 +107,14 @@ export interface Organization {
 /**
  * Member role type
  */
-export type MemberRole = 'owner' | 'admin' | 'member'
+export type MemberRole = 'owner' | 'admin' | 'member' | 'viewer'
 
 export const MEMBER_ROLES = {
   OWNER: 'owner',
   ADMIN: 'admin',
   MEMBER: 'member',
-} as const satisfies Record<'OWNER' | 'ADMIN' | 'MEMBER', MemberRole>
+  VIEWER: 'viewer',
+} as const satisfies Record<'OWNER' | 'ADMIN' | 'MEMBER' | 'VIEWER', MemberRole>
 
 /**
  * Invitation status type
@@ -721,7 +722,7 @@ export function useUpdateMemberRole() {
         organizationId: data.organizationId,
       })
       if (result.error) {
-        throw new Error(handleAuthError(result.error, 'Failed to update member role'))
+        throw toAuthError(result.error, 'Failed to update member role')
       }
       return { ...result.data, ...data }
     },
@@ -733,6 +734,8 @@ export function useUpdateMemberRole() {
         success: true,
       })
       queryClient.invalidateQueries({ queryKey: organizationKeys.members })
+      // Carries what the signed-in user may do, which changes if they changed their own role.
+      queryClient.invalidateQueries({ queryKey: ['connections'] })
     },
     onError: (_, variables) => {
       trackEvent(AnalyticsEvents.MEMBER_ROLE_UPDATED, {

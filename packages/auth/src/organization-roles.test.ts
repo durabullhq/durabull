@@ -63,7 +63,7 @@ describe('organization role changes through Better Auth', () => {
     expect(created.status).toBe(200)
     organizationId = ((await created.json()) as { id: string }).id
     const db = await getDb()
-    for (const role of ['admin', 'member']) {
+    for (const role of ['admin', 'member', 'viewer']) {
       const userId = await signUp(role)
       memberIds[role] = `member-${role}`
       await db.insert(member).values({ id: memberIds[role], organizationId, userId, role })
@@ -79,7 +79,7 @@ describe('organization role changes through Better Auth', () => {
     await rm(dataDir, { recursive: true, force: true })
   })
 
-  for (const caller of ['member', 'outsider']) {
+  for (const caller of ['member', 'viewer', 'outsider']) {
     it(`refuses every membership and organization change by a ${caller}`, async () => {
       const calls: Array<[string, Record<string, unknown>]> = [
         ['/organization/invite-member', { email: 'new@example.com', role: 'member' }],
@@ -94,8 +94,21 @@ describe('organization role changes through Better Auth', () => {
       }
       expect(await storedRole('member')).toBe('member')
       expect(await storedRole('admin')).toBe('admin')
+      expect(await storedRole('viewer')).toBe('viewer')
     })
   }
+
+  it('does not let a viewer give themselves another role', async () => {
+    for (const role of ['member', 'admin', 'owner', ['member']]) {
+      const response = await request(
+        '/organization/update-member-role',
+        { memberId: memberIds.viewer, role, organizationId },
+        'viewer'
+      )
+      expect(response.ok).toBe(false)
+    }
+    expect(await storedRole('viewer')).toBe('viewer')
+  })
 
   // Better Auth 1.4 compares the submitted string with "owner" as a whole, but
   // stores and later splits it, so these used to make an admin an owner.
@@ -105,8 +118,16 @@ describe('organization role changes through Better Auth', () => {
     ' owner',
     'admin, owner',
     ['admin', 'member,owner'],
+    // Two opposite rights in one role, and names nobody defined.
+    'viewer,admin',
+    ['viewer', 'admin'],
+    ['member', 'viewer'],
+    'support',
+    'Viewer',
+    [],
+    '',
   ]) {
-    it(`does not let an admin reach owner with the role ${JSON.stringify(role)}`, async () => {
+    it(`refuses an admin the unclear role ${JSON.stringify(role)}`, async () => {
       const update = await request(
         '/organization/update-member-role',
         { memberId: memberIds.admin, role, organizationId },
@@ -167,7 +188,7 @@ describe('organization role changes through Better Auth', () => {
       expect(accept.status).toBe(400)
       expect(((await accept.json()) as { code: string }).code).toBe('invalid_invitation_role')
       expect((await row(id)).status).toBe('pending')
-      expect(await db.select().from(member)).toHaveLength(3)
+      expect(await db.select().from(member)).toHaveLength(4)
 
       // The way out that the message names.
       const cancel = await request('/organization/cancel-invitation', { invitationId: id }, 'admin')
@@ -216,6 +237,56 @@ describe('organization role changes through Better Auth', () => {
     expect((await promote(['owner', 'admin'], 'owner')).status).toBe(200)
     expect(await storedRole('member')).toBe('owner,admin')
     const db = await getDb()
-    expect(await db.select().from(user)).toHaveLength(4)
+    expect(await db.select().from(user)).toHaveLength(5)
+    expect((await promote('member', 'owner')).status).toBe(200)
+  })
+
+  it('lets owners and admins assign the viewer role and invite viewers', async () => {
+    for (const as of ['admin', 'owner']) {
+      for (const role of ['viewer', 'member']) {
+        const update = await request(
+          '/organization/update-member-role',
+          { memberId: memberIds.member, role, organizationId },
+          as
+        )
+        expect(update.status).toBe(200)
+        expect(await storedRole('member')).toBe(role)
+      }
+    }
+    await signUp('guest')
+    const send = (role: string, resend?: boolean) =>
+      request(
+        '/organization/invite-member',
+        { email: 'guest@example.com', role, organizationId, resend },
+        'admin'
+      )
+    const invite = await send('viewer')
+    expect(invite.status).toBe(200)
+    // Resending keeps the stored role, so it cannot turn a viewer invitation into another one.
+    expect((await send('admin', true)).status).toBe(200)
+    const { id } = (await invite.json()) as { id: string }
+    const accepted = await request('/organization/accept-invitation', { invitationId: id }, 'guest')
+    expect(accepted.status).toBe(200)
+    const db = await getDb()
+    const [joined] = await db
+      .select({ role: member.role })
+      .from(member)
+      .innerJoin(user, eq(user.id, member.userId))
+      .where(eq(user.email, 'guest@example.com'))
+    expect(joined.role).toBe('viewer')
+  })
+
+  it('does not let the last owner become a viewer', async () => {
+    const db = await getDb()
+    const [owner] = await db.select().from(member).where(eq(member.role, 'owner'))
+    for (const as of ['owner', 'admin']) {
+      const response = await request(
+        '/organization/update-member-role',
+        { memberId: owner.id, role: 'viewer', organizationId },
+        as
+      )
+      expect(response.ok).toBe(false)
+    }
+    expect(await db.select().from(member).where(eq(member.role, 'owner'))).toHaveLength(1)
   })
 })

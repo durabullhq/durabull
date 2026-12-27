@@ -109,6 +109,14 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('any queue')
   })
 
+  it('shows a rule without letting it be changed in read-only mode', () => {
+    renderBuilder({ mode: 'edit', rule: createRule(), readOnly: true })
+    expect(screen.getByText('Your role can view this rule but not change it.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
+    for (const input of screen.getAllByRole('textbox')) expect(input).toBeDisabled()
+    expect(screen.getByTestId('alert-rule-advanced-trigger')).toHaveAttribute('data-state', 'open')
+  })
+
   it('says what the rules need that can stay silent for good', async () => {
     const user = userEvent.setup()
     renderBuilder({ initialTemplateKey: undefined })

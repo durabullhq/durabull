@@ -1,10 +1,14 @@
 import type { OrganizationPolicyHooks } from '@durabull/auth'
 import { LIVE_SUBSCRIPTION_STATUSES, type SubscriptionStatus } from '@durabull/billing'
-import { billingRepository, eq, getDb, isOwnerRole, member } from '@durabull/dal'
+import { billingRepository, eq, getDb, hasMemberRole, isOwnerRole, member } from '@durabull/dal'
 import { APIError } from 'better-auth/api'
 import { isBillingEnabled, isCloudStandbyBillingGuardActive } from './config'
-import { assertCapacity, rebalanceCapacity } from './entitlements'
-import { BillingStateUnverifiedError, PlanLimitReachedError } from './errors'
+import { assertCapacity, rebalanceCapacity, requireFeature } from './entitlements'
+import {
+  BillingStateUnverifiedError,
+  FeatureNotEntitledError,
+  PlanLimitReachedError,
+} from './errors'
 
 /** Abuse control: a person can own at most this many organizations on Cloud. */
 export const MAX_OWNED_ORGANIZATIONS_PER_USER = 10
@@ -14,10 +18,22 @@ function toApiError(error: unknown): never {
     // Same 409 contract as the HTTP routes (ADR-0002).
     throw new APIError('CONFLICT', { ...error.toBody() })
   }
+  if (error instanceof FeatureNotEntitledError) {
+    throw new APIError('FORBIDDEN', { ...error.toBody() })
+  }
   if (error instanceof BillingStateUnverifiedError) {
     throw new APIError('SERVICE_UNAVAILABLE', { ...error.toBody() })
   }
   throw error
+}
+
+/**
+ * Giving someone the viewer role needs a plan with it. What a viewer may do is
+ * never read from the plan (see `readOnlyRoleGuard`), so a downgrade leaves
+ * existing viewers read-only.
+ */
+async function requireRoleOnPlan(organizationId: string, role: string): Promise<void> {
+  if (hasMemberRole(role, 'viewer')) await requireFeature(organizationId, 'members.viewer_role')
 }
 
 /**
@@ -109,14 +125,27 @@ export function createBillingOrganizationPolicy(): OrganizationPolicyHooks | und
   }
 
   return {
-    async beforeCreateInvitation({ organizationId }) {
+    async beforeCreateInvitation({ organizationId, role }) {
       try {
+        await requireRoleOnPlan(organizationId, role)
         await assertCapacity(organizationId, 'members.reserved', 1)
       } catch (error) {
         toApiError(error)
       }
     },
 
+    async beforeUpdateMemberRole({ organizationId, previousRole, role }) {
+      // Saving the role someone already has assigns nothing.
+      if (role === previousRole) return
+      try {
+        await requireRoleOnPlan(organizationId, role)
+      } catch (error) {
+        toApiError(error)
+      }
+    },
+
+    // Accepting is not checked for the viewer role: the invitation was made
+    // while the plan had it, and refusing would only invite a wider role.
     async beforeAcceptInvitation({ organizationId, invitationId }) {
       if (await billingRepository.isSuspended('invitation', invitationId)) {
         throw new APIError('FORBIDDEN', {

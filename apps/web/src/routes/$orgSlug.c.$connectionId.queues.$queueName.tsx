@@ -39,6 +39,7 @@ import { SERIES_COLOR } from '@/components/analytics/chart-series'
 import { QueueHistory } from '@/components/analytics/queue-history'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PlanBadge } from '@/components/billing/plan-access'
+import { useConnection } from '@/components/connection-provider'
 import { DeleteQueueDialog } from '@/components/delete-queue-dialog'
 import { FailedJobGroups } from '@/components/failed-job-groups'
 import { JobRemoveButton } from '@/components/job-remove-button'
@@ -156,6 +157,7 @@ function QueueDetailPage() {
   } = Route.useSearch()
   const navigate = useNavigate()
   const matchRoute = useMatchRoute()
+  const { canOperate } = useConnection()
   const [selectedJobs, setSelectedJobs] = useState<Set<string>>(new Set())
   const [jobIdInput, setJobIdInput] = useState(jobId)
   const [nameInput, setNameInput] = useState(name)
@@ -598,7 +600,16 @@ function QueueDetailPage() {
                   <span className="font-mono tabular-nums">{formatNumber(workerCount)}</span>{' '}
                   {workerCount === 1 ? 'worker' : 'workers'}
                 </span>
-                {flowControlsSummary ? (
+                {flowControlsSummary && !canOperate ? (
+                  <span
+                    className="hidden items-center gap-1 whitespace-nowrap text-xs text-muted-foreground sm:inline-flex"
+                    title="Queue-wide flow controls are active."
+                    data-testid="queue-flow-controls-summary"
+                  >
+                    <Gauge className="h-3 w-3" aria-hidden="true" />
+                    <span className="font-mono tabular-nums">{flowControlsSummary}</span>
+                  </span>
+                ) : flowControlsSummary ? (
                   <button
                     type="button"
                     onClick={openFlowControls}
@@ -615,7 +626,7 @@ function QueueDetailPage() {
           }
         />
       ),
-      actions: (
+      actions: canOperate ? (
         <>
           <Button
             variant="outline"
@@ -673,8 +684,8 @@ function QueueDetailPage() {
             </DropdownMenuContent>
           </DropdownMenu>
         </>
-      ),
-      mobileActions: (
+      ) : undefined,
+      mobileActions: canOperate ? (
         <>
           <DropdownMenuItem onClick={() => setAddJobDialogOpen(true)}>
             <Plus />
@@ -719,9 +730,10 @@ function QueueDetailPage() {
             Delete queue
           </DropdownMenuItem>
         </>
-      ),
+      ) : undefined,
     }),
     [
+      canOperate,
       connectionId,
       orgSlug,
       isPaused,
@@ -811,7 +823,7 @@ function QueueDetailPage() {
   const isJobsList = section === 'jobs' && tab === 'jobs'
   const scheduledTotal = scheduledJobs?.total ?? 0
   const jobsTotal = jobsData?.pages[0]?.total ?? 0
-  const hasSelection = selectedJobs.size > 0
+  const hasSelection = canOperate === true && selectedJobs.size > 0
   const selectionHasScheduledJobs = Array.from(selectedJobs).some((id) => id.startsWith('repeat:'))
   const timezone = getTimezoneAbbreviation()
   const warnings = metrics?.warnings ?? []
@@ -1434,15 +1446,17 @@ function QueueDetailPage() {
               ) : null}
 
               {tab === 'jobs' && showErrorGroups ? null : tab === 'scheduled' ? (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  className="ml-auto self-center"
-                  onClick={handleOpenScheduledJobCreate}
-                >
-                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
-                  Schedule job
-                </Button>
+                canOperate ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="ml-auto self-center"
+                    onClick={handleOpenScheduledJobCreate}
+                  >
+                    <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                    Schedule job
+                  </Button>
+                ) : null
               ) : hasSelection ? (
                 <div className="flex min-h-8 min-w-0 flex-1 flex-wrap items-center gap-2">
                   <span className="mr-1 text-[13px] font-medium tabular-nums">
@@ -1553,6 +1567,7 @@ function QueueDetailPage() {
                 connectionId={connectionId}
                 queueName={queueName}
                 isPaused={isPaused}
+                canRetry={canOperate === true}
               />
             ) : tab === 'jobs' ? (
               <>
@@ -1563,18 +1578,20 @@ function QueueDetailPage() {
                   <table className="w-full caption-bottom border-separate border-spacing-0 text-[13px]">
                     <TableHeader className="border-b-0 bg-transparent">
                       <TableRow className="hover:bg-transparent">
-                        <TableHead className={cn(STICKY_HEAD_CLASS, 'w-9 pl-3 pr-0')}>
-                          <input
-                            type="checkbox"
-                            aria-label="Select all loaded jobs"
-                            checked={
-                              visibleJobs.length > 0 && selectedJobs.size === visibleJobs.length
-                            }
-                            onChange={toggleAllJobs}
-                            disabled={visibleJobs.length === 0}
-                            className={cn(CHECKBOX_CLASS, 'block')}
-                          />
-                        </TableHead>
+                        {canOperate ? (
+                          <TableHead className={cn(STICKY_HEAD_CLASS, 'w-9 pl-3 pr-0')}>
+                            <input
+                              type="checkbox"
+                              aria-label="Select all loaded jobs"
+                              checked={
+                                visibleJobs.length > 0 && selectedJobs.size === visibleJobs.length
+                              }
+                              onChange={toggleAllJobs}
+                              disabled={visibleJobs.length === 0}
+                              className={cn(CHECKBOX_CLASS, 'block')}
+                            />
+                          </TableHead>
+                        ) : null}
                         <TableHead className={cn(STICKY_HEAD_CLASS, 'w-full min-w-48')}>
                           Name
                         </TableHead>
@@ -1655,14 +1672,16 @@ function QueueDetailPage() {
                                 title="No jobs yet"
                                 description="Jobs appear here as soon as they are enqueued."
                                 actions={
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => setAddJobDialogOpen(true)}
-                                  >
-                                    <Plus className="h-4 w-4" aria-hidden="true" />
-                                    Add a job
-                                  </Button>
+                                  canOperate ? (
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => setAddJobDialogOpen(true)}
+                                    >
+                                      <Plus className="h-4 w-4" aria-hidden="true" />
+                                      Add a job
+                                    </Button>
+                                  ) : undefined
                                 }
                               />
                             )}
@@ -1677,7 +1696,9 @@ function QueueDetailPage() {
                             connectionId={connectionId}
                             queueName={queueName}
                             selected={selectedJobs.has(job.id)}
-                            onToggleSelect={() => toggleJobSelection(job.id)}
+                            onToggleSelect={
+                              canOperate ? () => toggleJobSelection(job.id) : undefined
+                            }
                           />
                         ))
                       )}
@@ -1754,14 +1775,16 @@ function QueueDetailPage() {
                             title="No scheduled jobs"
                             description="Schedulers enqueue a job on a cron pattern or a fixed interval."
                             actions={
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={handleOpenScheduledJobCreate}
-                              >
-                                <Repeat className="h-4 w-4" aria-hidden="true" />
-                                Create the first scheduler
-                              </Button>
+                              canOperate ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={handleOpenScheduledJobCreate}
+                                >
+                                  <Repeat className="h-4 w-4" aria-hidden="true" />
+                                  Create the first scheduler
+                                </Button>
+                              ) : undefined
                             }
                           />
                         </TableCell>
@@ -1787,39 +1810,43 @@ function QueueDetailPage() {
         </Tabs>
       )}
 
-      <AddJobDialog
-        queueName={queueName}
-        open={addJobDialogOpen}
-        onOpenChange={setAddJobDialogOpen}
-      />
+      {canOperate ? (
+        <>
+          <AddJobDialog
+            queueName={queueName}
+            open={addJobDialogOpen}
+            onOpenChange={setAddJobDialogOpen}
+          />
 
-      <RetryQueueDialog
-        queueName={queueName}
-        queueJobCounts={queue?.jobCounts}
-        open={retryDialogOpen}
-        onOpenChange={setRetryDialogOpen}
-      />
+          <RetryQueueDialog
+            queueName={queueName}
+            queueJobCounts={queue?.jobCounts}
+            open={retryDialogOpen}
+            onOpenChange={setRetryDialogOpen}
+          />
 
-      <PurgeQueueDialog
-        queueName={queueName}
-        queueJobCounts={queue?.jobCounts}
-        open={purgeDialogOpen}
-        onOpenChange={setPurgeDialogOpen}
-      />
+          <PurgeQueueDialog
+            queueName={queueName}
+            queueJobCounts={queue?.jobCounts}
+            open={purgeDialogOpen}
+            onOpenChange={setPurgeDialogOpen}
+          />
 
-      <DeleteQueueDialog
-        queueName={queueName}
-        open={deleteDialogOpen}
-        onOpenChange={setDeleteDialogOpen}
-      />
+          <DeleteQueueDialog
+            queueName={queueName}
+            open={deleteDialogOpen}
+            onOpenChange={setDeleteDialogOpen}
+          />
 
-      {/* Keyed so a queue or connection change while open never reuses the old form. */}
-      <QueueFlowControlsDialog
-        key={`${connectionId}:${queueName}`}
-        queueName={queueName}
-        open={flowControlsDialogOpen}
-        onOpenChange={setFlowControlsDialogOpen}
-      />
+          {/* Keyed so a queue or connection change while open never reuses the old form. */}
+          <QueueFlowControlsDialog
+            key={`${connectionId}:${queueName}`}
+            queueName={queueName}
+            open={flowControlsDialogOpen}
+            onOpenChange={setFlowControlsDialogOpen}
+          />
+        </>
+      ) : null}
     </div>
   )
 }
@@ -2159,7 +2186,8 @@ function JobRow({
   connectionId: string
   queueName: string
   selected: boolean
-  onToggleSelect: () => void
+  /** Absent when the user may not act on jobs, so there is nothing to select them for. */
+  onToggleSelect?: () => void
 }) {
   const [copied, setCopied] = useState(false)
   const navigate = useNavigate()
@@ -2234,15 +2262,17 @@ function JobRow({
       role="link"
       tabIndex={0}
     >
-      <TableCell className="h-9 w-9 py-0 pl-3 pr-0">
-        <input
-          type="checkbox"
-          aria-label={`Select job ${job.id}`}
-          checked={selected}
-          onChange={onToggleSelect}
-          className={cn(CHECKBOX_CLASS, 'block')}
-        />
-      </TableCell>
+      {onToggleSelect ? (
+        <TableCell className="h-9 w-9 py-0 pl-3 pr-0">
+          <input
+            type="checkbox"
+            aria-label={`Select job ${job.id}`}
+            checked={selected}
+            onChange={onToggleSelect}
+            className={cn(CHECKBOX_CLASS, 'block')}
+          />
+        </TableCell>
+      ) : null}
       {/* Name takes the slack and truncates; a failed job shows why without opening it. */}
       <TableCell className="h-9 w-full max-w-0 py-0">
         <div className="flex min-w-0 items-baseline gap-2.5">

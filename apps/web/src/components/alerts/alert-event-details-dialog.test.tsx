@@ -83,9 +83,18 @@ function createEvent(overrides: Partial<AlertEventRecord> = {}): AlertEventRecor
   }
 }
 
-function renderDialog(event: AlertEventRecord, onOpenChange = () => {}) {
+function renderDialog(
+  event: AlertEventRecord,
+  { onOpenChange = () => {}, canRetryDelivery = true } = {}
+) {
   return render(
-    <AlertEventDetailsDialog orgSlug="acme" event={event} open onOpenChange={onOpenChange} />
+    <AlertEventDetailsDialog
+      orgSlug="acme"
+      event={event}
+      open
+      onOpenChange={onOpenChange}
+      canRetryDelivery={canRetryDelivery}
+    />
   )
 }
 
@@ -110,6 +119,12 @@ describe('AlertEventDetailsDialog', () => {
     expect(
       screen.getByText('Linear team is required before alert delivery can create issues.')
     ).toBeInTheDocument()
+  })
+
+  it('shows the failure without a retry to people who may not send it', () => {
+    renderDialog(createEvent(), { canRetryDelivery: false })
+    expect(screen.getByText('failed')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
   })
 
   it('lists missed schedules for people, and says how many more there are', () => {
@@ -176,7 +191,7 @@ describe('AlertEventDetailsDialog', () => {
         announcedWith: { connectionId: 'conn-1', queueName: 'email:receipts', ruleName: 'Stalled' },
         deliveries: [],
       }),
-      onOpenChange
+      { onOpenChange }
     )
 
     expect(screen.queryByText(/raw-id/)).not.toBeInTheDocument()

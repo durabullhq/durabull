@@ -28,6 +28,8 @@ interface FailedJobGroupsProps {
   connectionId: string
   queueName: string
   isPaused?: boolean
+  /** False for viewers, who may look but not retry. */
+  canRetry?: boolean
 }
 
 /** The failed jobs of a queue by cause, so that a fixed cause can be retried on its own. */
@@ -36,6 +38,7 @@ export function FailedJobGroups({
   connectionId,
   queueName,
   isPaused = false,
+  canRetry = true,
 }: FailedJobGroupsProps) {
   const { data, error, isFetching, refetch } = useFailedJobGroups(queueName)
   const retryMutation = useRetryFailedJobGroup()
@@ -152,6 +155,7 @@ export function FailedJobGroups({
                       lockedPlan={
                         bulkPlan && group.count > 1 ? <PlanBadge plan={bulkPlan} /> : null
                       }
+                      canRetry={canRetry}
                       disabled={retryMutation.isPending}
                       onRetry={() => requestRetry(group)}
                     />
@@ -229,6 +233,7 @@ function GroupRow({
   connectionId,
   queueName,
   lockedPlan,
+  canRetry,
   disabled,
   onRetry,
 }: {
@@ -237,6 +242,7 @@ function GroupRow({
   connectionId: string
   queueName: string
   lockedPlan: ReactNode
+  canRetry: boolean
   disabled: boolean
   onRetry: () => void
 }) {
@@ -281,18 +287,20 @@ function GroupRow({
         {formatDate(group.lastSeen)}
       </TableCell>
       <TableCell className="pl-0 text-right">
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={onRetry}
-          disabled={disabled}
-          aria-label={`Retry these: ${countJobs(group.count)} ${jobName}, ${reasonEnd ?? reasonStart}`}
-        >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">Retry these</span>
-          <span className="sm:hidden">Retry</span>
-          {lockedPlan}
-        </Button>
+        {canRetry ? (
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={onRetry}
+            disabled={disabled}
+            aria-label={`Retry these: ${countJobs(group.count)} ${jobName}, ${reasonEnd ?? reasonStart}`}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Retry these</span>
+            <span className="sm:hidden">Retry</span>
+            {lockedPlan}
+          </Button>
+        ) : null}
       </TableCell>
     </TableRow>
   )

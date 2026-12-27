@@ -25,6 +25,7 @@ import {
   useRunConnectionQueueDiscovery,
   useTestConnection,
 } from '@/hooks/use-connections'
+import { useEntitlement } from '@/hooks/use-entitlement'
 import {
   type MemberRole,
   useActiveOrganization,
@@ -32,6 +33,7 @@ import {
   useOrganizationInvitations,
   useOrganizationMembers,
 } from '@/hooks/use-organization'
+import { ASSIGNABLE_ROLES, memberRoleInfo } from '@/lib/member-roles'
 import { cn } from '@/lib/utils'
 
 interface OrganizationOnboardingProps {
@@ -63,6 +65,11 @@ const socialProviders: Array<{
   { id: 'github', name: 'GitHub', icon: Github },
 ]
 
+/** The role most teammates need comes first. */
+const ONBOARDING_ROLES = [...ASSIGNABLE_ROLES].sort(
+  (a, b) => Number(b.value === 'member') - Number(a.value === 'member')
+)
+
 /**
  * First-run flow for a workspace with no Redis connection. Connecting Redis is
  * the one required step and leads the page; on a hosted workspace two optional
@@ -85,6 +92,8 @@ export function OrganizationOnboarding({
   } = useOrganizationMembers()
   const { data: invitations = [], isLoading: invitationsLoading } = useOrganizationInvitations()
   const inviteMember = useInviteMember()
+  const entitlement = useEntitlement()
+  const canInviteViewers = entitlement.isKnown && entitlement.can('members.viewer_role')
 
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<MemberRole>('member')
@@ -246,8 +255,14 @@ export function OrganizationOnboarding({
                           value={inviteRole}
                           onChange={(event) => setInviteRole(event.target.value as MemberRole)}
                         >
-                          <option value="member">Member</option>
-                          <option value="admin">Admin</option>
+                          {/* The team page explains the plan when it does not include viewers. */}
+                          {ONBOARDING_ROLES.filter(
+                            (role) => role.value !== 'viewer' || canInviteViewers
+                          ).map((role) => (
+                            <option key={role.value} value={role.value} title={role.description}>
+                              {role.label}
+                            </option>
+                          ))}
                         </Select>
                       </div>
                       <Button
@@ -263,6 +278,10 @@ export function OrganizationOnboarding({
                       </Button>
                     </div>
                   </div>
+
+                  <p className="text-xs text-muted-foreground">
+                    {memberRoleInfo(inviteRole).description}.
+                  </p>
 
                   {inviteSuccess ? (
                     <p className="flex items-center gap-1.5 text-[13px] leading-5 text-status-success">

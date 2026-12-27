@@ -72,7 +72,9 @@ function planHighlights(plan: CloudPlan): string[] {
   const prefix = limitPrefix(plan)
   return [
     `${prefix}${countOf(plan.limits.connections, 'Redis connection')}`,
-    `${prefix}${countOf(plan.limits.members, 'member')}`,
+    `${prefix}${countOf(plan.limits.members, 'member')}${
+      plan.features.viewerRole ? ', with read-only viewers' : ''
+    }`,
     'All queues on included connections',
     `${prefix}${plan.limits.alertRules} enabled alert rules`,
     `${historyLabel(plan.limits.historyDays)} of queue and Redis health history`,
@@ -210,6 +212,7 @@ export function V2PricingPlans() {
 const MATRIX: Array<{ label: string; value: (plan: CloudPlan) => string | boolean }> = [
   { label: 'Enabled Redis connections', value: (p) => planLimit(p, p.limits.connections) },
   { label: 'Members (incl. pending invitations)', value: (p) => planLimit(p, p.limits.members) },
+  { label: 'Read-only viewer role', value: (p) => p.features.viewerRole },
   { label: 'Queues on included connections', value: () => 'All' },
   { label: 'Fees per job, retry or MCP call', value: () => 'None' },
   { label: 'Inspect jobs, logs, queues and workers', value: () => true },

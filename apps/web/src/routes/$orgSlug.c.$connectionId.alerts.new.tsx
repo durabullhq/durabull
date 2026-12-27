@@ -10,6 +10,7 @@ import {
 import { isEditableRule } from '@/components/alerts/alert-rule-form'
 import { useConnection } from '@/components/connection-provider'
 import { Button } from '@/components/ui/button'
+import { RoleLoadError, ViewOnlyPage } from '@/components/view-only'
 import {
   useConnectionAlertRules,
   useCreateAlertRule,
@@ -34,14 +35,24 @@ export function CreateAlertRuleRoute() {
   const { orgSlug, connectionId } = Route.useParams()
   const { template, from } = Route.useSearch()
   const navigate = useNavigate()
-  const { currentConnection } = useConnection()
+  const { currentConnection, canOperate, error: roleError } = useConnection()
   const queuesQuery = useQueues({ pageSize: 100 })
   const createRuleMutation = useCreateAlertRule(connectionId)
   const linearIntegrationQuery = useLinearIntegration()
   const rulesQuery = useConnectionAlertRules(from ? connectionId : undefined)
   const entitlement = useEntitlement()
 
-  if (from && rulesQuery.isLoading) {
+  if (canOperate === false) {
+    return (
+      <ViewOnlyPage
+        title="You cannot create alert rules"
+        backTo={`/${orgSlug}/c/${connectionId}/alerts/rules`}
+      />
+    )
+  }
+
+  if (canOperate === undefined && roleError) return <RoleLoadError message={roleError.message} />
+  if (canOperate === undefined || (from && rulesQuery.isLoading)) {
     return <AlertRuleBuilderSkeleton />
   }
 
