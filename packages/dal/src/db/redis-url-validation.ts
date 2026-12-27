@@ -1,3 +1,5 @@
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
+
 /**
  * Shared Redis URL validation.
  * This validator is used for both API-submitted URLs and env-driven URLs.
@@ -58,6 +60,10 @@ export function allowsInternalConnections(): boolean {
  * - all environments: protocol + URL format validation
  */
 export function validateRedisUrlForEnvironment(url: string): RedisUrlValidationResult {
+  // Reserved for connections that go through the private-network connector.
+  if (isConnectorRedisUrl(url.trim())) {
+    return { valid: false, error: 'This address is reserved. Create a private connection instead.' }
+  }
   if (allowsInternalConnections()) {
     try {
       const parsed = new URL(url)

@@ -135,7 +135,7 @@ async function recordRequest(c: Context): Promise<void> {
   // A retry that found nothing to retry.
   if (outcome === 'success' && note.count === 0 && isRoutine(action)) return
 
-  const isConnectionRoute = route.includes(' /api/connections/:id')
+  const isConnectionRoute = / \/api\/(connections|connectors)\/:id/.test(route)
   recordActivity({
     organizationId,
     source: 'app',

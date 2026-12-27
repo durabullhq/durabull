@@ -4,7 +4,10 @@ import { useSyncExternalStore } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 interface SessionState {
-  data: { user: { id: string; email: string; name: string }; session: { id: string } } | null
+  data: {
+    user: { id: string; email: string; name: string }
+    session: { id: string; activeOrganizationId?: string }
+  } | null
   isPending: boolean
 }
 
@@ -46,13 +49,17 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import { appConfigQueryKey } from '@/hooks/use-app-config'
+import { useAppMode } from '@/hooks/use-app-mode'
 import { useAuth } from '@/hooks/use-auth'
 
 const CONSUMER_COUNT = 12
 
-function signedIn(id: string): SessionState {
+function signedIn(id: string, activeOrganizationId?: string): SessionState {
   return {
-    data: { user: { id, email: `${id}@example.com`, name: id }, session: { id: `session-${id}` } },
+    data: {
+      user: { id, email: `${id}@example.com`, name: id },
+      session: { id: `session-${id}`, activeOrganizationId },
+    },
     isPending: false,
   }
 }
@@ -156,6 +163,89 @@ describe('useAuth app config sync', () => {
     await settle(queryClient)
 
     expect(configGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['once', true, 1],
+    ['not', false, 0],
+  ])('refetches %s when the organization changes and the config by organization is %s', async (_, byOrganization, requests) => {
+    configGetMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ authless: false, connectorsByOrganization: byOrganization }),
+    }))
+    const queryClient = createQueryClient()
+    render(<App queryClient={queryClient} consumers={CONSUMER_COUNT} />)
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    configGetMock.mockClear()
+
+    await setSession(signedIn('user-1', 'org-2'))
+    await settle(queryClient)
+
+    expect(configGetMock).toHaveBeenCalledTimes(requests)
+  })
+
+  it('does not show what the config said about another organization or user', async () => {
+    const answers: Array<() => void> = []
+    let connectors = true
+    configGetMock.mockImplementation(async () => {
+      const config = { authless: false, connectorsByOrganization: true, connectors }
+      if (!connectors) await new Promise<void>((resolve) => answers.push(resolve))
+      return { ok: true, json: async () => config }
+    })
+    function Option() {
+      const { connectors: offered } = useAppMode()
+      return <p>{offered ? 'offered' : 'not offered'}</p>
+    }
+    const queryClient = createQueryClient()
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <AuthConsumer />
+        <Option />
+      </QueryClientProvider>
+    )
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    expect(view.getByText('offered')).toBeInTheDocument()
+
+    connectors = false
+    await setSession(signedIn('user-1', 'org-2'))
+    // The answer for the new organization is not there yet.
+    expect(answers).toHaveLength(1)
+    expect(await view.findByText('not offered')).toBeInTheDocument()
+    await act(async () => answers.shift()?.())
+    await settle(queryClient)
+
+    connectors = true
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    expect(view.getByText('offered')).toBeInTheDocument()
+    await setSession(SIGNED_OUT)
+    expect(await view.findByText('not offered')).toBeInTheDocument()
+  })
+
+  it('nor when the answer for the user before arrives after the sign-out', async () => {
+    const config = { authless: false, connectorsByOrganization: true, connectors: true }
+    configGetMock.mockImplementation(async () => ({ ok: true, json: async () => config }))
+    function Option() {
+      const { connectors: offered } = useAppMode()
+      return <p>{offered ? 'offered' : 'not offered'}</p>
+    }
+    const queryClient = createQueryClient()
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <AuthConsumer />
+        <Option />
+      </QueryClientProvider>
+    )
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    await setSession(SIGNED_OUT)
+    // What a request that was on its way leaves behind.
+    await act(async () => queryClient.setQueryData(appConfigQueryKey, config))
+    configGetMock.mockImplementation(() => new Promise(() => {}))
+    await setSession(signedIn('user-2', 'org-2'))
+    expect(await view.findByText('not offered')).toBeInTheDocument()
   })
 
   it('syncs each query client on its own', async () => {

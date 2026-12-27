@@ -3,7 +3,7 @@ import { authClient } from '@durabull/auth/client'
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
-import { appConfigQueryKey } from './use-app-config'
+import { type AppConfigResponse, appConfigQueryKey } from './use-app-config'
 import { useAppMode } from './use-app-mode'
 
 /**
@@ -100,23 +100,38 @@ export function hasAuthError(result: AuthResponse): boolean {
 }
 
 /**
- * The user whose sign-in each query client last refetched the app config for. Many components
+ * The user and organization each query client last refetched the app config for. Many components
  * call useAuth at once, so a per-component ref would refetch once for each of them.
  */
-const appConfigSyncedUserIds = new WeakMap<QueryClient, string>()
+const appConfigSyncedFor = new WeakMap<
+  QueryClient,
+  { userId: string | null; organizationId: string | null }
+>()
+
+/** What the config says about one organization must not be shown to the next one until it is fetched. */
+function forgetOrganizationConfig(queryClient: QueryClient) {
+  queryClient.setQueryData<AppConfigResponse>(appConfigQueryKey, (config) =>
+    config?.connectorsByOrganization ? { ...config, connectors: false } : config
+  )
+}
 
 /**
  * Convenience hook that provides the session with loading state
  * and auth methods with proper typing.
  */
 export function useAuth() {
-  const { isLoading: modeLoading } = useAppMode()
+  const { isLoading: modeLoading, connectorsByOrganization } = useAppMode()
   const session = useSession()
   const queryClient = useQueryClient()
   const identifiedUserIdRef = useRef<string | null>(null)
 
   const user = session.data?.user ?? null
   const sessionData = session.data?.session ?? null
+  // Null while the config is the same for every organization, so switching costs no request.
+  const configOrganizationId = connectorsByOrganization
+    ? ((sessionData as { activeOrganizationId?: string | null } | null)?.activeOrganizationId ??
+      null)
+    : null
 
   // Identify user in PostHog when they sign in
   useEffect(() => {
@@ -137,21 +152,22 @@ export function useAuth() {
     }
   }, [user])
 
-  // Ensure /api/app/config refetches once per signed-in user.
+  // Ensure /api/app/config refetches once per signed-in user, and per organization if it
+  // depends on that.
   // The server updates user.lastSignInAt during this request.
   useEffect(() => {
-    if (!user) {
-      appConfigSyncedUserIds.delete(queryClient)
-      return
+    const synced = appConfigSyncedFor.get(queryClient)
+    const userId = user?.id ?? null
+    if (!synced && !userId) return
+    if (synced?.userId === userId && synced.organizationId === configOrganizationId) return
+    // Also when somebody signs in after a sign-out: an answer for the user before can arrive in between.
+    if (synced && (synced.organizationId || synced.userId !== userId)) {
+      forgetOrganizationConfig(queryClient)
     }
-
-    if (appConfigSyncedUserIds.get(queryClient) === user.id) {
-      return
-    }
-
-    appConfigSyncedUserIds.set(queryClient, user.id)
+    appConfigSyncedFor.set(queryClient, { userId, organizationId: configOrganizationId })
+    if (!userId) return
     void queryClient.invalidateQueries({ queryKey: appConfigQueryKey })
-  }, [queryClient, user])
+  }, [queryClient, user, configOrganizationId])
 
   return {
     // Session data

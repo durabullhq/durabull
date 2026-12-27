@@ -586,3 +586,14 @@ describe('demo actions change what the real API would change', () => {
     expect(await thresholds()).toHaveLength(1)
   })
 })
+
+it('does not know private connections, whatever the server offers', async () => {
+  const { get, send } = setup()
+  expect((await get('/app/config')).body.connectors).toBeUndefined()
+  for (const connection of (await get('/connections')).body.connections)
+    expect(connection.kind).toBeUndefined()
+  for (const path of ['', '/demo-redis/rotate', '/demo-redis/revoke', '/demo-redis/check']) {
+    const { status, body } = await send('POST', `/connectors${path}`, {})
+    expect([status, body.error], path).toEqual([403, DEMO_REFUSAL])
+  }
+})

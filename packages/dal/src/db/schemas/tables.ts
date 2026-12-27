@@ -42,6 +42,7 @@ export { invitation, member, organization } from './organization/schema'
 export { queueHistory } from './queue-history/schema'
 // Redis Connection schema tables
 export { connectionEnvironments, redisConnection } from './redis-connection/schema'
+export { connectorInstance, redisConnector } from './redis-connector/schema'
 export { redisDiscoveredQueue } from './redis-discovered-queue/schema'
 export { redisHealthSample } from './redis-health-sample/schema'
 export { slackAlertMessage } from './slack-alert-message/schema'

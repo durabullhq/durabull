@@ -1,0 +1,142 @@
+diff --git a/.env.example b/.env.example
+index e3f37396..39b9a0ae 100644
+--- a/.env.example
++++ b/.env.example
+@@ -16,6 +16,8 @@
+ # Optional: addresses or CIDR ranges this deployment reaches Redis from, shown to people who add a
+ # connection so they can allow them in their firewall. Separate them with commas.
+ # DURABULL_OUTBOUND_IPS=203.0.113.7,198.51.100.0/24
++# Optional: offer the connector for Redis servers in private networks (docs/adr/0003)
++# DURABULL_CONNECTOR_ENABLED=true
+ 
+ # -----------------------------------------------------------------------------
+ # Env-Driven Redis Connections (works in authenticated or authless mode)
+diff --git a/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx b/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx
+index 7c120897..7bbadc03 100644
+--- a/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx
++++ b/apps/web/content/documentation/deployment/cloud-vs-self-hosted.mdx
+@@ -14,7 +14,8 @@ description: Choose between Durabull Cloud and self-hosted deployment based on t
+ ### Choose Self-Hosted When
+ 
+ - You require full infrastructure control.
+-- You need private-network-only operation.
++- You need private-network-only operation. If only Redis is private, Cloud can reach it through the
++  [Private Redis Connector](/documentation/getting-started/private-redis-connector).
+ - You want custom deployment topologies and security controls.
+ 
+ ## Cost
+diff --git a/apps/web/content/documentation/deployment/plans-and-billing.mdx b/apps/web/content/documentation/deployment/plans-and-billing.mdx
+index 3a16d1b6..c5fa9f74 100644
+--- a/apps/web/content/documentation/deployment/plans-and-billing.mdx
++++ b/apps/web/content/documentation/deployment/plans-and-billing.mdx
+@@ -42,7 +42,8 @@ contractual SLAs are not part of any plan today.
+ - **Connections**: each enabled connection to a Redis logical database counts once, however many
+   queues it holds. A disconnected but enabled connection still counts. Disable a connection in
+   **Settings → Connections** to stop its polling, alert evaluation, and operational access; disabled
+-  connections do not count. Different logical databases (or duplicate saved records) count separately.
++  connections do not count. A Redis in a private network, connected through the
++  [connector](/documentation/getting-started/private-redis-connector), counts the same on every plan. Different logical databases (or duplicate saved records) count separately.
+ - **Members**: the owner and active members count. Pending invitations reserve a seat until they are
+   accepted, revoked, or expire. Viewers count like any other member. A person in two organizations uses a seat in each.
+ - **Alert rules and destinations**: enabled rules and saved destinations count. Disabling an extra rule
+diff --git a/apps/web/content/documentation/getting-started/connection-management.mdx b/apps/web/content/documentation/getting-started/connection-management.mdx
+index ba279ac6..748a817c 100644
+--- a/apps/web/content/documentation/getting-started/connection-management.mdx
++++ b/apps/web/content/documentation/getting-started/connection-management.mdx
+@@ -44,6 +44,10 @@ they can see a connection's URL. Members can list connections and use them;
+ viewers can only look. In authless mode the
+ local user is the owner.
+ 
++A Redis that Durabull cannot reach is connected through the
++[Private Redis Connector](/documentation/getting-started/private-redis-connector). Such a connection has a
++token instead of a URL. Everything else, including plan limits and alert rules, works the same.
++
+ ## Connection Validation and Safety
+ 
+ When creating/testing a connection URL:
+diff --git a/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx b/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx
+index d00ccf82..4c64e50d 100644
+--- a/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx
++++ b/apps/web/content/documentation/getting-started/connection-troubleshooting.mdx
+@@ -20,6 +20,13 @@ Use this guide if you are adding a new Redis connection and the test or create f
+ 
+ ## Common Connection Issues
+ 
++### Redis in a Private Network
++
++If Durabull cannot reach your Redis at all, because it has no public address or you do not want to open
++a port, run the [Private Redis Connector](/documentation/getting-started/private-redis-connector) next to
++it. For a connection that already uses the connector, see
++[what its messages mean](/documentation/getting-started/private-redis-connector#if-it-does-not-work).
++
+ ### TLS Encryption
+ 
+ Use `rediss://` when your Redis provider requires TLS. Use `redis://` only for a connection that does not require TLS.
+diff --git a/apps/web/content/documentation/getting-started/environment-variables.mdx b/apps/web/content/documentation/getting-started/environment-variables.mdx
+index c8ceabc3..e1a96c6a 100644
+--- a/apps/web/content/documentation/getting-started/environment-variables.mdx
++++ b/apps/web/content/documentation/getting-started/environment-variables.mdx
+@@ -23,6 +23,7 @@ configuration; see [Docker configuration](/documentation/deployment/docker#add-s
+ | `DURABULL_AUTHLESS` | `false` | Bypass login and grant owner access. Use only in trusted local/private environments. |
+ | `DURABULL_ENV_CONNECTIONS` | `false` | Manage Redis connections through environment variables instead of UI/API create/edit/delete. |
+ | `DURABULL_OUTBOUND_IPS` | Unset | Addresses or CIDR ranges this deployment reaches Redis from, separated by commas. Shown beside the connection URL field so people can allow them in their firewall, and readable without signing in. Values that are not an address or range are ignored. |
++| `DURABULL_CONNECTOR_ENABLED` | `false` | Offer the [Private Redis Connector](/documentation/getting-started/private-redis-connector) for Redis servers this server cannot reach: `true`, or organization ids separated by commas. |
+ | `TRUST_PROXY` | `false` | Honor forwarding headers for rate-limit keys; enable only behind a proxy that controls those headers. Cloud enables this behavior automatically. |
+ | `DISABLE_RATE_LIMIT` | `false` | Disable all in-memory API and MCP rate limits. Keep unset in production. |
+ 
+diff --git a/apps/web/content/documentation/meta.json b/apps/web/content/documentation/meta.json
+index 618f5ba7..ffb11dba 100644
+--- a/apps/web/content/documentation/meta.json
++++ b/apps/web/content/documentation/meta.json
+@@ -10,6 +10,7 @@
+     "getting-started/authentication-and-organizations",
+     "getting-started/connection-management",
+     "getting-started/connection-troubleshooting",
++    "getting-started/private-redis-connector",
+     "---Self Hosting---",
+     "self-hosting/setup",
+     "self-hosting/installation",
+diff --git a/apps/web/content/documentation/reference/http-api.mdx b/apps/web/content/documentation/reference/http-api.mdx
+index e536d355..9cab8055 100644
+--- a/apps/web/content/documentation/reference/http-api.mdx
++++ b/apps/web/content/documentation/reference/http-api.mdx
+@@ -147,6 +147,26 @@ receive `403` with `"code": "org_admin_required"`. `GET /api/connections` return
+ tells whether the caller has that role, and `canOperate`, which is `false` for viewers.
+ `GET /api/connections/:id` returns `url: null` to members and viewers.
+ 
++A private connection has `kind: "connector"` and no `url`; others have no `kind`. It exists only with
++`DURABULL_CONNECTOR_ENABLED=true`:
++
++| Method | Path | Purpose |
++| --- | --- | --- |
++| `POST` | `/api/connectors` | Create a private connection; returns its token once |
++| `GET` | `/api/connectors/:id` | `waiting`, `online`, `reconnecting`, `offline` or `revoked`, and when it was last seen |
++| `POST` | `/api/connectors/:id/check` | Send `PING` to Redis through the connector |
++| `POST` | `/api/connectors/:id/rotate` | Replace the token; returns the new one once |
++| `POST` | `/api/connectors/:id/revoke` | Revoke the token |
++
++Creating, replacing and revoking need the owner or admin role. The connector itself uses the WebSocket
++at `/api/connector/v1/connect`. Requests for a connection whose connector is away return `503` with the
++code `connector_offline`; `connector_redis_unreachable` and `connector_redis_auth` mean that the
++connector is there, but Redis is not usable. `connector_limit` means that one of its
++limits was reached: a reply or all replies of one request were too large, a large reply arrived too slowly
++while others waited, or the connector did not take the commands. The organization is then refused for a few
++seconds with the same code. `message` says which it was. `connector_busy` means that no place was free, so
++try again in a moment.
++
+ ### Organization resources
+ 
+ | Method | Path | Purpose |
+diff --git a/apps/web/content/documentation/workflows/activity-log.mdx b/apps/web/content/documentation/workflows/activity-log.mdx
+index 94a33544..4fe875d9 100644
+--- a/apps/web/content/documentation/workflows/activity-log.mdx
++++ b/apps/web/content/documentation/workflows/activity-log.mdx
+@@ -21,7 +21,7 @@ Durabull Cloud records activity on every plan, so an upgrade shows up to 90 days
+ | Queues | Pause, resume, clean, purge, delete, flow controls |
+ | Jobs | Add, retry, run now, change data, remove, clear logs or stack traces |
+ | Schedulers | Create, change, delete |
+-| Connections | Add, change, delete, delete a Redis key, open a connection together with its Redis URL |
++| Connections | Add, change, delete, delete a Redis key, open a connection together with its Redis URL, create or revoke a connector token |
+ | Alerts | Rules, snoozes, destinations, acknowledged and resolved incidents, alerts sent again |
+ | Team | Invitations, joins, role changes, removals, organization settings |
+ | Service accounts | Create, replace the token, enable or disable, delete |

@@ -30,7 +30,7 @@ export async function drainBackgroundTasks(timeoutMs = 3_000): Promise<void> {
         // Twice, because the work that is finished in between can leave something for a hook.
         for (let round = 0; round < 2; round++) {
           await Promise.all([...shutdownHooks].map((hook) => hook()))
-          while (pending.size) await Promise.allSettled([...pending])
+          await backgroundWorkSettled()
         }
       })(),
       new Promise<never>((_, reject) => {
@@ -40,6 +40,11 @@ export async function drainBackgroundTasks(timeoutMs = 3_000): Promise<void> {
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+/** Resolves when no tracked work is left. Wait with a limit of your own. */
+export async function backgroundWorkSettled(): Promise<void> {
+  while (pending.size) await Promise.allSettled([...pending])
 }
 
 export interface BackgroundOwnershipDeps {

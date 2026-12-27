@@ -36,6 +36,8 @@
     "@durabull/email": "workspace:*",
     "@durabull/env": "workspace:*",
     "@durabull/mcp": "workspace:*",
+    "@durabull/redis-connector": "workspace:*",
+    "@durabull/utils": "workspace:*",
     "@hono/zod-validator": "^0.4.2",
     "better-auth": "^1.4.9",
     "bullmq": "^5.62.0",

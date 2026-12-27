@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { redisDiscoveredQueueRepository } from '@durabull/dal'
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import type { RedisConnectionOptions } from './redis'
 import { scanQueuesPage } from './redis'
 
@@ -176,6 +177,8 @@ export async function startQueueDiscovery(
       }
     })
 
+  // A connector that is away is nothing to report. `lastError` keeps the reason.
+  if (isConnectorRedisUrl(connectionUrl)) runPromise.catch(() => {})
   activeDiscoveryRuns.set(connectionId, runPromise)
 
   return getQueueDiscoveryStatus(connectionId)

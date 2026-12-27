@@ -2,16 +2,24 @@ import { isAllowedPosthogHostname } from '@durabull/analytics/server'
 import { getDatabaseMode, shouldUseEnvConnections } from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import { HTTPException } from 'hono/http-exception'
+import { routePath } from 'hono/route'
 import { secureHeaders } from 'hono/secure-headers'
 
 import { authActivityRecorder } from './activity/auth-activity'
 import { activityRecorder } from './activity/middleware'
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
 import { toBillingHttpError } from './billing/errors'
+import {
+  isConnectorEnabled,
+  isConnectorEnabledFor,
+  isConnectorLimitedToOrganizations,
+} from './connector'
+import { LOST_REPLY, StreamAbortError } from './connector/resp-scanner'
 import { getAuth } from './lib/auth'
 import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
@@ -44,6 +52,7 @@ import alertsGlobalRoutes from './routes/alerts-global'
 import authRoutes from './routes/auth'
 import billingRoutes, { billingWebhookRoutes } from './routes/billing'
 import connectionsRoutes from './routes/connections'
+import connectorsRoutes from './routes/connectors'
 import emailPreferencesRoutes from './routes/email-preferences'
 import invitationsRoutes from './routes/invitations'
 import jobsRoutes from './routes/jobs'
@@ -123,6 +132,28 @@ function redactSensitiveErrorData(message: string): string {
     .replace(/(args:\s*\[[^\]]*?"[^"]*?",\s*")[^"]*(")/gi, '$1[REDACTED]$2')
 }
 
+/**
+ * What ioredis says for every command that has no reply when its connection ends. Answers for direct
+ * connections stay as they were before there were connectors.
+ */
+function isClosedPrivateConnection(error: unknown, connectionUrl: string | undefined): boolean {
+  return (
+    error instanceof Error &&
+    error.message === 'Connection is closed.' &&
+    connectionUrl !== undefined &&
+    isConnectorRedisUrl(connectionUrl)
+  )
+}
+
+/** Redis may have run the command, so whoever sent a write has to look before sending it again. */
+function noReplyMessage(error: Error, method: string): string {
+  const reason = error instanceof StreamAbortError ? error.message : LOST_REPLY
+  if (method !== 'GET' && method !== 'HEAD') {
+    return `${reason} The change may have been made; check before you repeat it.`
+  }
+  return reason === LOST_REPLY ? `${reason} Try again.` : reason
+}
+
 function isRedisConnectionError(error: unknown): boolean {
   if (error instanceof RedisUnavailableError) {
     return true
@@ -167,7 +198,7 @@ export interface CreateApiAppOptions {
   enforceBillingDeploymentSafety?: boolean
 }
 
-function getAppConfig() {
+function getAppConfig(organizationId?: string | null) {
   const persistence = getDatabaseMode()
   const posthogKey = env.POSTHOG_KEY ?? null
 
@@ -184,6 +215,13 @@ function getAppConfig() {
       uiHost: DEFAULT_POSTHOG_UI_HOST,
     },
     telemetry: getTelemetryStatus(),
+    ...(isConnectorEnabled()
+      ? {
+          connectors: isConnectorEnabledFor(organizationId),
+          /** `connectors` is not the same for every organization. */
+          connectorsByOrganization: isConnectorLimitedToOrganizations(),
+        }
+      : {}),
     version: getAppVersionPayload(),
     billing: {
       enabled: getBillingConfig().enabled,
@@ -238,6 +276,7 @@ const apiRoutes = new Hono()
   })
   // Connections endpoint
   .route('/connections', connectionsRoutes)
+  .route('/connectors', connectorsRoutes)
   .route('/team', teamRoutes)
   .route('/billing/webhook', billingWebhookRoutes)
   .route('/billing', billingRoutes)
@@ -310,13 +349,36 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
       return c.json(billingError.body, billingError.status)
     }
 
-    if (isRedisConnectionError(error)) {
+    const lostReply =
+      error instanceof StreamAbortError ||
+      isClosedPrivateConnection(error, c.get('connectionUrl' as never) as string | undefined)
+    if (lostReply || isRedisConnectionError(error)) {
       const detail = redactSensitiveErrorData(normalizeErrorMessage(error))
-      console.error(`[redis] ${detail}`)
+      if (lostReply) {
+        // The route and not the path, which has names of queues and ids of jobs. "Connection is closed."
+        // can also be a client that Durabull closed too early, and only the stack tells that apart.
+        const where = `${c.req.method} ${routePath(c, -1)} (${c.get('connectionId' as never)})`
+        const stack = !(error instanceof StreamAbortError) && error.stack
+        console.error(`[redis] ${where}: ${stack ? redactSensitiveErrorData(stack) : detail}`)
+      } else {
+        console.error(`[redis] ${detail}`)
+      }
       return c.json(
         {
           error: 'Redis connection unavailable',
-          message: REDIS_CONNECTION_ERROR_MESSAGE,
+          ...(error instanceof RedisUnavailableError && error.problem
+            ? {
+                code: error.problem,
+                message: error.publicMessage ?? REDIS_CONNECTION_ERROR_MESSAGE,
+              }
+            : lostReply
+              ? {
+                  ...(error instanceof StreamAbortError && error.overLimit
+                    ? { code: 'connector_limit' }
+                    : {}),
+                  message: noReplyMessage(error, c.req.method),
+                }
+              : { message: REDIS_CONNECTION_ERROR_MESSAGE }),
           detail: env.NODE_ENV === 'production' ? undefined : detail,
         },
         503
@@ -463,6 +525,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   api.use('/session', sessionMiddleware)
   api.use('/app/config', sessionMiddleware)
   api.use('/connections/*', sessionMiddleware)
+  if (isConnectorEnabled()) api.use('/connectors/*', sessionMiddleware)
   api.use('/team/*', sessionMiddleware)
   api.use('/user-settings/*', sessionMiddleware)
   api.use('/mcp/*', sessionMiddleware)
@@ -483,7 +546,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   api
     .get('/app/config', async (c) => {
       await touchUserLastSignIn(c.get('user')?.id)
-      return c.json(getAppConfig())
+      return c.json(getAppConfig(c.get('organizationId')))
     })
     .get('/session', (c) => {
       const user = c.get('user')
@@ -492,6 +555,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
       return c.json({ user, session, organization })
     })
     .route('/connections', connectionsRoutes)
+    .route('/connectors', connectorsRoutes)
     .route('/team', teamRoutes)
     .route('/billing', billingRoutes)
     .route('/service-accounts', serviceAccountsRoutes)

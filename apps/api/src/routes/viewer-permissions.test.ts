@@ -12,9 +12,11 @@ import {
   member,
   organization,
   redisConnectionRepository,
+  redisConnectorRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
+import { type FakeRedis, fakeRedis } from '../connector/testing'
 import { setBillingConfigForTests } from '../billing/config'
 
 const KEY = '0123456789abcdef'.repeat(4)
@@ -33,6 +35,9 @@ const REFUSED_TO_VIEWERS = [
   'PATCH /api/connections/:id',
   'DELETE /api/connections/:id',
   'POST /api/connections/test',
+  'POST /api/connectors',
+  'POST /api/connectors/:id/rotate',
+  'POST /api/connectors/:id/revoke',
   'POST /api/billing/checkout',
   'POST /api/billing/checkout/confirm',
   'POST /api/billing/checkout/cancel',
@@ -102,6 +107,7 @@ const REFUSED_TO_VIEWERS = [
 const OPEN = [
   'PUT /api/user-settings',
   'PUT /api/user-settings/weekly-email',
+  'POST /api/connectors/:id/check',
   'POST /api/c/:connectionId/queues/discovery',
   'POST /api/billing/events/upgrade-prompt',
 ]
@@ -143,6 +149,7 @@ const MIDDLEWARE = [
   'ALL /api/billing/*',
   'ALL /api/c/:connectionId/*',
   'ALL /api/connections/*',
+  'ALL /api/connectors/*',
   'ALL /api/email/unsubscribe',
   'ALL /api/integrations/*',
   'ALL /api/integrations/slack/*',
@@ -232,6 +239,8 @@ const RULE_BODY = {
   notificationChannels: [],
 }
 
+let redis: FakeRedis
+
 describe('viewer role', () => {
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'durabull-viewer-'))
@@ -240,6 +249,8 @@ describe('viewer role', () => {
     mutableEnv.DATABASE_URL = undefined
     mutableEnv.DURABULL_AUTHLESS = false
     mutableEnv.DURABULL_ENV_CONNECTIONS = false
+    // Off by default, and then its routes are not there to be checked.
+    mutableEnv.DURABULL_CONNECTOR_ENABLED = true
     mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = KEY
     mutableEnv.DURABULL_SECRET_ENCRYPTION_KEY = KEY
     await closeDb()
@@ -254,10 +265,14 @@ describe('viewer role', () => {
         .values({ id: `m-${name}`, organizationId: ORG, userId: userIds[name], role: name })
     }
     await signUp('outsider')
+    // One that answers: a discovery that fails before the request waits for it is an unhandled error.
+    redis = await fakeRedis(([name]) =>
+      name?.toLowerCase() === 'scan' ? '*2\r\n$1\r\n0\r\n*0\r\n' : undefined
+    )
     connectionId = (
       await redisConnectionRepository.create({
         name: 'Production',
-        url: 'redis://user:secret@127.0.0.1:1',
+        url: redis.url.replace('redis://', 'redis://user:secret@'),
         environment: 'production',
         isDefault: true,
         prefix: 'bull',
@@ -275,6 +290,7 @@ describe('viewer role', () => {
 
   afterAll(async () => {
     setBillingConfigForTests(null)
+    redis.close()
     await closeDb()
     Object.assign(mutableEnv, original)
     if (originalPgliteDir) process.env.DURABULL_PGLITE_DIR = originalPgliteDir
@@ -304,7 +320,7 @@ describe('viewer role', () => {
     // Only that the role is no obstacle. Saving a theme fails for every role here,
     // because user_settings.id is a uuid column and these user ids are not uuids.
     for (const route of OPEN) {
-      // Waited for, or the scan of the unreachable Redis would fail after this test ended.
+      // Waited for, so that the scan does not outlive this test.
       const url = route.replace(/discovery$/, 'discovery?wait=1')
       expect([route, (await call('viewer', url)).body?.code]).not.toEqual([route, 'read_only_role'])
     }
@@ -343,6 +359,32 @@ describe('viewer role', () => {
     expect((await call('member', RULE, RULE_BODY)).body.code).toBe('read_only_role')
     await setRole('viewer', 'member')
     expect((await call('viewer', RULE, RULE_BODY)).status).toBe(201)
+  })
+
+  it('shows a private connection to everybody, and its token to owners and admins only', async () => {
+    const { id } = await redisConnectorRepository.create(
+      {
+        name: 'Private',
+        environment: 'staging',
+        prefix: 'bull',
+        isDefault: false,
+        organizationId: ORG,
+      },
+      () => 'h'.repeat(43)
+    )
+    for (const name of ['member', 'viewer']) {
+      expect((await call(name, `GET /api/connectors/${id}`)).status).toBe(200)
+      // The page asks for this by itself.
+      expect((await call(name, `POST /api/connectors/${id}/check`)).status).toBe(200)
+    }
+    const changes = ['', `/${id}/rotate`, `/${id}/revoke`]
+    for (const path of changes) {
+      const refused = await call('member', `POST /api/connectors${path}`, { name: 'Mine' })
+      expect([path, refused.status, refused.body.code]).toEqual([path, 403, 'org_admin_required'])
+    }
+    await setRole('member', 'admin')
+    expect((await call('member', `POST /api/connectors/${id}/rotate`)).status).toBe(200)
+    await redisConnectionRepository.deleteIfNoAlertRules(id, ORG)
   })
 
   it('never reads a role wider than it is written', async () => {

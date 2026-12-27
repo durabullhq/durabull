@@ -1,7 +1,12 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import { Queue } from 'bullmq'
 import { Redis } from 'ioredis'
+import { connectorHub } from '../connector/hub'
+import { createIoRedisConnector } from '../connector/ioredis-connector'
+import { StreamAbortError } from '../connector/resp-scanner'
+import { ConnectorError, type ConnectorProblem } from '../connector/tunnel-stream'
 import { buildIoRedisConnectionOptions, type RedisConnectionOptions } from './connection-options'
 
 export type { RedisConnectionOptions } from './connection-options'
@@ -15,9 +20,20 @@ export class RedisUnavailableError extends Error {
   readonly code = 'REDIS_UNAVAILABLE'
   readonly connectionId: string
   readonly connectionName?: string
+  /** Set for connections through the private-network connector. */
+  readonly problem?: ConnectorProblem
+  /** What to tell people about `problem`. */
+  readonly publicMessage?: string
 
-  constructor(connectionId: string, message: string, connectionName?: string) {
+  constructor(
+    connectionId: string,
+    message: string,
+    connectionName?: string,
+    cause?: ConnectorError
+  ) {
     super(message)
+    this.problem = cause?.problem
+    this.publicMessage = cause?.message
     this.name = 'RedisUnavailableError'
     this.connectionId = connectionId
     this.connectionName = connectionName
@@ -47,11 +63,19 @@ const redisConnectionPromises = new Map<string, Promise<Redis>>()
 // attempts against dead hosts grow the heap until the process runs out of memory.
 const recentRedisConnectionFailures = new Map<
   string,
-  { message: string; permanent: boolean; consecutive: number; retryAt: number }
+  {
+    message: string
+    permanent: boolean
+    consecutive: number
+    retryAt: number
+    cause?: ConnectorError
+  }
 >()
 // The most specific error each client reported (permanent errors win over later generic ones);
 // connect() itself only rejects with "Connection is closed"
 const redisErrorCauses = new WeakMap<Redis, string>()
+// The same, for what went wrong behind a private-network connector
+const connectorErrors = new WeakMap<Redis, ConnectorError>()
 // Cache recent log lines to dedupe noisy repeated errors
 const recentRedisErrorLogs = new Map<string, { message: string; at: number }>()
 // Cache for queues keyed by connection ID, connection URL, prefix, and queue name
@@ -125,12 +149,14 @@ function isPermanentRedisConnectionError(message: string): boolean {
 function toRedisUnavailableError(
   connectionId: string,
   connectionName: string | undefined,
-  message: string
+  message: string,
+  cause?: ConnectorError
 ): RedisUnavailableError {
   return new RedisUnavailableError(
     connectionId,
     `Failed to connect to Redis (${connectionName ?? connectionId}): ${message}`,
-    connectionName
+    connectionName,
+    cause
   )
 }
 
@@ -194,13 +220,15 @@ function handleRedisClientEnd(connectionKey: string, redis: Redis) {
   if (!recentFailure || Date.now() >= recentFailure.retryAt) {
     recordRedisConnectionFailure(
       connectionKey,
-      redisErrorCauses.get(redis) ?? 'Connection is closed.'
+      redisErrorCauses.get(redis) ?? 'Connection is closed.',
+      connectorErrors.get(redis)
     )
   }
 }
 
 /** Close the cached client of a connection that was deleted, disabled, or pointed elsewhere. */
 export function closeRedisConnection(connectionId: string) {
+  connectorHub.revoke(connectionId)
   for (const [connectionKey, cached] of redisConnections) {
     if (cached.connectionId !== connectionId) continue
     forgetRedisClient(connectionKey, cached.redis)
@@ -272,13 +300,40 @@ export async function assertHostnameResolves(connectionUrl: string): Promise<voi
   if (hostname) await resolveHostname(hostname)
 }
 
-/** Backoff key shared by every client and queue for one connection. */
+/**
+ * A connector that is away needs no socket and no backoff, because asking for it costs nothing.
+ * Fails at once unless it is expected back within seconds.
+ */
+async function assertConnectorOnline(
+  connectionId: string,
+  connectionName: string | undefined
+): Promise<void> {
+  try {
+    await connectorHub.waitUntilOnline(connectionId)
+  } catch (error) {
+    if (!(error instanceof ConnectorError)) throw error
+    throw toRedisUnavailableError(connectionId, connectionName, error.message, error)
+  }
+}
+
+/** Whatever failed before, a connector that just came online deserves a fresh attempt. */
+connectorHub.onOnline((connectionId) => {
+  for (const key of recentRedisConnectionFailures.keys()) {
+    if (key.startsWith(JSON.stringify([connectionId]).slice(0, -1))) {
+      recentRedisConnectionFailures.delete(key)
+    }
+  }
+})
+
+/** Key of the shared client, and of the backoff of every client and queue for one connection. */
 function redisFailureKey(
   connectionId: string,
   connectionUrl: string,
   options?: RedisConnectionOptions
 ): string {
-  return JSON.stringify([connectionId, connectionUrl, options?.allowSelfSignedCerts ?? false])
+  const key = [connectionId, connectionUrl, options?.allowSelfSignedCerts ?? false]
+  const separate = options?.background && isConnectorRedisUrl(connectionUrl)
+  return JSON.stringify(separate ? [...key, 'background'] : key)
 }
 
 function assertNotBackingOff(
@@ -288,22 +343,32 @@ function assertNotBackingOff(
 ) {
   const recentFailure = recentRedisConnectionFailures.get(failureKey)
   if (recentFailure && Date.now() < recentFailure.retryAt) {
-    throw toRedisUnavailableError(connectionId, connectionName, recentFailure.message)
+    throw toRedisUnavailableError(
+      connectionId,
+      connectionName,
+      recentFailure.message,
+      recentFailure.cause
+    )
   }
 }
 
-function markPermanentRedisFailure(failureKey: string, message: string) {
+function markPermanentRedisFailure(failureKey: string, message: string, cause?: ConnectorError) {
   const previous = recentRedisConnectionFailures.get(failureKey)
   recentRedisConnectionFailures.set(failureKey, {
     message,
     permanent: true,
     consecutive: previous?.consecutive ?? 0,
     retryAt: Math.max(previous?.retryAt ?? 0, Date.now() + REDIS_FAILURE_COOLDOWN_MS),
+    cause,
   })
 }
 
-function recordRedisConnectionFailure(failureKey: string, message: string) {
-  const consecutive = (recentRedisConnectionFailures.get(failureKey)?.consecutive ?? 0) + 1
+function recordRedisConnectionFailure(failureKey: string, message: string, cause?: ConnectorError) {
+  // Asking a connector that has no room costs little, and there may be room again in seconds.
+  const consecutive =
+    cause?.problem === 'connector_busy'
+      ? 1
+      : (recentRedisConnectionFailures.get(failureKey)?.consecutive ?? 0) + 1
   const permanent = isPermanentRedisConnectionError(message)
   const backoffMs = Math.min(
     REDIS_FAILURE_BACKOFF_BASE_MS * 2 ** (consecutive - 1),
@@ -314,6 +379,7 @@ function recordRedisConnectionFailure(failureKey: string, message: string) {
     permanent,
     consecutive,
     retryAt: Date.now() + (permanent ? Math.max(backoffMs, REDIS_FAILURE_COOLDOWN_MS) : backoffMs),
+    cause,
   })
 }
 
@@ -334,6 +400,7 @@ function shouldLogRedisError(connectionId: string, message: string): boolean {
 }
 
 function buildRedisClient(
+  connectionId: string,
   connectionUrl: string,
   cacheKey: string,
   failureKey: string,
@@ -347,11 +414,15 @@ function buildRedisClient(
       if (attempts > REDIS_MAX_RECONNECT_ATTEMPTS) return null
       return Math.min(attempts * REDIS_RECONNECT_BASE_DELAY_MS, REDIS_RECONNECT_MAX_DELAY_MS)
     },
-    ...buildIoRedisConnectionOptions(options),
+    // The connector does TLS itself, so the certificate option does not apply to it.
+    ...(isConnectorRedisUrl(connectionUrl)
+      ? { Connector: createIoRedisConnector(connectionId) }
+      : buildIoRedisConnectionOptions(options)),
   })
 
   redis.on('error', (error) => {
     const message = getSafeRedisErrorMessage(error)
+    if (error instanceof ConnectorError) connectorErrors.set(redis, error)
 
     if (shouldLogRedisError(cacheKey, message)) {
       console.error(`❌ Redis error (${label}): ${message}`)
@@ -365,7 +436,16 @@ function buildRedisClient(
     }
 
     if (permanent) {
-      markPermanentRedisFailure(failureKey, message)
+      markPermanentRedisFailure(failureKey, message, connectorErrors.get(redis))
+      forgetRedisClient(cacheKey, redis)
+      disconnectRedisClient(redis)
+    } else if (error instanceof StreamAbortError) {
+      // The connector refuses to reconnect this client, which fails its commands with this error.
+      forgetRedisClient(cacheKey, redis)
+    } else if (error instanceof ConnectorError && redis.status === 'ready') {
+      // ioredis would send commands without a reply again on the next stream. Redis may have run
+      // them already, so that adds a job twice. End them instead; the next caller gets a new client
+      // without a backoff.
       forgetRedisClient(cacheKey, redis)
       disconnectRedisClient(redis)
     }
@@ -389,6 +469,8 @@ export async function getRedis(
   const shouldCache = lifecycle.cache !== false
   const sharedCacheKey = redisFailureKey(connectionId, connectionUrl, options)
   const cacheKey = shouldCache ? sharedCacheKey : `caller-owned:${sharedCacheKey}`
+  const viaConnector = isConnectorRedisUrl(connectionUrl)
+  if (viaConnector) await assertConnectorOnline(connectionId, connectionName)
   if (shouldCache) {
     const cached = redisConnections.get(cacheKey)
     if (cached && cached.redis.status !== 'end') {
@@ -416,8 +498,9 @@ export async function getRedis(
     let readyTimer: ReturnType<typeof setTimeout> | undefined
 
     try {
-      await assertHostnameResolves(connectionUrl)
+      if (!viaConnector) await assertHostnameResolves(connectionUrl)
       const client = buildRedisClient(
+        connectionId,
         connectionUrl,
         cacheKey,
         sharedCacheKey,
@@ -438,9 +521,10 @@ export async function getRedis(
       return client
     } catch (error) {
       const message = (redis && redisErrorCauses.get(redis)) ?? getSafeRedisErrorMessage(error)
-      recordRedisConnectionFailure(sharedCacheKey, message)
+      const cause = redis && connectorErrors.get(redis)
+      recordRedisConnectionFailure(sharedCacheKey, message, cause)
       if (redis) disconnectRedisClient(redis)
-      throw toRedisUnavailableError(connectionId, connectionName, message)
+      throw toRedisUnavailableError(connectionId, connectionName, message, cause)
     } finally {
       clearTimeout(readyTimer)
       if (shouldCache) redisConnectionPromises.delete(cacheKey)
@@ -558,15 +642,10 @@ export async function getQueue(
   prefix = 'bull',
   options?: RedisConnectionOptions
 ): Promise<Queue> {
-  const cacheKey = JSON.stringify([
-    connectionId,
-    connectionUrl,
-    prefix,
-    name,
-    options?.allowSelfSignedCerts ?? false,
-  ])
-
   const connectionKey = redisFailureKey(connectionId, connectionUrl, options)
+  const cacheKey = JSON.stringify([connectionKey, prefix, name])
+
+  if (isConnectorRedisUrl(connectionUrl)) await assertConnectorOnline(connectionId, undefined)
   const client = redisConnections.get(connectionKey)
   if (client?.redis.status === 'end') handleRedisClientEnd(connectionKey, client.redis)
 

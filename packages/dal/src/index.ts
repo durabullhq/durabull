@@ -206,6 +206,7 @@ export {
   redisConnection,
 } from './db/schemas/redis-connection/schema'
 export type { NewRedisConnection, RedisConnection } from './db/schemas/redis-connection/types'
+export type { RedisConnector } from './db/schemas/redis-connector/types'
 export {
   type QueueDiscoveryState,
   queueDiscoveryStates,
@@ -313,6 +314,7 @@ export {
 } from './repositories/queue-history'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'
+export { type ConnectorAccess, redisConnectorRepository } from './repositories/redis-connector'
 export { redisDiscoveredQueueRepository } from './repositories/redis-discovered-queue'
 export {
   type RedisHealthSampleBucket,

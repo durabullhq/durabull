@@ -52,6 +52,33 @@ describe('ConnectionUnavailable', () => {
     expect(screen.queryByRole('link', { name: 'Connection settings' })).not.toBeInTheDocument()
   })
 
+  it('tells why a private connection is away, and when its connector was last there', () => {
+    setTestEntitlement({ plan: 'free' })
+    const lastSeenAt = new Date(Date.now() - 5 * 60_000).toISOString()
+    const { rerender } = render(
+      <ConnectionUnavailable
+        {...PROPS}
+        reason="connector"
+        connector={{ state: 'offline', lastSeenAt }}
+        showRulesLink={false}
+      />
+    )
+    expect(screen.getByText('The connector of Production is offline')).toBeInTheDocument()
+    expect(screen.getByText(/last seen 5m ago/)).toBeInTheDocument()
+    expect(screen.getByText(/alert rules are not checked/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Connection settings' })).toBeInTheDocument()
+
+    rerender(
+      <ConnectionUnavailable
+        {...PROPS}
+        reason="connector"
+        connector={{ state: 'waiting', lastSeenAt: null }}
+        showRulesLink={false}
+      />
+    )
+    expect(screen.getByText('Production is waiting for its connector')).toBeInTheDocument()
+  })
+
   it('sends a disabled connection to its settings, not to billing', () => {
     setTestEntitlement({ plan: 'team' })
     render(<ConnectionUnavailable {...PROPS} reason="disabled" showRulesLink />)

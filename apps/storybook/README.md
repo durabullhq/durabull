@@ -25,7 +25,7 @@ Upload **the contents of `dist`** to any static host. No API server, database, R
 
 The site build (`bun run build:edge`, or `bun run build:unified`) includes the complete catalog at **`/ui/`** in `apps/web/dist-edge/public/site/ui`. It also publishes dashboard fonts at `/fonts`; marketing screenshots and videos already exist at their production paths. No additional service, domain, or proxy is required. `apps/web/server/site.ts` redirects `/ui` to `/ui/` before loading the manager's relative assets.
 
-For a standalone Vercel deployment, select `apps/storybook` as the Root Directory and enable access to files outside that directory. The included `vercel.json` builds the monorepo workspace and publishes `dist`. For other standalone hosts, use `bun run build:storybook` from the repo root with `apps/storybook/dist` as the publish directory. Serve standalone builds at the domain root so the existing product assets retain their URLs.
+For a standalone Vercel deployment, select `apps/storybook` as the Root Directory and enable access to files outside that directory. The included `vercel.json` builds the monorepo workspace and publishes `dist`. For other standalone hosts, use `bun run --cwd apps/storybook build:public` from the repo root with `apps/storybook/dist` as the publish directory. Serve standalone builds at the domain root so the existing product assets retain their URLs.
 
 The fixture worker is loaded relative to `iframe.html`, so at `/ui/` its default scope is **`/ui/`**. It intercepts requests from catalog previews without controlling the marketing pages or documentation. `bun apps/web/server.ts` serves Storybook's `.html` URLs and their query strings while retaining marketing's existing clean URLs.
 

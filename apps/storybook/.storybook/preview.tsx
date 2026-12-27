@@ -4,6 +4,7 @@ import { controlledStory } from '../src/controlled-story'
 import {
   setBillingScenario,
   setCanManageOrganization,
+  setConnectorFixture,
   setFixtureState,
   setSlackFixture,
   setUpdateAvailable,
@@ -32,6 +33,7 @@ const preview: Preview = {
       setCanManageOrganization(parameters.canManageOrganization ?? true)
       setViewer(parameters.viewer === true)
       setSlackFixture(parameters.slackFixture ?? 'connected')
+      setConnectorFixture(parameters.connectorFixture ?? 'off')
       setSignedIn(parameters.signedIn !== false)
       setDesktop(parameters.desktop === true)
       return {}
@@ -41,7 +43,7 @@ const preview: Preview = {
     controlledStory,
     (Story, context) => (
       <CatalogProvider
-        key={`${context.id}-${context.parameters.fixtureState ?? 'ready'}-${context.parameters.slackFixture ?? 'connected'}`}
+        key={`${context.id}-${context.parameters.fixtureState ?? 'ready'}-${context.parameters.slackFixture ?? 'connected'}-${context.parameters.connectorFixture ?? 'off'}`}
         theme={context.globals.theme === 'dark' ? 'dark' : 'light'}
       >
         {context.title.startsWith('Marketing/') ? (

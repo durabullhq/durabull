@@ -21,6 +21,12 @@ import {
   PausedBadge,
 } from '@/components/billing/plan-access'
 import { useConnection } from '@/components/connection-provider'
+import { ConnectorDialog } from '@/components/connections/connector-dialog'
+import { ConnectorSetup } from '@/components/connections/connector-setup'
+import {
+  type RedisNetwork,
+  RedisNetworkChoice,
+} from '@/components/connections/redis-network-choice'
 import { OutboundAddresses } from '@/components/outbound-addresses'
 import {
   AdminActions,
@@ -71,6 +77,7 @@ import {
   useTestConnection,
   useUpdateConnection,
 } from '@/hooks/use-connections'
+import { useCreatePrivateConnection, useRefreshConnections } from '@/hooks/use-connector'
 import { useEntitlement } from '@/hooks/use-entitlement'
 import { ApiError, isPlanDenial } from '@/lib/api'
 import { limitDenial } from '@/lib/billing'
@@ -84,6 +91,8 @@ interface RedisConnection {
   isDefault: boolean
   environment: ConnectionEnvironment | null
   prefix: string
+  /** `connector`: in a private network, reached through the customer's connector. */
+  kind?: 'connector'
   enabled?: boolean
   /** Paused by the organization's plan connection limit. */
   suspended?: boolean
@@ -126,14 +135,17 @@ export function ConnectionsSettingsPage({
 }: {
   createFromSearch?: boolean
 }) {
-  const { envConnections } = useAppMode()
+  const { envConnections, connectors } = useAppMode()
   const { connections, canManage, error } = useConnection()
   // Unknown role and unknown list are the same state: nothing has loaded yet.
   const isLoading = canManage === undefined
   const canEdit = canManage === true && !envConnections
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  // A new dialog for every connection, so the token of the last one is never shown again.
+  const [createDialogKey, setCreateDialogKey] = useState(0)
   const [editingConnection, setEditingConnection] = useState<RedisConnection | null>(null)
   const [deletingConnection, setDeletingConnection] = useState<RedisConnection | null>(null)
+  const [connectorOf, setConnectorOf] = useState<RedisConnection | null>(null)
   const entitlement = useEntitlement()
   // At the limit, say so before the form is filled in rather than after.
   const openCreateDialog = useCallback(() => {
@@ -142,8 +154,9 @@ export function ConnectionsSettingsPage({
       limitDenial('connections.enabled', current)
       return
     }
+    if (connectors) setCreateDialogKey((key) => key + 1)
     setCreateDialogOpen(true)
-  }, [entitlement])
+  }, [entitlement, connectors])
   const mobileActions = useMemo(
     () =>
       canEdit ? (
@@ -287,6 +300,7 @@ export function ConnectionsSettingsPage({
                   canViewSecrets={canManage === true}
                   onEdit={() => setEditingConnection(connection)}
                   onDelete={() => setDeletingConnection(connection)}
+                  onConnector={connectors ? () => setConnectorOf(connection) : undefined}
                 />
               ))}
             </TableBody>
@@ -298,6 +312,7 @@ export function ConnectionsSettingsPage({
         <>
           {/* Create Dialog */}
           <ConnectionFormDialog
+            key={createDialogKey}
             open={createFormOpen}
             onOpenChange={setCreateFormOpen}
             mode="create"
@@ -310,6 +325,14 @@ export function ConnectionsSettingsPage({
             mode="edit"
             connectionId={editingConnection?.id}
           />
+
+          {connectorOf ? (
+            <ConnectorDialog
+              connection={connectorOf}
+              canManage={canEdit}
+              onClose={() => setConnectorOf(null)}
+            />
+          ) : null}
 
           <DeleteConnectionDialog
             connection={deletingConnection}
@@ -328,12 +351,15 @@ function ConnectionRow({
   canViewSecrets,
   onEdit,
   onDelete,
+  onConnector,
 }: {
   connection: RedisConnection
   readOnly: boolean
   canViewSecrets: boolean
   onEdit: () => void
   onDelete: () => void
+  /** Missing while private connections are turned off on this server. */
+  onConnector?: () => void
 }) {
   const [showUrl, setShowUrl] = useState(false)
   const { data: detail, isLoading: detailLoading } = useConnectionDetail(
@@ -375,46 +401,57 @@ function ConnectionRow({
       </TableCell>
 
       <TableCell>
-        <div className="flex min-w-44 max-w-md items-center gap-1">
-          <span
-            className={cn(
-              'min-w-0 font-mono text-xs',
-              revealedUrl ? 'break-all' : 'select-none truncate text-faint'
-            )}
-            title={
-              canViewSecrets ? undefined : 'Only organization admins can view connection URLs.'
-            }
-          >
-            {detailLoading ? 'Loading…' : (revealedUrl ?? MASKED_URL)}
-          </span>
-          {canViewSecrets ? (
-            <button
-              type="button"
-              onClick={() => {
-                trackEvent(AnalyticsEvents.CONNECTION_URL_TOGGLED, {
-                  visible: !showUrl,
-                  connection_id: connection.id,
-                })
-                setShowUrl(!showUrl)
-              }}
-              aria-label={
-                showUrl
-                  ? `Hide connection URL for ${connection.name}`
-                  : `Show connection URL for ${connection.name}`
-              }
-              aria-pressed={showUrl}
-              title={showUrl ? 'Hide URL' : 'Show URL'}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              {showUrl ? (
-                <EyeOff className="h-3.5 w-3.5" aria-hidden />
-              ) : (
-                <Eye className="h-3.5 w-3.5" aria-hidden />
+        {connection.kind === 'connector' ? (
+          <div className="flex min-w-44 items-center gap-2 text-xs text-muted-foreground">
+            Private network
+            {onConnector ? (
+              <Button variant="outline" size="xs" onClick={onConnector}>
+                Connector
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex min-w-44 max-w-md items-center gap-1">
+            <span
+              className={cn(
+                'min-w-0 font-mono text-xs',
+                revealedUrl ? 'break-all' : 'select-none truncate text-faint'
               )}
-            </button>
-          ) : null}
-          {revealedUrl ? <CopyButton value={revealedUrl} label="connection URL" /> : null}
-        </div>
+              title={
+                canViewSecrets ? undefined : 'Only organization admins can view connection URLs.'
+              }
+            >
+              {detailLoading ? 'Loading…' : (revealedUrl ?? MASKED_URL)}
+            </span>
+            {canViewSecrets ? (
+              <button
+                type="button"
+                onClick={() => {
+                  trackEvent(AnalyticsEvents.CONNECTION_URL_TOGGLED, {
+                    visible: !showUrl,
+                    connection_id: connection.id,
+                  })
+                  setShowUrl(!showUrl)
+                }}
+                aria-label={
+                  showUrl
+                    ? `Hide connection URL for ${connection.name}`
+                    : `Show connection URL for ${connection.name}`
+                }
+                aria-pressed={showUrl}
+                title={showUrl ? 'Hide URL' : 'Show URL'}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              >
+                {showUrl ? (
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" aria-hidden />
+                )}
+              </button>
+            ) : null}
+            {revealedUrl ? <CopyButton value={revealedUrl} label="connection URL" /> : null}
+          </div>
+        )}
       </TableCell>
 
       <TableCell className="font-mono text-xs text-muted-foreground">{connection.prefix}</TableCell>
@@ -511,7 +548,10 @@ function ConnectionFormDialog({
   connectionId?: string
 }) {
   const navigate = useNavigate()
+  const { connectors } = useAppMode()
   const { orgSlug } = useParams({ strict: false }) as { orgSlug?: string }
+  const [network, setNetwork] = useState<RedisNetwork>('public')
+  const [connector, setConnector] = useState<{ id: string; token: string } | null>(null)
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [prefix, setPrefix] = useState('bull')
@@ -526,6 +566,8 @@ function ConnectionFormDialog({
     mode === 'edit' && open ? (connectionId ?? null) : null
   )
   const createMutation = useCreateConnection()
+  const createPrivateMutation = useCreatePrivateConnection()
+  const refreshConnections = useRefreshConnections()
   const updateMutation = useUpdateConnection()
   const testMutation = useTestConnection()
   const runQueueDiscoveryMutation = useRunConnectionQueueDiscovery()
@@ -534,7 +576,12 @@ function ConnectionFormDialog({
     mode === 'create' && open && !!discoveryConnectionId
   )
 
-  const isLoading = createMutation.isPending || updateMutation.isPending
+  const isPrivate =
+    mode === 'edit' ? existingConnection?.kind === 'connector' : connectors && network === 'private'
+  const creation = isPrivate ? createPrivateMutation : createMutation
+  const saveError = mode === 'edit' ? updateMutation.error : creation.error
+  const isLoading =
+    createMutation.isPending || createPrivateMutation.isPending || updateMutation.isPending
   const isTesting = testMutation.isPending
   const isDiscovering =
     mode === 'create' &&
@@ -566,9 +613,20 @@ function ConnectionFormDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    // A create link closes the form at the plan's limit, which this connection may reach.
+    if (mode === 'create' && isPrivate) onOpenChange(true)
 
     try {
-      if (mode === 'create') {
+      if (mode === 'create' && isPrivate) {
+        const created = await createPrivateMutation.mutateAsync({
+          name,
+          environment,
+          isDefault,
+          prefix,
+        })
+        setConnector({ id: created.connection.id, token: created.token })
+        void refreshConnections()
+      } else if (mode === 'create') {
         const created = await createMutation.mutateAsync({
           name,
           url,
@@ -584,11 +642,11 @@ function ConnectionFormDialog({
           id: connectionId,
           data: {
             name,
-            url,
             environment,
             isDefault,
             prefix,
-            allowSelfSignedCerts,
+            // Only the connector knows the address and TLS settings of a private Redis.
+            ...(isPrivate ? {} : { url, allowSelfSignedCerts }),
           },
         })
         onOpenChange(false)
@@ -624,9 +682,17 @@ function ConnectionFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[520px]">
+      <DialogContent className={connector ? 'sm:max-w-[560px]' : 'sm:max-w-[520px]'}>
         <DialogHeader>
-          <DialogTitle>{mode === 'create' ? 'Add connection' : 'Edit connection'}</DialogTitle>
+          <DialogTitle>
+            {mode === 'edit'
+              ? 'Edit connection'
+              : !connector
+                ? 'Add connection'
+                : discoveryConnectionId
+                  ? 'Connection added'
+                  : 'Start the connector'}
+          </DialogTitle>
           <DialogDescription>
             {mode === 'create'
               ? 'Durabull reads BullMQ queues from this Redis instance.'
@@ -706,8 +772,27 @@ function ConnectionFormDialog({
               </DialogFooter>
             )}
           </div>
+        ) : connector ? (
+          <div className="space-y-4">
+            <ConnectorSetup
+              connectionId={connector.id}
+              token={connector.token}
+              onReady={() => {
+                setDiscoveryConnectionId(connector.id)
+                runQueueDiscoveryMutation.mutate(connector.id)
+              }}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Finish later
+              </Button>
+            </DialogFooter>
+          </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === 'create' && connectors ? (
+              <RedisNetworkChoice value={network} onChange={setNetwork} />
+            ) : null}
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_160px]">
               <div className="space-y-1.5">
                 <Label htmlFor="name" className="text-[13px]">
@@ -741,80 +826,82 @@ function ConnectionFormDialog({
 
             <fieldset className="grid gap-3 border-y py-4">
               <legend className="sr-only">Redis</legend>
-              <div className="space-y-1.5">
-                <Label htmlFor="url" className="text-[13px]">
-                  Connection URL
-                </Label>
-                <div className="flex gap-2">
-                  <div className="relative min-w-0 flex-1">
-                    <Input
-                      id="url"
-                      type={showUrl ? 'text' : 'password'}
-                      value={url}
-                      onChange={(e) => {
-                        setUrl(e.target.value)
-                        setTestResult(null)
-                      }}
-                      placeholder="redis://..."
-                      required
-                      autoComplete="off"
-                      className="pr-9 font-mono"
-                    />
-                    <button
+              {isPrivate ? null : (
+                <div className="space-y-1.5">
+                  <Label htmlFor="url" className="text-[13px]">
+                    Connection URL
+                  </Label>
+                  <div className="flex gap-2">
+                    <div className="relative min-w-0 flex-1">
+                      <Input
+                        id="url"
+                        type={showUrl ? 'text' : 'password'}
+                        value={url}
+                        onChange={(e) => {
+                          setUrl(e.target.value)
+                          setTestResult(null)
+                        }}
+                        placeholder="redis://..."
+                        required
+                        autoComplete="off"
+                        className="pr-9 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowUrl((v) => !v)}
+                        className="absolute inset-y-0 right-0 flex items-center rounded-r-md px-2.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                        aria-label={showUrl ? 'Hide connection URL' : 'Show connection URL'}
+                      >
+                        {showUrl ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <Button
                       type="button"
-                      onClick={() => setShowUrl((v) => !v)}
-                      className="absolute inset-y-0 right-0 flex items-center rounded-r-md px-2.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                      aria-label={showUrl ? 'Hide connection URL' : 'Show connection URL'}
+                      variant="outline"
+                      onClick={handleTestConnection}
+                      disabled={!url || isTesting}
+                      className="shrink-0"
                     >
-                      {showUrl ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                      {isTesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      Test
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={handleTestConnection}
-                    disabled={!url || isTesting}
-                    className="shrink-0"
-                  >
-                    {isTesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                    Test
-                  </Button>
-                </div>
-                {testResult ? (
-                  <p
-                    aria-live="polite"
-                    className={cn(
-                      'flex items-start gap-2 text-xs',
-                      testResult.success ? 'text-status-success' : 'text-status-danger'
-                    )}
-                  >
-                    {testResult.success ? (
-                      <CircleCheck className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
-                    ) : (
-                      <CircleAlert className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
-                    )}
-                    <span>{testResult.message}</span>
-                  </p>
-                ) : mode === 'create' ? (
-                  <p className="text-xs text-muted-foreground">
-                    Having trouble connecting?{' '}
-                    <a
-                      href={CONNECTION_TROUBLESHOOTING_DOCS_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground"
+                  {testResult ? (
+                    <p
+                      aria-live="polite"
+                      className={cn(
+                        'flex items-start gap-2 text-xs',
+                        testResult.success ? 'text-status-success' : 'text-status-danger'
+                      )}
                     >
-                      Read connection troubleshooting
-                      <ExternalLink className="h-3 w-3" aria-hidden />
-                    </a>
-                  </p>
-                ) : null}
-                <OutboundAddresses />
-              </div>
+                      {testResult.success ? (
+                        <CircleCheck className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+                      ) : (
+                        <CircleAlert className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+                      )}
+                      <span>{testResult.message}</span>
+                    </p>
+                  ) : mode === 'create' ? (
+                    <p className="text-xs text-muted-foreground">
+                      Having trouble connecting?{' '}
+                      <a
+                        href={CONNECTION_TROUBLESHOOTING_DOCS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground"
+                      >
+                        Read connection troubleshooting
+                        <ExternalLink className="h-3 w-3" aria-hidden />
+                      </a>
+                    </p>
+                  ) : null}
+                  <OutboundAddresses />
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <Label htmlFor="prefix" className="text-[13px]">
@@ -833,25 +920,28 @@ function ConnectionFormDialog({
                 </p>
               </div>
 
-              <label className="flex cursor-pointer items-start gap-2.5">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-foreground"
-                  checked={allowSelfSignedCerts}
-                  onChange={(e) => {
-                    setAllowSelfSignedCerts(e.target.checked)
-                    setTestResult(null)
-                  }}
-                />
-                <span>
-                  <span className="block text-[13px] font-medium leading-4">
-                    Allow self-signed TLS certificates
+              {isPrivate ? null : (
+                <label className="flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-foreground"
+                    checked={allowSelfSignedCerts}
+                    onChange={(e) => {
+                      setAllowSelfSignedCerts(e.target.checked)
+                      setTestResult(null)
+                    }}
+                  />
+                  <span>
+                    <span className="block text-[13px] font-medium leading-4">
+                      Allow self-signed TLS certificates
+                    </span>
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      For providers such as Heroku Key-Value Store that use self-signed
+                      certificates.
+                    </span>
                   </span>
-                  <span className="mt-1 block text-xs text-muted-foreground">
-                    For providers such as Heroku Key-Value Store that use self-signed certificates.
-                  </span>
-                </span>
-              </label>
+                </label>
+              )}
             </fieldset>
 
             <label className="flex cursor-pointer items-start gap-2.5">
@@ -870,13 +960,7 @@ function ConnectionFormDialog({
             </label>
 
             {/* The upgrade prompt already explains a plan denial. */}
-            <FormError
-              message={
-                isPlanDenial(createMutation.error ?? updateMutation.error)
-                  ? undefined
-                  : createMutation.error?.message || updateMutation.error?.message
-              }
-            />
+            <FormError message={isPlanDenial(saveError) ? undefined : saveError?.message} />
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -884,7 +968,7 @@ function ConnectionFormDialog({
               </Button>
               <Button
                 type="submit"
-                disabled={isLoading || !name || !url || !prefix.trim()}
+                disabled={isLoading || !name || (!isPrivate && !url) || !prefix.trim()}
                 data-testid="connection-form-submit"
               >
                 {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

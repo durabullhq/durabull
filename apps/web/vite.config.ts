@@ -66,6 +66,8 @@ export default defineConfig({
       '/api/': {
         target: 'http://localhost:3001',
         changeOrigin: true,
+        // The private Redis connector opens a WebSocket here.
+        ws: true,
       },
       // MCP + OAuth discovery (same origin as APP_BASE_URL in local dev)
       '/mcp': {

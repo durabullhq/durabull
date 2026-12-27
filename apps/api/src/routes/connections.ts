@@ -5,6 +5,7 @@ import {
   shouldUseEnvConnections,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
@@ -25,6 +26,11 @@ import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
 import { canOperate, isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 import { connectionTestRateLimiter } from '../middleware/rate-limit'
+
+/** Marks a private connection. Direct ones have no `kind`. */
+function connectionKind(url: string): { kind?: 'connector' } {
+  return isConnectorRedisUrl(url) ? { kind: 'connector' } : {}
+}
 
 const CONNECTION_TEST_TIMEOUT_MS = 15_000
 const connectionPrefixSchema = z.string().trim().min(1)
@@ -82,6 +88,7 @@ const app = new Hono()
       prefix: conn.prefix,
       allowSelfSignedCerts: conn.allowSelfSignedCerts,
       enabled: conn.enabled,
+      ...connectionKind(conn.url),
       // Paused by the plan's connection limit; reversible from Settings → Billing.
       suspended: suspended.has(conn.id),
     }))
@@ -100,7 +107,8 @@ const app = new Hono()
       return c.json({ error: 'Connection not found' }, 404)
     }
 
-    const canViewSecret = await isOrgAdmin(c)
+    // Only its connector knows the address of a private one.
+    const canViewSecret = !isConnectorRedisUrl(conn.url) && (await isOrgAdmin(c))
     const suspended = await isResourceSuspended('connection', conn.id)
     // Last, so nothing can fail between counting the view and showing the URL. HEAD shows nothing.
     if (canViewSecret && c.req.method !== 'HEAD' && isFirstUrlView(c.get('user')?.id, conn.id)) {
@@ -116,6 +124,7 @@ const app = new Hono()
         id: conn.id,
         name: conn.name,
         url: canViewSecret ? conn.url : null,
+        ...connectionKind(conn.url),
         isDefault: conn.isDefault,
         environment: conn.environment,
         prefix: conn.prefix,
@@ -246,6 +255,14 @@ const app = new Hono()
       })
       if (body.enabled === true && !existing.enabled) {
         await assertCapacity(organizationId, 'connections.enabled')
+      }
+
+      // Only the connector knows this address; there is nothing here to change.
+      if (body.url !== undefined && isConnectorRedisUrl(existing.url)) {
+        return c.json(
+          { error: 'The Redis address of a private connection is set in its connector.' },
+          400
+        )
       }
 
       // Validate Redis URL if being updated

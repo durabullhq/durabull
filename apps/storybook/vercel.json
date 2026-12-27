@@ -2,6 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "cd ../.. && bun install --frozen-lockfile",
-  "buildCommand": "cd ../.. && bun run build:storybook",
+  "buildCommand": "cd ../.. && bun run --cwd apps/storybook build:public",
   "outputDirectory": "dist"
 }

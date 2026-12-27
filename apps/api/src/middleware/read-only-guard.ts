@@ -12,6 +12,8 @@ export const OPEN_TO_VIEWERS: ReadonlyArray<{ method: string; path: RegExp }> = 
   { method: 'PUT', path: /^\/api\/user-settings\/?$/ },
   // The signed-in user's own weekly summary, which covers every organization they manage.
   { method: 'PUT', path: /^\/api\/user-settings\/weekly-email\/?$/ },
+  // Sends one PING. Opening the state of a private connection does it on its own.
+  { method: 'POST', path: /^\/api\/connectors\/[^/]+\/check\/?$/ },
   // Looks for queue names in Redis. Opening the queue list does the same on its own.
   { method: 'POST', path: /^\/api\/c\/[^/]+\/queues\/discovery\/?$/ },
   // Counts that an upgrade prompt was shown.

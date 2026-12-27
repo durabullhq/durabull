@@ -15,6 +15,8 @@ export const ACTIVITY_ACTIONS = {
   'connection.created': { label: 'Added connection' },
   'connection.updated': { label: 'Changed connection' },
   'connection.deleted': { label: 'Deleted connection' },
+  'connection.connector_token_created': { label: 'Created new connector token' },
+  'connection.connector_token_revoked': { label: 'Revoked connector token' },
   'connection.url_viewed': { label: 'Opened connection with its Redis URL' },
   'redis_key.deleted': { label: 'Deleted Redis key' },
 
@@ -189,6 +191,7 @@ const INFINITIVES: Record<
   Resolved: 'resolve',
   Resumed: 'resume',
   Retried: 'retry',
+  Revoked: 'revoke',
   Sent: 'send',
   Snoozed: 'snooze',
   Started: 'start',
@@ -219,6 +222,9 @@ export const RECORDED_ROUTES: Record<string, ActivityAction> = {
   'POST /api/connections': 'connection.created',
   'PATCH /api/connections/:id': 'connection.updated',
   'DELETE /api/connections/:id': 'connection.deleted',
+  'POST /api/connectors': 'connection.created',
+  'POST /api/connectors/:id/rotate': 'connection.connector_token_created',
+  'POST /api/connectors/:id/revoke': 'connection.connector_token_revoked',
   'POST /api/billing/checkout': 'billing.checkout_started',
   'POST /api/billing/checkout/cancel': 'billing.checkout_cancelled',
   'POST /api/billing/portal': 'billing.portal_opened',
@@ -296,6 +302,7 @@ export const UNRECORDED_ROUTES: ReadonlySet<string> = new Set([
   // Open to viewers, see `OPEN_TO_VIEWERS`.
   'PUT /api/user-settings',
   'PUT /api/user-settings/weekly-email',
+  'POST /api/connectors/:id/check',
   'POST /api/c/:connectionId/queues/discovery',
   'POST /api/billing/events/upgrade-prompt',
 ])

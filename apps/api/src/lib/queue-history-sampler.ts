@@ -149,7 +149,7 @@ async function connectInTime(connection: RedisConnection, deadline: number): Pro
     connection.id,
     connection.url,
     connection.name,
-    toRedisConnectionOptions(connection.allowSelfSignedCerts),
+    { ...toRedisConnectionOptions(connection.allowSelfSignedCerts), background: true },
     { cache: false }
   )
   try {

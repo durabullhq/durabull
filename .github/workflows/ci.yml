@@ -71,6 +71,13 @@ jobs:
       - name: Run mode unit tests
         run: bun test packages/dal/src/db/env-redis-connections.test.ts apps/api/src/lib/authless.test.ts
 
+      - name: Verify the private Redis connector and its gateway
+        run: |
+          bun run --cwd packages/redis-connector build
+          for file in packages/redis-connector/src/*.test.ts apps/api/src/connector/*.test.ts apps/api/src/routes/connectors.test.ts; do
+            bun test --timeout 30000 "$file"
+          done
+
   unit:
     name: Unit Tests (${{ matrix.suite }})
     runs-on: ubuntu-24.04
@@ -203,6 +210,7 @@ jobs:
           docker exec "$POSTGRES" createdb -U postgres durabull_jobs_test
           bun test packages/dal/src/repositories/background-lease.test.ts packages/dal/src/repositories/pending-work.test.ts packages/dal/src/repositories/billing.postgres.test.ts
           bun test apps/api/src/lib/failed-job-notifications.test.ts
+          bun test packages/dal/src/repositories/redis-connector.test.ts
         env:
           POSTGRES: ${{ job.services.postgres.id }}
           DURABULL_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/durabull_jobs_test
@@ -210,6 +218,11 @@ jobs:
       - name: Run queue history tests on Redis
         run: bun test ./src/lib/queue-history.redis.test.ts
         working-directory: apps/api
+        env:
+          DURABULL_TEST_REDIS_URL: redis://localhost:6379
+
+      - name: Run a BullMQ queue through the private Redis connector
+        run: bun test --timeout 60000 apps/api/src/connector/end-to-end.test.ts
         env:
           DURABULL_TEST_REDIS_URL: redis://localhost:6379
 

@@ -175,6 +175,30 @@ function scenarioOverview() {
       return billingOverview
   }
 }
+export type ConnectorFixture = 'off' | 'waiting' | 'online' | 'failing' | 'offline' | 'revoked'
+let connectorFixture: ConnectorFixture = 'off'
+export function setConnectorFixture(value: ConnectorFixture) {
+  connectorFixture = value
+}
+export const connectorTokenFixture =
+  'dbrc_00000000-0000-7000-8000-000000000000_example-token-shown-once-0123456789abcdef'
+function connectorStatus() {
+  const seen = connectorFixture !== 'waiting'
+  return {
+    connectionId: 'demo-staging',
+    state:
+      connectorFixture === 'off'
+        ? 'waiting'
+        : connectorFixture === 'failing'
+          ? 'online'
+          : connectorFixture,
+    enabled: true,
+    suspended: false,
+    lastSeenAt: seen ? new Date(Date.now() - 12 * 60_000).toISOString() : null,
+    version: seen ? '1.0.0' : null,
+    tokenCreatedAt: '2026-11-01T00:00:00Z',
+  }
+}
 /** Slack integration preview: which state Settings → Integrations shows. */
 export type SlackFixture = 'connected' | 'disconnected' | 'locked' | 'unconfigured' | 'revoked'
 let slackFixture: SlackFixture = 'connected'
@@ -283,7 +307,11 @@ function readFixture(path: string, url: URL): unknown {
             reason: updateAvailable ? 'build_mismatch' : 'up_to_date',
           },
         }
-      : { ...appConfig, email: { enabled: state !== 'no-alerts-no-recipient' } }
+      : {
+          ...appConfig,
+          connectors: connectorFixture !== 'off',
+          email: { enabled: state !== 'no-alerts-no-recipient' },
+        }
   if (path.startsWith('/mcp/oauth-consent/'))
     return {
       clientId: 'demo-assistant',
@@ -310,9 +338,14 @@ function readFixture(path: string, url: URL): unknown {
           : connections.map((connection) => ({
               ...connection,
               enabled: true,
+              kind:
+                connectorFixture !== 'off' && connection.id === 'demo-staging'
+                  ? 'connector'
+                  : undefined,
               suspended: billingScenario === 'paused' && connection.id === 'demo-staging',
             })),
     }
+  if (path.startsWith('/connectors/')) return { connector: connectorStatus() }
   if (path.startsWith('/connections/')) return { connection: connections[0], ...connections[0] }
   if (path === '/team/members') {
     // The person looking is always a member, also of an otherwise empty organization.
@@ -530,6 +563,21 @@ export const worker = setupWorker(
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
     if (request.method === 'PUT' && path === '/user-settings/weekly-email')
       return HttpResponse.json(await request.json())
+    if (request.method !== 'GET' && path.startsWith('/connectors')) {
+      if (path.endsWith('/rotate')) setConnectorFixture('waiting')
+      if (path.endsWith('/revoke')) setConnectorFixture('revoked')
+      return HttpResponse.json(
+        path.endsWith('/check')
+          ? connectorFixture === 'failing'
+            ? {
+                ok: false,
+                message:
+                  'The connector is online, but cannot reach Redis. Check its REDIS_URL and log.',
+              }
+            : { ok: true, latencyMs: 14 }
+          : { success: true, connection: connections[1], token: connectorTokenFixture }
+      )
+    }
     // The result accounts for every job of the group that was confirmed.
     if (request.method === 'POST' && path.endsWith('/failed-groups/retry')) {
       const { failures } = (await request.json()) as { failures: string[] }

@@ -260,6 +260,48 @@ describe('what is recorded', () => {
     )
   })
 
+  it('records the changes of a private connection without its token', async () => {
+    mutableEnv.DURABULL_CONNECTOR_ENABLED = true
+    const withoutConnectors = app
+    try {
+      // The switch is read when the app is created.
+      app = (await createApiApp({ enableLogging: false })).app
+      const created = await call('owner', 'POST', '/api/connectors', { name: 'Private' })
+      expect(created.status).toBe(201)
+      const { id } = created.body.connection
+      const path = `/api/connectors/${id}`
+      const rotated = await call('owner', 'POST', `${path}/rotate`)
+      expect((await call('member', 'POST', `${path}/revoke`)).status).toBe(403)
+      expect((await call('viewer', 'POST', `${path}/revoke`)).status).toBe(403)
+      expect((await call('owner', 'POST', `${path}/revoke`)).status).toBe(200)
+      // Looking at it is no change, and there is no Redis URL to see.
+      expect((await call('owner', 'POST', `${path}/check`)).status).toBe(200)
+      expect((await call('owner', 'GET', `/api/connections/${id}`)).body.connection.url).toBeNull()
+
+      const entries = await stored()
+      expect(
+        entries.map((row) => [row.actorName, row.action, row.outcome, row.connectionId])
+      ).toEqual([
+        ['owner', 'connection.created', 'success', id],
+        ['owner', 'connection.connector_token_created', 'success', id],
+        ['member', 'connection.connector_token_revoked', 'refused', id],
+        ['viewer', 'connection.connector_token_revoked', 'refused', id],
+        ['owner', 'connection.connector_token_revoked', 'success', id],
+      ])
+      const log = JSON.stringify(entries)
+      for (const { token } of [created.body, rotated.body]) {
+        expect(token).toStartWith('dbrc_')
+        expect(log).not.toContain(token.slice(token.lastIndexOf('_') + 1))
+      }
+      expect(activityLabel('connection.connector_token_revoked', 'refused')).toBe(
+        'Tried to revoke connector token'
+      )
+    } finally {
+      app = withoutConnectors
+      mutableEnv.DURABULL_CONNECTOR_ENABLED = original.DURABULL_CONNECTOR_ENABLED
+    }
+  })
+
   it('has a decision for every organization endpoint of Better Auth', async () => {
     const { getAuth } = await import('../lib/auth')
     const endpoints = Object.values((await getAuth()).api)

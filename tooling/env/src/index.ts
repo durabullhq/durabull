@@ -46,6 +46,32 @@ const optionalBoolean = z.preprocess((value) => {
   return value
 }, z.boolean().optional())
 
+/**
+ * A boolean, or a comma-separated list of the organizations a feature is on for. Their ids have 32
+ * characters ("authless-org" has 12), so a mistyped `true` or a word such as `none` is refused.
+ */
+const optionalSwitch = z.preprocess(
+  (value) => {
+    if (typeof value !== 'string') return value
+    const flag = optionalBoolean.safeParse(value)
+    if (flag.success) return flag.data
+    return value
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+  },
+  z
+    .custom<boolean | string[]>(
+      (value) =>
+        typeof value === 'boolean' ||
+        (Array.isArray(value) &&
+          value.length > 0 &&
+          value.every((id) => /^[\w-]{12,64}$/.test(String(id)))),
+      'must be true, false or a comma-separated list of organization ids'
+    )
+    .optional()
+)
+
 const nodeEnvSchema = z.preprocess(
   emptyToUndefined,
   z.enum(['development', 'test', 'production']).optional()
@@ -112,6 +138,13 @@ const envSchema = z.object({
   DURABULL_REDIS_PORT: optionalInt,
   DURABULL_REDIS_URL_DEFAULT: optionalString,
   DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING: optionalString,
+  /**
+   * Let teams connect a Redis in a private network through the outbound-only connector
+   * (docs/adr/0003). Off by default: no route, socket or UI exists without it.
+   * `true`, or the ids of the only organizations that may use it, separated by commas.
+   * Not released yet, see docs/launch/private-redis-connector.
+   */
+  DURABULL_CONNECTOR_ENABLED: optionalSwitch,
   /** Disable background jobs for isolated tests or standby deployments. */
   DURABULL_BACKGROUND_ENABLED: optionalBoolean,
   /**

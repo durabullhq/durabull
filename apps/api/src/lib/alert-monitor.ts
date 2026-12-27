@@ -55,7 +55,7 @@ import {
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
 import { compactSignals, planAnnouncement, restoreQueueSignals } from './alert-signals'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
-import { toRedisConnectionOptions } from './connection-options'
+import { type RedisConnectionOptions, toRedisConnectionOptions } from './connection-options'
 import { isPageMissing, PagerDutyJobPages } from './pagerduty/pages'
 import {
   isQueueHistoryDue,
@@ -290,7 +290,7 @@ async function queueExists(connection: RedisConnection, queueName: string): Prom
     connection.id,
     connection.url,
     undefined,
-    toRedisConnectionOptions(connection.allowSelfSignedCerts)
+    alertRedisOptions(connection)
   )
   try {
     return (await redis.exists(`${connection.prefix}:${queueName}:meta`)) > 0
@@ -326,6 +326,10 @@ function describeMonitorError(error: unknown): unknown {
 }
 
 class TimeoutError extends Error {}
+
+function alertRedisOptions(connection: RedisConnection): RedisConnectionOptions {
+  return { ...toRedisConnectionOptions(connection.allowSelfSignedCerts), background: true }
+}
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -754,7 +758,7 @@ async function processConnection(
         connection.url,
         queueName,
         connection.prefix,
-        toRedisConnectionOptions(connection.allowSelfSignedCerts)
+        alertRedisOptions(connection)
       )
 
       let cursorRow = cursorMap.get(queueName) as MonitorCursorRow | undefined
@@ -1059,7 +1063,7 @@ async function processRedisHealthRules(
       connection.id,
       connection.url,
       connection.name,
-      toRedisConnectionOptions(connection.allowSelfSignedCerts),
+      alertRedisOptions(connection),
       { cache: options.shareClient === true }
     ).catch((error) => {
       if (options.queueHistory) options.queueHistory.unreachable = true
@@ -1700,7 +1704,7 @@ async function autoResolveCompletedJobEvents(
       connection.url,
       event.queueName,
       connection.prefix,
-      toRedisConnectionOptions(connection.allowSelfSignedCerts)
+      alertRedisOptions(connection)
     )
 
     const state = await queue.getJobState(jobId)
