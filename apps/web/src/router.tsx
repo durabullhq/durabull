@@ -2,13 +2,9 @@ import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react
 import { createRouter } from '@tanstack/react-router'
 import { isRoleDenial, isSettledError } from './lib/api'
 import { isStartBuild } from './lib/start-config'
+import { handleUnauthorized, isUnauthorizedError } from './lib/unauthorized'
 import { marketingRewrite } from './marketing/lib/hosts'
 import { routeTree } from './routeTree.gen'
-
-// Helper to check if an error is a 401 unauthorized error
-function isUnauthorizedError(error: unknown): boolean {
-  return error instanceof Error && 'status' in error && (error as { status: number }).status === 401
-}
 
 function isRedisConnectivityError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
@@ -30,19 +26,10 @@ function isRedisConnectivityError(error: unknown): boolean {
   )
 }
 
-// Global handler for 401 responses
-function handleUnauthorized() {
-  if (typeof window === 'undefined') return
-  // Clear any cached auth state and redirect to login
-  if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-    window.location.href = '/login'
-  }
-}
-
 /** Delay that folds a burst of mutations (bulk actions) into one plan refresh. */
 const PLAN_REFRESH_DELAY_MS = 400
 
-export function getRouter() {
+export function getRouter({ basepath }: { basepath?: string } = {}) {
   // Creating, deleting, enabling or disabling a resource changes plan usage
   // and what the plan pauses. Mutations that can do that carry
   // PLAN_USAGE_META; after one succeeds every gate and badge is refreshed.
@@ -109,6 +96,7 @@ export function getRouter() {
     routeTree,
     context: { queryClient },
     defaultPreload: 'intent',
+    ...(basepath ? { basepath } : {}),
     ...(isStartBuild ? { rewrite: marketingRewrite, trailingSlash: 'preserve' as const } : {}),
     Wrap: ({ children }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>

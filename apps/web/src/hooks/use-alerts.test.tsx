@@ -209,6 +209,7 @@ describe('use-alerts', () => {
           filterQueueNames: ['email-send', 123],
           name: 99,
           type: 'totally_unknown',
+          cannotCheck: 7,
           config: null,
           enabled: undefined,
           notificationChannels: [
@@ -237,13 +238,14 @@ describe('use-alerts', () => {
       queueFilterMode: null,
       filterQueueNames: ['email-send'],
       name: 'Alert rule',
-      type: 'failure_threshold',
+      type: 'unknown',
       config: {},
       enabled: true,
       notificationChannels: [{ type: 'email', target: 'ops@example.com' }],
       cooldownMinutes: 30,
       mutedUntil: null,
       state: 'active',
+      cannotCheck: null,
       createdAt: undefined,
       updatedAt: undefined,
     })
@@ -289,7 +291,7 @@ describe('use-alerts', () => {
     })
     expect(result.current.data?.events[0]).toMatchObject({
       id: 'event-1',
-      type: 'failure_threshold',
+      type: 'unknown',
       status: 'firing',
       summary: '',
       context: {},

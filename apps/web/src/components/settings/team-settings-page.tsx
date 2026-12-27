@@ -452,6 +452,7 @@ function MemberRow({
       await updateRoleMutation.mutateAsync({
         memberId: member.id,
         role: newRole,
+        organizationId: member.organizationId,
         oldRole: member.role,
       })
     } catch (error) {
@@ -742,7 +743,10 @@ function RemoveMemberDialog({
     if (!member) return
 
     try {
-      await removeMutation.mutateAsync({ memberIdOrEmail: member.id })
+      await removeMutation.mutateAsync({
+        memberIdOrEmail: member.id,
+        organizationId: member.organizationId,
+      })
       onOpenChange(false)
     } catch {
       // Error handled by mutation

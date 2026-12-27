@@ -1,7 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertEventDetailsDialog } from '@/components/alerts/alert-event-details-dialog'
+import { formatAlertDate } from '@/components/alerts/alert-primitives'
 import type { AlertDeliveryRecord, AlertEventRecord } from '@/hooks/use-alerts'
 
 const { mutateAsync, retryState, toastSuccess, toastError } = vi.hoisted(() => ({
@@ -17,6 +19,27 @@ const { mutateAsync, retryState, toastSuccess, toastError } = vi.hoisted(() => (
 
 vi.mock('@/hooks/use-alerts', () => ({
   useRetryAlertDelivery: () => retryState,
+}))
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    children,
+    params,
+    search,
+    onClick,
+  }: {
+    children: ReactNode
+    params: Record<string, string>
+    search: Record<string, string>
+    onClick: () => void
+  }) => (
+    <a
+      href={`#/${params.orgSlug}/c/${params.connectionId}/alerts?${new URLSearchParams(search)}`}
+      onClick={onClick}
+    >
+      {children}
+    </a>
+  ),
 }))
 
 vi.mock('sonner', () => ({
@@ -60,12 +83,16 @@ function createEvent(overrides: Partial<AlertEventRecord> = {}): AlertEventRecor
   }
 }
 
-function renderDialog(event: AlertEventRecord, canRetryDelivery = true) {
+function renderDialog(
+  event: AlertEventRecord,
+  { onOpenChange = () => {}, canRetryDelivery = true } = {}
+) {
   return render(
     <AlertEventDetailsDialog
+      orgSlug="acme"
       event={event}
       open
-      onOpenChange={() => {}}
+      onOpenChange={onOpenChange}
       canRetryDelivery={canRetryDelivery}
     />
   )
@@ -95,9 +122,93 @@ describe('AlertEventDetailsDialog', () => {
   })
 
   it('shows the failure without a retry to people who may not send it', () => {
-    renderDialog(createEvent(), false)
+    renderDialog(createEvent(), { canRetryDelivery: false })
     expect(screen.getByText('failed')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
+  })
+
+  it('lists missed schedules for people, and says how many more there are', () => {
+    const dueAt = '2026-03-24T09:18:37.152Z'
+    renderDialog(
+      createEvent({
+        type: 'schedule_missed',
+        context: {
+          graceMinutes: 10,
+          paused: false,
+          missedSchedules: 12,
+          schedulerId: 'nightly-report',
+          dueAt,
+          schedules: [
+            { id: 'nightly-report', dueAt, state: 'waiting' },
+            { id: 'cleanup', dueAt, state: 'stopped' },
+          ],
+        },
+      })
+    )
+
+    const context = screen.getByText('Missed schedules').closest('dl')
+    const due = formatAlertDate(dueAt)
+    const items = within(context as HTMLElement).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      `nightly-reportDue ${due} · not started`,
+      `cleanupDue ${due} · no next run planned`,
+      'and 10 more',
+    ])
+    expect(context).not.toHaveTextContent(/[{}[\]]|152Z|Grace|Paused|Scheduler Id/)
+  })
+
+  it('never lists more than a few schedules', () => {
+    const schedules = Array.from({ length: 40 }, (_, index) => ({ id: `s${index}`, dueAt: null }))
+    renderDialog(createEvent({ type: 'schedule_missed', context: { schedules }, deliveries: [] }))
+
+    expect(screen.getAllByRole('listitem')).toHaveLength(6)
+    expect(screen.getByText('and 35 more')).toBeInTheDocument()
+  })
+
+  it.each([
+    [
+      'workers_missing',
+      { workers: 0, waiting: 128, minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+      'Connected workers0Waiting jobs128Duration7 min',
+    ],
+    [
+      'backlog',
+      { waiting: 1200, minWaiting: 1000, backlogMinutes: 5 },
+      'Waiting jobs1200Duration7 min',
+    ],
+  ] as const)('shows what was measured for %s, not the settings of the rule', (type, context, text) => {
+    renderDialog(createEvent({ type, context: { ...context, minutes: 7 } }))
+
+    expect(screen.getByText('Waiting jobs').closest('dl')?.textContent).toBe(text)
+  })
+
+  it('links to the incident that announced this one instead of showing its ID', async () => {
+    const user = userEvent.setup()
+    const onOpenChange = vi.fn()
+    renderDialog(
+      createEvent({
+        context: { announcedWith: 'f3b1-raw-id', alsoFiredQueues: ['a', 'b'] },
+        announcedWith: { connectionId: 'conn-1', queueName: 'email:receipts', ruleName: 'Stalled' },
+        deliveries: [],
+      }),
+      { onOpenChange }
+    )
+
+    expect(screen.queryByText(/raw-id/)).not.toBeInTheDocument()
+    expect(screen.getByText('a, b')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'Stalled · email:receipts' })
+    expect(link).toHaveAttribute('href', '#/acme/c/conn-1/alerts?status=all&queue=email%3Areceipts')
+    await user.click(link)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('says so if the incident that announced this one is gone', () => {
+    const context = { announcedWith: 'f3b1-raw-id' }
+    renderDialog(createEvent({ context, announcedWith: null, deliveries: [] }))
+
+    expect(screen.getByText('An incident that no longer exists')).toBeInTheDocument()
+    expect(screen.getByText(/another incident, which no longer exists/)).toBeInTheDocument()
+    expect(screen.queryByText(/raw-id/)).not.toBeInTheDocument()
   })
 
   it('retries a failed delivery and surfaces a success toast', async () => {
@@ -159,6 +270,53 @@ describe('AlertEventDetailsDialog', () => {
       'https://acme.slack.com/archives/C0ALERTS/p1700000001000100'
     )
     expect(screen.queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument()
+  })
+
+  it('says whether the PagerDuty incident was closed', () => {
+    const pagerDuty = (id: string, providerMetadata: Record<string, unknown>) =>
+      createDelivery({
+        id,
+        channelType: 'pagerduty',
+        status: 'delivered',
+        lastError: null,
+        providerMetadata: { resolvedType: 'pagerduty', ...providerMetadata },
+      })
+    renderDialog(
+      createEvent({
+        deliveries: [
+          pagerDuty('open', { pagerDutyState: 'open' }),
+          pagerDuty('closed', { pagerDutyState: 'resolved' }),
+          pagerDuty('stuck', {
+            pagerDutyState: 'resolve_failed',
+            pagerDutyResolveError: 'PagerDuty is having problems (HTTP 500).',
+          }),
+        ],
+      })
+    )
+
+    expect(screen.getAllByText('PagerDuty')).toHaveLength(3)
+    expect(screen.getAllByText('Incident resolved in PagerDuty')).toHaveLength(1)
+    expect(screen.getByText(/may still be open.*HTTP 500/)).toBeInTheDocument()
+  })
+
+  it('shows why a page was left out, and does not call it a failure', () => {
+    renderDialog(
+      createEvent({
+        deliveries: [
+          createDelivery({
+            channelType: 'pagerduty',
+            status: 'failed',
+            lastError: 'Not paged: this job failed before this alert rule was created.',
+            providerMetadata: { resolvedType: 'pagerduty', pagerDutyState: 'left_out' },
+          }),
+        ],
+      })
+    )
+
+    expect(screen.getByText('not paged')).toBeInTheDocument()
+    expect(screen.queryByText('failed')).not.toBeInTheDocument()
+    expect(screen.getByText(/failed before this alert rule was created/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Page now' })).toBeInTheDocument()
   })
 
   it('explains when no channels were configured', () => {

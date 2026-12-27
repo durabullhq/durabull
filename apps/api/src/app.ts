@@ -1,5 +1,6 @@
 import { isAllowedPosthogHostname } from '@durabull/analytics/server'
 import { getDatabaseMode, shouldUseEnvConnections } from '@durabull/dal'
+import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -14,7 +15,9 @@ import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
 import { bootstrapServerAnalytics } from './lib/configure-server-analytics'
 import { touchUserLastSignIn } from './lib/last-sign-in'
+import { getOutboundAddresses } from './lib/outbound-addresses'
 import { RedisUnavailableError } from './lib/redis'
+import { isWeeklyEmailEnabled } from './lib/weekly-email'
 import { mountMcpWellKnownRoutes } from './mcp/auth/mount-well-known'
 import { mountMcpIngress } from './mcp/mount'
 import { createMcpOAuthAnalyticsMiddleware } from './mcp/observability/mcp-oauth-analytics'
@@ -37,6 +40,7 @@ import alertsGlobalRoutes from './routes/alerts-global'
 import authRoutes from './routes/auth'
 import billingRoutes, { billingWebhookRoutes } from './routes/billing'
 import connectionsRoutes from './routes/connections'
+import emailPreferencesRoutes from './routes/email-preferences'
 import invitationsRoutes from './routes/invitations'
 import jobsRoutes from './routes/jobs'
 import mcpOAuthRoutes from './routes/mcp-oauth'
@@ -180,6 +184,10 @@ function getAppConfig() {
     billing: {
       enabled: getBillingConfig().enabled,
     },
+    weeklyEmail: { enabled: isWeeklyEmailEnabled() },
+    // Whether alert emails can be sent, so the app does not offer one that never arrives.
+    email: { enabled: isEmailConfigured() },
+    outboundAddresses: getOutboundAddresses(),
   }
 }
 
@@ -421,6 +429,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     // Public routes (no auth needed)
     .route('/auth', authRoutes)
     .route('/invitations', invitationsRoutes)
+    .route('/email', emailPreferencesRoutes)
     .get('/health', (c) => c.json({ status: 'ok', timestamp: Date.now() }))
     .get('/app/version', (c) => {
       c.header('Cache-Control', NO_STORE_CACHE_CONTROL)

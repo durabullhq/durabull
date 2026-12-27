@@ -65,6 +65,7 @@ export function isPlanDenial(error: unknown): boolean {
  */
 const SETTLED_ERROR_CODES = new Set([
   'member_suspended',
+  'not_a_member',
   'connection_suspended',
   'connection_disabled',
   'feature_not_entitled',
@@ -73,7 +74,6 @@ const SETTLED_ERROR_CODES = new Set([
   'billing_owner_required',
   'org_admin_required',
   'read_only_role',
-  'not_a_member',
 ])
 
 /** Refused because of the caller's role, which has changed since the page loaded. */

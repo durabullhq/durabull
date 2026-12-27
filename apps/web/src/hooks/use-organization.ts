@@ -595,7 +595,7 @@ export function useRemoveMember() {
 
   return useMutation({
     meta: PLAN_USAGE_META,
-    mutationFn: async (data: { memberIdOrEmail: string; organizationId?: string }) => {
+    mutationFn: async (data: { memberIdOrEmail: string; organizationId: string }) => {
       if (isAuthless) {
         throw new Error('Team management is disabled in authless mode.')
       }
@@ -710,7 +710,7 @@ export function useUpdateMemberRole() {
     mutationFn: async (data: {
       memberId: string
       role: MemberRole
-      organizationId?: string
+      organizationId: string
       oldRole?: string
     }) => {
       if (isAuthless) {

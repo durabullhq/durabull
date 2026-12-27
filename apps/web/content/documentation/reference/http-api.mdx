@@ -59,6 +59,7 @@ Response shape:
   "persistence": "postgres",
   "stateless": false,
   "environment": "production",
+  "outboundAddresses": ["203.0.113.7", "198.51.100.0/24"],
   "posthog": {
     "enabled": true,
     "key": "phc_***",
@@ -83,6 +84,8 @@ Field notes:
 - `persistence`: server persistence mode (`postgres` or `pglite`).
 - `stateless`: `true` when running in `pglite` mode. This is an API mode label; PGlite still persists state on disk.
 - `environment`: `NODE_ENV` (`development`, `test`, or `production`; defaults to `development`).
+- `outboundAddresses`: the addresses this deployment connects to Redis from, as listed in
+  `DURABULL_OUTBOUND_IPS`; empty when the variable is not set.
 - `posthog.enabled`: `true` when `POSTHOG_KEY` is set.
 - `posthog.key`: PostHog project key (or `null` when disabled). When set, Durabull preserves
   PostHog's native browser collection and sends manual analytics calls with their original
@@ -151,6 +154,8 @@ tells whether the caller has that role, and `canOperate`, which is `false` for v
 | `GET` | `/api/team/members` | List organization members |
 | `GET` | `/api/invitations/:id` | Public invitation preview |
 | `GET`, `PUT` | `/api/user-settings` | Read or update the signed-in user's theme |
+| `GET`, `PUT` | `/api/user-settings/weekly-email` | Read or change whether the signed-in user gets the [weekly summary](/documentation/workflows/weekly-summary) (`{"subscribed": false}`) |
+| `GET`, `POST` | `/api/email/unsubscribe` | Public page behind the signed link in the weekly summary. Only `POST` unsubscribes |
 | `GET` | `/api/alerts/events` | List alert events across the organization |
 | `GET` | `/api/alerts/summary` | Organization alert summary |
 | `POST` | `/api/alerts/events/:eventId/resolve` | Resolve an event |
@@ -167,6 +172,11 @@ Creating, updating and deleting destinations and saved webhooks requires the own
 Organization event lists accept `offset`, `limit` (maximum `100`), `status`, `acknowledged`, and
 optional `connectionId`. Member/invitation mutations are provided by the Better Auth organization
 endpoints under `/api/auth`, rather than `/api/team`.
+
+Create a PagerDuty destination with `POST /api/alerts/destinations` and
+`{"type":"pagerduty","name":"…","routingKey":"…","config":{"region":"us"}}`; `region` is `us` or `eu`.
+Responses contain only `secretConfigured` and `secretLast4`, never the key. A `PATCH` without
+`routingKey` keeps the stored key. See [PagerDuty Integration](/documentation/integrations/pagerduty).
 
 ### Linear integration
 
@@ -244,6 +254,8 @@ starts a scan and returns `202`; add `wait=true` to wait for completion and rece
 - `GET /queues/:queueName/jobs/:jobId/stacktraces`
 - `POST /queues/:queueName/jobs`
 - `POST /queues/:queueName/jobs/retry`
+- `GET /queues/:queueName/failed-groups`
+- `POST /queues/:queueName/failed-groups/retry`
 - `POST /queues/:queueName/jobs/remove`
 - `POST /queues/:queueName/jobs/invoke`
 - `POST /queues/:queueName/jobs/:jobId/data`
@@ -261,6 +273,15 @@ Data edits require `{ "data": ... }` and return `409` while a job is active. Sin
 `{}` or `{ "data": ... }` and requires a failed job. Bulk retry accepts either `jobIds` (maximum `100`)
 or `statuses` (`failed`, `completed`, or `all`), but not both. Retrying completed work can repeat
 application side effects.
+
+`GET .../failed-groups` groups the newest `1,000` failed jobs by job name and normalized failure reason.
+It returns up to 50 `groups`, a `rest` summary, `examined`, `total`, and `limited`. To retry one group,
+post its `failures` (maximum `1,000`), its `firstSeen` as `oldest`, and its `lastSeen` as `newest`. Each
+entry of `failures` names one failure of one job, so jobs that failed again are not touched. The
+response counts the `requested` jobs as `retried`, `skipped` (no longer failed, or failed again),
+`failed`, `unconfirmed` (sent, but Redis did not answer), and `remaining` (not attempted). Send the same
+request again to continue.
+See [Failed jobs by error](/documentation/workflows/job-lifecycle-and-debugging#failed-jobs-by-error).
 
 The two `/clear` routes accept `{ "keepMostRecent": N }`, defaulting to `0`. They permanently
 remove older logs or stack traces. `DELETE .../logs` removes all logs.
@@ -347,6 +368,21 @@ Query parameters: `windowMinutes` (`5`–`43200`, default `1440`) and `targetPoi
 default `480`). Returns bounded history, coverage, the latest sample, active thresholds, collection
 status, retention days, and the freshness threshold. This is separate from BullMQ throughput metrics.
 
+### Queue History
+
+- `GET /queues/:queueName/history`: one queue
+- `GET /metrics/queue-history`: all discovered queues of the connection together
+
+Query parameters: `windowMinutes` (`60`–`43200`, default `1440`), `targetPoints` (`30`–`1000`, default
+`300`) and `compare` (`true` or `false`, default `false`). Returns bounded history that Durabull
+recorded itself: waiting, delayed, active and failed jobs, the age of the oldest waiting job, and jobs
+added, completed and failed per minute. `null` means "not known", never zero; `completed` and `failed`
+say why (`untraceable`: removed before they could be counted, `incomplete`: may be too low, `reset`,
+`baseline`). `coverage` tells how many queues are recorded, and `coverage.readable` is `false` when the Redis user may
+not read them. With `compare=true`, `previous.series` holds the
+same weekdays 7 days earlier (14 for ranges over a week), or `previous.reason` says why it cannot. See
+[Queue History](/documentation/workflows/queue-history).
+
 ### Connection Alerts
 
 These paths are relative to `/api/c/:connectionId`:
@@ -354,6 +390,7 @@ These paths are relative to `/api/c/:connectionId`:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET`, `POST` | `/alerts/rules` | List or create rules |
+| `GET` | `/alerts/suggestions` | Facts behind the suggested alerts: schedules, and the most waiting and recently failed jobs in one queue |
 | `PATCH`, `DELETE` | `/alerts/rules/:ruleId` | Update or delete a rule |
 | `POST`, `DELETE` | `/alerts/rules/:ruleId/snooze` | Snooze or unsnooze a rule |
 | `POST` | `/alerts/rules/:ruleId/test` | Evaluate a rule without creating an incident |
@@ -364,9 +401,33 @@ These paths are relative to `/api/c/:connectionId`:
 | `POST` | `/alerts/events/:eventId/deliveries/:deliveryId/retry` | Retry a failed delivery |
 | `POST` | `/alerts/webhooks/test` | Send a test to a custom webhook |
 
+Creating a rule returns `201` with `{ "rule": …, "created": true }`. With `"onlyIfMissing": true` in the
+body, a connection that already has a rule of the same type for the same queues (for Redis health: the
+same metric) keeps it: the response is `200` with that rule and `"created": false`. Its threshold and
+channels are not changed.
+
+`GET /alerts/suggestions` returns `hasSchedules`, `mostWaiting` (jobs waiting in the fullest queue, as the
+Backlog rule counts them), `mostFailuresLastHour` (failed jobs of the last hour in one queue),
+`mostFailuresTenMinutes` (the most within 10 minutes of that hour), `failuresEstimated`, `failuresUnclear`,
+and `problem`. `failuresEstimated` is `true` if failed jobs and BullMQ metrics cover less than an hour: the
+number for the hour is then projected. `failuresUnclear` is `true` if a queue has failed jobs that do not
+say what is normal, for example only from a few seconds. A value that is not known is `null`,
+for example the three numbers with more than 500 queues. `problem` names a permission that the Redis user
+lacks, and is `null` otherwise.
+
 Snooze requests use `{ "minutes": N }` with `1`–`10080` minutes. Rules support job failures,
-queue thresholds, failure rates, stalled queues, and Redis health conditions. See
-[Redis Health Alerts](/documentation/workflows/redis-health-alerts) and the integration guides.
+queue thresholds, failure rates, stalled queues, missing workers, backlogs, missed schedules, and Redis
+health conditions. The `evaluation` of a
+rule test has `available: false` while the condition cannot be decided yet. See
+[Queue Alerts](/documentation/workflows/queue-alerts), [Redis Health Alerts](/documentation/workflows/redis-health-alerts) and the integration guides.
+
+The `config` of the rules about work that does not get done:
+
+| `type` | `config` |
+| --- | --- |
+| `workers_missing` | `missingMinutes` (1–1440), `minWorkers` (1–1000, default 1), `onlyWhenWaiting` (default `true`) |
+| `backlog` | `minWaiting` (1–10000000), `backlogMinutes` (1–1440) |
+| `schedule_missed` | `graceMinutes` (1–1440) |
 
 ### Redis Keys
 
@@ -377,7 +438,7 @@ queue thresholds, failure rates, stalled queues, and Redis health conditions. Se
 ## Rate Limits and Payload Constraints
 
 - Production general API limits are `600/minute`; auth is `50/10 seconds`; connection tests are `10/minute` per limiter key. Signed Stripe and Slack callbacks are exempt.
-- Slack destination test messages are limited to one every 10 seconds per destination.
+- Slack and PagerDuty destination tests are limited to one every 10 seconds per destination.
 - Limits are in-memory and per process; test, development, CI, or `DISABLE_RATE_LIMIT=true` skip them.
 - Request body limit is `1 MiB`.
 - Bulk job actions cap `jobIds` at `100` per request.

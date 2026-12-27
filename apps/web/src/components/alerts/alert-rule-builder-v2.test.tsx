@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps, ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertRuleBuilder } from '@/components/alerts/alert-rule-builder-v2'
-import type { AlertRuleRecord } from '@/hooks/use-alerts'
+import type { EditableAlertRule } from '@/hooks/use-alerts'
 
 const { toastSuccessMock, toastWarningMock, toastErrorMock, useAlertDestinationsMock } = vi.hoisted(
   () => ({
@@ -49,7 +49,7 @@ vi.mock('@/hooks/use-alerts', () => ({
   useLinearMetadata: () => ({ data: undefined, isLoading: false }),
 }))
 
-function createRule(overrides: Partial<AlertRuleRecord> = {}): AlertRuleRecord {
+function createRule(overrides: Partial<EditableAlertRule> = {}): EditableAlertRule {
   return {
     id: 'rule-1',
     organizationId: 'org-1',
@@ -106,7 +106,7 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByTestId('sentence-token-condition')).toHaveTextContent(
       '≥ 25 new failures within 5 min'
     )
-    expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('all queues')
+    expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('any queue')
   })
 
   it('shows a rule without letting it be changed in read-only mode', () => {
@@ -115,6 +115,53 @@ describe('AlertRuleBuilder', () => {
     expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
     for (const input of screen.getAllByRole('textbox')) expect(input).toBeDisabled()
     expect(screen.getByTestId('alert-rule-advanced-trigger')).toHaveAttribute('data-state', 'open')
+  })
+
+  it('says what the rules need that can stay silent for good', async () => {
+    const user = userEvent.setup()
+    renderBuilder({ initialTemplateKey: undefined })
+    await user.click(screen.getByTestId('alert-rule-type-workers_missing'))
+    expect(screen.getByText('CLIENT LIST').closest('p')).toHaveTextContent(
+      /INFO.*at most 2,000 clients.*run a live test after saving.*Backlog rule/
+    )
+    await user.click(screen.getByTestId('alert-rule-type-schedule_missed'))
+    expect(screen.getByText(/BullMQ before 5\.45/)).toBeInTheDocument()
+  })
+
+  it('builds a workers rule that also fires without waiting jobs', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    renderBuilder({ initialTemplateKey: 'workers-gone', onSave })
+
+    const condition = screen.getByTestId('sentence-token-condition')
+    expect(condition).toHaveTextContent('no workers for 5 min while jobs wait')
+    await user.click(screen.getByRole('button', { name: 'Always' }))
+    expect(screen.getByRole('button', { name: 'Always' })).toHaveAttribute('aria-pressed', 'true')
+    const minimum = screen.getByLabelText('Expected workers')
+    await user.clear(minimum)
+    await user.type(minimum, '2')
+    expect(condition).toHaveTextContent('fewer than 2 workers for 5 min')
+
+    await user.type(screen.getByTestId('alert-rule-name-input'), 'Workers')
+    await user.click(screen.getByRole('button', { name: 'Create rule' }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith([
+        expect.objectContaining({
+          type: 'workers_missing',
+          config: { minWorkers: 2, missingMinutes: 5, onlyWhenWaiting: false },
+        }),
+      ])
+    )
+  })
+
+  it.each([
+    ['backlog', ['Waiting jobs', 'For at least']],
+    ['schedule_missed', ['Grace period']],
+  ])('shows the fields of the %s rule', async (type, labels) => {
+    const user = userEvent.setup()
+    renderBuilder()
+    await user.click(screen.getByTestId(`alert-rule-type-${type}`))
+    for (const label of labels) expect(screen.getByLabelText(label)).toBeInTheDocument()
   })
 
   it('preselects a template via the search param and skips the picker', () => {
@@ -389,5 +436,44 @@ describe('AlertRuleBuilder', () => {
     })
     expect(screen.getByText('Unavailable')).toBeInTheDocument()
     expect(screen.queryByText('resolved')).not.toBeInTheDocument()
+  })
+
+  it('says why a queue rule cannot be decided yet', async () => {
+    const user = userEvent.setup()
+    const summary = 'Durabull has not watched this queue for the whole window yet.'
+    const onTest = vi.fn().mockResolvedValue({
+      evaluation: { triggered: false, available: false, summary, context: {} },
+      snapshot: { queueName: 'email-send', connectionName: 'Primary Redis' },
+    })
+    renderBuilder({ mode: 'edit', rule: createRule(), onTest })
+
+    await user.click(screen.getByRole('button', { name: 'Run live test' }))
+
+    await waitFor(() =>
+      expect(toastWarningMock).toHaveBeenCalledWith('Not enough data yet', { description: summary })
+    )
+    expect(screen.getByText(summary)).toBeInTheDocument()
+    expect(screen.getByText('Unavailable')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['queue_stalled', { stalledMinutes: 5 }, 'This queue needs events or metrics'],
+    ['workers_missing', { missingMinutes: 5 }, 'This rule cannot check this queue'],
+    ['backlog', { minWaiting: 5, backlogMinutes: 5 }, 'This rule cannot check this queue'],
+    ['schedule_missed', { graceMinutes: 5 }, 'This rule cannot check this queue'],
+  ] as const)('does not suggest to wait if %s needs another setup', async (type, config, title) => {
+    const user = userEvent.setup()
+    const summary = 'What has to be changed.'
+    const onTest = vi.fn().mockResolvedValue({
+      evaluation: { triggered: false, available: false, needsSetup: true, summary, context: {} },
+      snapshot: { queueName: 'email-send', connectionName: 'Primary Redis' },
+    })
+    renderBuilder({ mode: 'edit', rule: { ...createRule(), type, config }, onTest })
+
+    await user.click(screen.getByRole('button', { name: 'Run live test' }))
+
+    await waitFor(() =>
+      expect(toastWarningMock).toHaveBeenCalledWith(title, { description: summary })
+    )
   })
 })

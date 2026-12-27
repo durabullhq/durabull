@@ -9,6 +9,7 @@ import {
   type QueueFilterMode,
 } from '../db/schemas/alert-rule/schema'
 import type { AlertRule } from '../db/schemas/alert-rule/types'
+import { lockAlertEvents } from './alert-delivery'
 
 function matchesAlertRuleRevision(current: AlertRule, expected: AlertRule): boolean {
   return (
@@ -27,25 +28,62 @@ function matchesAlertRuleRevision(current: AlertRule, expected: AlertRule): bool
   )
 }
 
+interface CreateAlertRuleInput {
+  organizationId: string
+  connectionId: string
+  queueName?: string | null
+  name: string
+  type: AlertRuleType
+  config: unknown
+  enabled?: boolean
+  notificationChannels?: unknown
+  cooldownMinutes?: number
+  queueFilterMode?: QueueFilterMode | null
+  filterQueueNames?: string[]
+}
+
 export const alertRuleRepository = {
-  async create(data: {
-    organizationId: string
-    connectionId: string
-    queueName?: string | null
-    name: string
-    type: AlertRuleType
-    config: unknown
-    enabled?: boolean
-    notificationChannels?: unknown
-    cooldownMinutes?: number
-    queueFilterMode?: QueueFilterMode | null
-    filterQueueNames?: string[]
-  }): Promise<AlertRule> {
+  async create(data: CreateAlertRuleInput): Promise<AlertRule> {
     const db = await getDb()
 
     const [result] = await db.insert(alertRule).values(data).returning()
 
     return result
+  },
+
+  /**
+   * Creates the rule, or returns one the connection already has that `isSame`
+   * recognizes. Calls for one connection take turns, so two browser tabs or two
+   * admins turning on the same suggestion end up with one rule.
+   */
+  async createIfMissing(
+    data: CreateAlertRuleInput,
+    isSame: (existing: AlertRule) => boolean
+  ): Promise<{ rule: AlertRule; created: boolean }> {
+    const db = await getDb()
+
+    return db.transaction(async (tx) => {
+      // Always taken before the capacity lock of the insert trigger, never after it.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`durabull_alert_rules:${data.connectionId}`}, 0))`
+      )
+      const rules = await tx
+        .select()
+        .from(alertRule)
+        .where(
+          and(
+            eq(alertRule.connectionId, data.connectionId),
+            eq(alertRule.organizationId, data.organizationId),
+            isNull(alertRule.deletionRequestedAt)
+          )
+        )
+        .orderBy(asc(alertRule.createdAt))
+      const existing = rules.find(isSame)
+      if (existing) return { rule: existing, created: false }
+
+      const [rule] = await tx.insert(alertRule).values(data).returning()
+      return { rule, created: true }
+    })
   },
 
   async findById(id: string, organizationId: string): Promise<AlertRule | null> {
@@ -204,6 +242,8 @@ export const alertRuleRepository = {
         .where(and(eq(alertRule.id, id), eq(alertRule.organizationId, organizationId)))
         .returning()
 
+      const open = and(eq(alertEvent.alertRuleId, id), eq(alertEvent.status, 'firing'))
+      if (options.resolveActive) await lockAlertEvents(tx, open)
       const resolvedEvents = options.resolveActive
         ? await tx
             .update(alertEvent)
@@ -226,7 +266,7 @@ export const alertRuleRepository = {
                 true
               )`,
             })
-            .where(and(eq(alertEvent.alertRuleId, id), eq(alertEvent.status, 'firing')))
+            .where(open)
             .returning()
         : []
 

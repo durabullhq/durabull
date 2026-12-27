@@ -60,6 +60,9 @@ vi.mock('@/components/alerts/alerts-view-switcher', () => ({
   AlertsHeader: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }))
 
+// Covered by its own tests; it has its own queries.
+vi.mock('@/components/alerts/suggested-alerts', () => ({ SuggestedAlerts: () => null }))
+
 vi.mock('@/components/app-top-bar', () => ({
   useAppTopBar: vi.fn(),
 }))
@@ -317,6 +320,46 @@ describe('ConnectionRulesView', () => {
     expect(screen.getByText('Enabled')).toBeInTheDocument()
     expect(screen.getAllByText(/^Snoozed/).length).toBeGreaterThan(0)
     expect(screen.getByText('Muted')).toBeInTheDocument()
+  })
+
+  it('shows that a rule cannot be checked, and why', async () => {
+    const user = userEvent.setup()
+    const cannotCheck = 'Workers cannot be checked: too many clients.'
+    useConnectionAlertRulesMock.mockReturnValue({
+      isLoading: false,
+      data: {
+        rules: [
+          buildRule({ type: 'workers_missing', config: { missingMinutes: 5 }, cannotCheck }),
+          buildRule({ id: 'rule-2', type: 'workers_missing', state: 'snoozed', cannotCheck }),
+          buildRule({ id: 'rule-3' }),
+        ],
+      },
+    })
+    render(<ConnectionRulesView orgSlug="acme" connectionId="conn-1" />)
+    expect(screen.getAllByText('Cannot be checked')).toHaveLength(1)
+    // Readable at once, on touch screens too, and a tap on it does what a tap on the row does.
+    const reason = screen.getByText(cannotCheck)
+    expect(reason).toBeVisible()
+    await user.pointer([{ keys: '[TouchA]', target: reason }])
+    expect(reason).toBeVisible()
+    expect(navigateMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not offer to edit or copy a rule of an unknown type', async () => {
+    const user = userEvent.setup()
+    useConnectionAlertRulesMock.mockReturnValue({
+      isLoading: false,
+      data: { rules: [buildRule({ type: 'unknown', config: { limit: 3 } })] },
+    })
+    render(<ConnectionRulesView orgSlug="acme" connectionId="conn-1" />)
+    expect(screen.getByLabelText('Unknown Type')).toBeInTheDocument()
+    expect(screen.queryByText(/new failures/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Duplicate' })).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('alert-rule-row'))
+    expect(navigateMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Mute' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled()
   })
 
   it('snoozes a rule from the row snooze menu', async () => {

@@ -29,4 +29,7 @@ export const ReadOnly: Story = {
     readOnly: true,
   },
 }
+export const WorkersMissing: Story = { args: { initialTemplateKey: 'workers-gone' } }
+export const Backlog: Story = { args: { initialTemplateKey: 'growing-backlog' } }
+export const ScheduleMissed: Story = { args: { initialTemplateKey: 'missed-schedule' } }
 export const Saving: Story = { args: { isSaving: true } }

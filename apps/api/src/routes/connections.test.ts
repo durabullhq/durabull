@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { closeDb, redisDiscoveredQueueRepository } from '@durabull/dal'
+import { alertCheckCursorRepository, closeDb, redisDiscoveredQueueRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
 import { resetAuthlessStateForTests } from '../lib/authless'
@@ -293,6 +293,13 @@ describe('connections API', () => {
       new Date()
     )
     expect(await redisDiscoveredQueueRepository.countByConnection(createBody.connection.id)).toBe(1)
+    await alertCheckCursorRepository.upsert({
+      connectionId: createBody.connection.id,
+      queueName: 'old-url-queue',
+      lastCheckedAt: new Date(),
+      lastFailedCount: 3,
+      lastCompletedCount: 4,
+    })
 
     const updateResponse = await app.request(`/api/connections/${createBody.connection.id}`, {
       method: 'PATCH',
@@ -302,5 +309,47 @@ describe('connections API', () => {
 
     expect(updateResponse.status).toBe(200)
     expect(await redisDiscoveredQueueRepository.countByConnection(createBody.connection.id)).toBe(0)
+    // Totals of the old Redis must not be compared with those of the new one.
+    expect(await alertCheckCursorRepository.findByConnection(createBody.connection.id)).toEqual([])
+  })
+
+  it.each([
+    ['the password', { url: 'redis://:new@localhost:6379/0' }, true],
+    ['the user and TLS', { url: 'rediss://reader:new@localhost:6379/0' }, true],
+    ['the port', { url: 'redis://:old@localhost:6380/0' }, false],
+    ['the database', { url: 'redis://:old@localhost:6379/0?db=1' }, false],
+    ['the port in the query', { url: 'redis://:old@localhost:6379/0?port=6380' }, false],
+    ['the host in the query', { url: 'redis://:old@localhost:6379/0?host=other' }, false],
+    ['the socket', { url: 'redis://:old@localhost:6379/0?path=/tmp/redis' }, false],
+    ['the key prefix', { url: 'redis://:old@localhost:6379/0?keyPrefix=a' }, false],
+    ['a timeout', { url: 'redis://:old@localhost:6379/0?connectTimeout=5000' }, true],
+    ['the prefix', { prefix: 'other' }, false],
+  ])('after a change of %s, alert rules continue only on the same data', async (_, change, kept) => {
+    const { app } = await createApiApp({ enableLogging: false })
+    const send = (path: string, method: string, body: unknown) =>
+      app.request(`/api/connections${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const created = await send('', 'POST', {
+      name: `Rotated ${JSON.stringify(change)}`,
+      url: 'redis://:old@localhost:6379/0',
+    })
+    const connectionId = ((await created.json()) as ConnectionResponseBody).connection.id
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(connectionId, ['q'], new Date())
+    await alertCheckCursorRepository.upsert({
+      connectionId,
+      queueName: 'q',
+      lastCheckedAt: new Date(),
+      lastFailedCount: 3,
+      lastCompletedCount: 4,
+    })
+
+    expect((await send(`/${connectionId}`, 'PATCH', change)).status).toBe(200)
+    expect(await redisDiscoveredQueueRepository.countByConnection(connectionId)).toBe(0)
+    expect(await alertCheckCursorRepository.findByConnection(connectionId)).toHaveLength(
+      kept ? 1 : 0
+    )
   })
 })

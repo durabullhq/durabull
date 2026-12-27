@@ -102,6 +102,11 @@ export const AnalyticsEvents = {
   JSON_NODE_EXPANDED: 'json_node_expanded',
   JSON_COPIED: 'json_copied',
 
+  // Suggested alerts, offered on a connection without alert rules
+  SUGGESTED_ALERTS_SHOWN: 'suggested_alerts_shown',
+  SUGGESTED_ALERTS_DISMISSED: 'suggested_alerts_dismissed',
+  SUGGESTED_ALERTS_ENABLED: 'suggested_alerts_enabled',
+
   // Page View Events
   TEAM_VIEWED: 'team_viewed',
   CONNECTIONS_VIEWED: 'connections_viewed',
@@ -111,6 +116,9 @@ export const AnalyticsEvents = {
 
   // Settings Events
   SETTINGS_VIEWED: 'settings_viewed',
+
+  // Demo workspace (made-up data in the browser); the demo itself sends nothing
+  DEMO_OPENED: 'demo_opened',
 
   // App Lifecycle Events
   APP_UPDATE_CLICKED: 'app_update_clicked',

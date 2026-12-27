@@ -6,6 +6,7 @@ import { AlertCircle, Layers, Loader2, Radar } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
+import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PageTitle } from '@/components/page-title'
 import { QueueTable } from '@/components/queue-table'
@@ -80,7 +81,7 @@ export const Route = createFileRoute('/$orgSlug/c/$connectionId/')({
 })
 
 function Dashboard() {
-  const routeParams = useParams({ strict: false }) as { connectionId?: string }
+  const routeParams = useParams({ strict: false }) as { orgSlug?: string; connectionId?: string }
   const connectionId = routeParams.connectionId ?? ''
   const { page, q, status, sortBy, sortOrder } = Route.useSearch()
   const navigate = useNavigate()
@@ -317,7 +318,11 @@ function Dashboard() {
     !!discoveryErrorMessage &&
     isRedisConnectionFailure(discoveryErrorMessage)
 
-  if (error || shouldShowConnectionFailure) {
+  // A failed refresh must not throw away the page, or an open dialog with what the user chose.
+  const hasQueuesToShow = (data?.totalUnfiltered ?? data?.total ?? 0) > 0
+  const refreshFailed = !!error && hasQueuesToShow
+
+  if ((error && !hasQueuesToShow) || shouldShowConnectionFailure) {
     const message = error?.message ?? REDIS_CONNECTION_ERROR_MESSAGE
     return (
       <EmptyState
@@ -356,7 +361,14 @@ function Dashboard() {
   return (
     // md+: the page fills the viewport and the table scrolls inside its panel.
     // Below md the page scrolls as a whole so the table is not squeezed under the metrics.
-    <div className="flex flex-col gap-4 max-md:pb-4 md:h-full md:min-h-0">
+    // The offer of alerts can make the page scroll later; its scrollbar must not move the table.
+    <div className="flex flex-col gap-4 max-md:pb-4 md:h-full md:min-h-0" data-stable-scrollbar>
+      {refreshFailed ? (
+        <output className="block shrink-0 rounded-lg border px-4 py-2 text-[13px] leading-5 text-status-danger">
+          The queues could not be refreshed, so the numbers may be old. {error.message}
+        </output>
+      ) : null}
+
       {/* Fleet totals across every queue on this connection, not just the current page */}
       <MetricStrip className="shrink-0">
         <Metric
@@ -404,65 +416,78 @@ function Dashboard() {
         />
       </MetricStrip>
 
-      {isLoading ? (
-        <Panel aria-busy="true">
-          <div className="flex h-11 items-center gap-2 border-b px-3">
-            <Skeleton className="h-8 w-64" />
-            <Skeleton className="h-8 w-40" />
-          </div>
-          <div className="divide-y">
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
-              <div key={i} className="flex h-10 items-center gap-6 px-4">
-                <Skeleton className="h-3.5 w-48" />
-                <Skeleton className="h-3.5 w-14" />
-                <div className="ml-auto flex items-center gap-10">
-                  {[1, 2, 3, 4, 5, 6].map((j) => (
-                    <Skeleton key={j} className="hidden h-3.5 w-10 sm:block" />
-                  ))}
-                </div>
+      <SuggestedAlerts
+        key={connectionId}
+        orgSlug={routeParams.orgSlug ?? ''}
+        connectionId={connectionId}
+        placement="queues"
+        // Placeholder data belongs to the previous page or connection.
+        ready={!isLoading && !isPlaceholderData && !hasNoQueues}
+        discovering={discoveryRunning}
+        className="shrink-0"
+      >
+        {(isUndecided) =>
+          isLoading || isUndecided ? (
+            <Panel aria-busy="true">
+              <div className="flex h-11 items-center gap-2 border-b px-3">
+                <Skeleton className="h-8 w-64" />
+                <Skeleton className="h-8 w-40" />
               </div>
-            ))}
-          </div>
-        </Panel>
-      ) : hasNoQueues ? (
-        <EmptyState
-          icon={Layers}
-          title="No queues found"
-          description="No BullMQ queues were detected on this connection. Queues appear here once your application creates them — check that the Redis connection and key prefix match your workers, then run discovery again."
-          actions={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleDiscover}
-              disabled={discoveryRunning}
-            >
-              {discoveryRunning ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Radar className="h-4 w-4" aria-hidden="true" />
-              )}
-              {discoveryRunning ? 'Discovering…' : 'Discover queues'}
-            </Button>
-          }
-        />
-      ) : (
-        <QueueTable
-          queues={queues}
-          page={data?.page ?? 1}
-          totalPages={data?.totalPages ?? 1}
-          total={data?.total ?? 0}
-          isPlaceholderData={isPlaceholderData}
-          onPageChange={setPage}
-          sortBy={sortBy}
-          sortOrder={sortOrder}
-          onSortChange={handleSortChange}
-          search={q}
-          onSearchChange={handleSearchChange}
-          statusFilter={status}
-          onStatusFilterChange={handleStatusFilterChange}
-          onSaveDefaultView={isCurrentViewSaved ? undefined : handleSaveDefaultView}
-        />
-      )}
+              <div className="divide-y">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+                  <div key={i} className="flex h-10 items-center gap-6 px-4">
+                    <Skeleton className="h-3.5 w-48" />
+                    <Skeleton className="h-3.5 w-14" />
+                    <div className="ml-auto flex items-center gap-10">
+                      {[1, 2, 3, 4, 5, 6].map((j) => (
+                        <Skeleton key={j} className="hidden h-3.5 w-10 sm:block" />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          ) : hasNoQueues ? (
+            <EmptyState
+              icon={Layers}
+              title="No queues found"
+              description="No BullMQ queues were detected on this connection. Queues appear here once your application creates them — check that the Redis connection and key prefix match your workers, then run discovery again."
+              actions={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleDiscover}
+                  disabled={discoveryRunning}
+                >
+                  {discoveryRunning ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Radar className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {discoveryRunning ? 'Discovering…' : 'Discover queues'}
+                </Button>
+              }
+            />
+          ) : (
+            <QueueTable
+              queues={queues}
+              page={data?.page ?? 1}
+              totalPages={data?.totalPages ?? 1}
+              total={data?.total ?? 0}
+              isPlaceholderData={isPlaceholderData}
+              onPageChange={setPage}
+              sortBy={sortBy}
+              sortOrder={sortOrder}
+              onSortChange={handleSortChange}
+              search={q}
+              onSearchChange={handleSearchChange}
+              statusFilter={status}
+              onStatusFilterChange={handleStatusFilterChange}
+              onSaveDefaultView={isCurrentViewSaved ? undefined : handleSaveDefaultView}
+            />
+          )
+        }
+      </SuggestedAlerts>
     </div>
   )
 }
