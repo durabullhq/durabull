@@ -305,6 +305,8 @@ export const alertEventRepository = {
           )
           .orderBy(desc(alertEvent.firedAt))
           .limit(1)
+          // Waits for someone who is resolving it right now: then it is no longer the active one.
+          .for('update')
         return existing
       }
 

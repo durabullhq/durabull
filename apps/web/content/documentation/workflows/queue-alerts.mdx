@@ -90,7 +90,9 @@ edited schedules, and very frequent ones need no settings.
 
 - The rule is about the start of a run. Use a failure rule to hear about runs that fail.
 - It also fires if a schedule has no next run planned any more, for example because its job was removed.
-- Schedules that ended through `endDate` or `limit`, and removed schedules, are not missed.
+- Schedules that ended through `endDate` or `limit`, and removed schedules, are not missed. If a cron
+  schedule with an `endDate` stops without a next run, Durabull cannot tell whether it has ended, so it
+  does not alert on it.
 - **Paused queues** run nothing, so nothing is missed. After a resume, runs get the full grace period.
 - A rate limit or a long backlog can delay a run beyond the grace period. That counts as missed.
 - Runs that were due more than 7 days ago in an unused queue (see above) are left out.
@@ -124,7 +126,8 @@ resolves an open incident, and **Run live test** shows **Unavailable** with the 
 - If Redis does not answer, or does not allow what a rule needs.
 
 The rules about workers, backlogs, and schedules start when they are created. Missing workers and
-backlogs need their full time from then on. The monitor may be away for up to five minutes (longer if you
+backlogs need their full time from then on, unless another rule of the queue has already watched the same
+number of workers or jobs. That time counts for the new rule too. The monitor may be away for up to five minutes (longer if you
 poll less often than every two minutes, see above), for example during an update, without starting the
 time again.
 

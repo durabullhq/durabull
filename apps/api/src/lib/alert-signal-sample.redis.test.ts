@@ -96,6 +96,25 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
     expect(await read({}, other)).toMatchObject({ workers: { count: 0 } })
   })
 
+  it('leaves out the workers of a queue of the same name in another database', async () => {
+    const address = new URL(url ?? '')
+    address.pathname = address.pathname === '/1' ? '/2' : '/1'
+    const elsewhere = new Redis(address.href, { maxRetriesPerRequest: null })
+    const other = new Queue(queue.name, { connection: elsewhere })
+    cleanups.push(async () => {
+      await other.obliterate({ force: true })
+      await other.close()
+      elsewhere.disconnect()
+    })
+    work({ connection: { url: address.href } })
+    await until(async () => {
+      const workers = (await read({}, other))?.workers
+      return workers != null && 'count' in workers && workers.count === 1
+    })
+    await queue.add('waits', {})
+    expect(await read()).toMatchObject({ waiting: 1, workers: { count: 0 } })
+  })
+
   it('counts jobs that wait, are prioritized, or are overdue and still delayed', async () => {
     await queue.add('a', {})
     await queue.add('b', {}, { priority: 3 })
@@ -270,6 +289,28 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       }
     })
 
+    it('finds one without a next run although it has a limit or an end date', async () => {
+      const day = 24 * 60 * MINUTE
+      const schedules = {
+        'below its limit': { every: day, limit: 5 },
+        'before its end': { every: day, endDate: Date.now() + day },
+        'at its limit': { every: day, limit: 1 },
+        // The clocks may disagree on this one.
+        'about to end': { every: day, endDate: Date.now() + MINUTE },
+        // Its last run may have been the last one before the end date.
+        'by a pattern': { pattern: '0 0 1 1 *', endDate: Date.now() + 800 * day },
+      }
+      for (const [id, repeat] of Object.entries(schedules)) {
+        await queue.upsertJobScheduler(id, repeat)
+        await redis.del(`${queue.keys.repeat}:${id}:${await age(id, 60)}`)
+      }
+      const found = (await overdue()) ?? []
+      expect(found.map(({ id, state }) => [id, state]).sort()).toEqual([
+        ['before its end', 'stopped'],
+        ['below its limit', 'stopped'],
+      ])
+    })
+
     it('understands repeatable jobs of the old API', async () => {
       await queue.add('report', {}, { repeat: { pattern: '0 0 1 1 *' } })
       const [id = ''] = await redis.zrange(queue.keys.repeat ?? '', 0, -1)
@@ -336,6 +377,17 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
         { id: 'nulbyte', altered: true },
         { id: `${'x'.repeat(98)}\uFFFD…`, altered: true },
       ])
+    })
+
+    it('knows that it shortened an ID, however many bytes its characters have', async () => {
+      const ids = ['界'.repeat(100), '界'.repeat(134), '😀'.repeat(50), `${'😀'.repeat(50)}x`]
+      for (const [index, id] of ids.entries()) {
+        await queue.upsertJobScheduler(id, { pattern: '0 * * * *' })
+        await age(id, 11 + index)
+      }
+      const found = (await overdue()) ?? []
+      expect(found.map(({ altered }) => altered === true)).toEqual([false, true, false, true])
+      expect([found[0]?.id, found[2]?.id]).toEqual([ids[0], ids[2]])
     })
 
     it('finds a run that was just missed behind many old ones', async () => {
