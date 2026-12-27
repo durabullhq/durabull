@@ -294,7 +294,7 @@ describe('a hostile or broken Redis', () => {
           extra.push({ at: from + 0.5, cost: Math.max(0, MIN_CHUNK_COST - size) })
         }
         at = until
-        const begin = ends.findLast((end) => end <= at) ?? 0
+        const begin = Math.max(0, ...ends.filter((end) => end <= at))
         let expected = 0
         if (at < bytes.length) {
           expected = at - begin
