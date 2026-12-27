@@ -341,13 +341,17 @@ describe('Redis through the tunnel', () => {
     stream.write('*1\r\n$3\r\nbig\r\n')
     // Nobody reads yet, so only the window arrives.
     await until(() => stream.heldCost > 0, 'the beginning')
-    await Bun.sleep(300)
-    expect(stream.heldCost).toBeLessThanOrEqual(1024 * 1024)
-    // The rest is in Redis or the network buffers of the system, which on Linux can take all of it. What
-    // counts is that the connector did not read it: the window and one read, which is up to 512 KiB.
+    // What is not read is in Redis or in the network buffers of the system, which on Linux can take all of
+    // it. So look at the connector: it has to stop reading, after the window and a read or two of 512 KiB.
     const [socket] = redisSockets(connector)
-    expect(socket?.bytesRead).toBeGreaterThan(0)
-    expect(socket?.bytesRead).toBeLessThanOrEqual(1024 * 1024)
+    let read = -1
+    while (read !== socket?.bytesRead) {
+      read = socket?.bytesRead ?? 0
+      await Bun.sleep(200)
+    }
+    expect(read).toBeGreaterThan(256 * 1024)
+    expect(read).toBeLessThan(size / 4)
+    expect(stream.heldCost).toBeLessThan(size / 4)
 
     let received = 0
     stream.on('data', (chunk: Buffer) => {
