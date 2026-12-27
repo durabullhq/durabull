@@ -220,6 +220,9 @@ function resolutionDescription(
       return 'Resolved because the alert rule changed'
     case 'replaced':
       return 'Replaced by a newer incident: another scheduled job missed its run'
+    // Deleted, or the prefix of the connection was changed.
+    case 'queue_not_found':
+      return 'Resolved automatically: the queue is no longer found in Redis under this connection’s prefix'
     default:
       return view.resolvedByName
         ? `Resolved by *${slackInline(view.resolvedByName, 80)}*`

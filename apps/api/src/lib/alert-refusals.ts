@@ -41,17 +41,35 @@ export function isRuleApplicableToQueue(
 /** The refusals of one poll of a connection. */
 export class RefusalLog {
   private readonly refusals: Refusal[] = []
-  private count = 0
+  private readonly tried = new Set<string>()
+  private readonly answered = new Set<string>()
 
-  add(refusal: Refusal): void {
-    this.count += 1
-    if (this.refusals.length < MAX_QUEUES) this.refusals.push(refusal)
+  start(queueName: string): void {
+    this.tried.add(queueName)
   }
 
-  /** `isComplete` is false if the poll gave up before it had tried every queue. */
-  async store(connectionId: string, isComplete: boolean, hadRefusals: boolean): Promise<void> {
-    // Without a refusal, only a complete poll shows that nothing is refused any more.
-    if (this.count === 0 && !(hadRefusals && isComplete)) return
+  /** Redis let us read all that the rules of the queue need. */
+  clear(queueName: string): void {
+    this.answered.add(queueName)
+  }
+
+  add(refusal: Refusal): void {
+    this.answered.add(refusal.queueName)
+    this.refusals.push(refusal)
+  }
+
+  /** `previous` is what the last poll stored, `queueNames` are all that this one had to read. */
+  async store(connectionId: string, queueNames: string[], previous: unknown): Promise<void> {
+    const before = restoreRefusals(previous)
+    // A queue that failed for another reason, or had no turn, may still be refused.
+    const kept = before.refusals.filter(
+      ({ queueName }) => queueNames.includes(queueName) && !this.answered.has(queueName)
+    )
+    const isUnsure = before.isPartial && queueNames.some((name) => !this.answered.has(name))
+    if (this.refusals.length === 0) {
+      if (isUnsure || kept.length === before.refusals.length) return
+    }
+    const refusals = [...this.refusals, ...kept]
     await alertCheckCursorRepository.upsert({
       connectionId,
       queueName: REFUSALS_CURSOR_SCOPE,
@@ -60,9 +78,11 @@ export class RefusalLog {
       lastCompletedCount: 0,
       lastMetricsSnapshot: {
         kind: 'refusals',
-        refusals: this.refusals,
+        refusals: refusals.slice(0, MAX_QUEUES),
         // The queues that were not tried or not stored are most likely refused as well.
-        isPartial: !isComplete || this.count > this.refusals.length,
+        isPartial:
+          refusals.length > MAX_QUEUES ||
+          (this.refusals.length > 0 && this.tried.size < queueNames.length),
       },
     })
   }
