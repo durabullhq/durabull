@@ -11,7 +11,13 @@ import {
   WINDOW_UPDATE_BYTES,
 } from '@durabull/redis-connector/protocol'
 import type { ConnectorLimits } from './limits'
-import { LINE_LIMIT, MIN_CHUNK_COST, RespScanner, StreamAbortError } from './resp-scanner'
+import {
+  LINE_LIMIT,
+  LOST_REPLY,
+  MIN_CHUNK_COST,
+  RespScanner,
+  StreamAbortError,
+} from './resp-scanner'
 
 export type ConnectorProblem =
   | 'connector_offline'
@@ -149,7 +155,7 @@ function refill(
 
 /** Memory shared by all streams of the process. */
 export class TunnelBudget {
-  /** Commands in streams and frames in WebSockets. */
+  /** Commands without a reply, and frames in WebSockets. */
   unsent = 0
   held = 0
   readonly streams = new Set<TunnelStream>()
@@ -175,12 +181,15 @@ export class TunnelBudget {
   private readonly queued = new Map<TunnelStream, number>()
   private turnTimer: ReturnType<typeof setTimeout> | null = null
 
-  /** When each organization was last served, to serve the others first. In the future after it wasted one. */
+  /** When each organization was last served, to serve the others first. */
   private readonly servedAt = new Map<string, number>()
   private readonly turnAt = new Map<string, number>()
+  /** Until when one goes last, because it wasted a turn or a stream. */
+  private readonly lastUntil = new Map<string, number>()
 
   private garbage = 0
   private collecting = false
+  private collectedAt = 0
 
   constructor(
     readonly limits: ConnectorLimits,
@@ -194,33 +203,34 @@ export class TunnelBudget {
     if (this.streams.size < this.limits.streams) return true
     const now = Date.now()
     if (this.isLast(owner, now)) return false
-    const { streams, limits } = this
-    const share = fairShare(streams, owner, limits.keptPerOrganization)
-    const isStuck = (stream: TunnelStream) => !stream.isIdle && stream.restsFor(limits.stuckMs, now)
-    const tiers: Array<(stream: TunnelStream) => boolean> = [
+    const share = fairShare(this.streams, owner, this.limits.keptPerOrganization)
+    // Who may go, in this order. Of these, the one that is over its time by the most.
+    const rules: Array<(stream: TunnelStream) => boolean> = [
       (stream) => this.isLast(stream.owner, now),
-      (stream) => share.mayTakeFrom(stream) && stream.isIdle,
       (stream) => share.mayTakeFrom(stream),
-      (stream) =>
-        share.hasAtLeastAsMany(stream) && stream.isIdle && stream.restsFor(limits.idleMs, now),
-      (stream) => share.hasAtLeastAsMany(stream) && isStuck(stream),
+      (stream) => share.hasAtLeastAsMany(stream) && stream.overTime(now) >= 0,
     ]
     let victim: TunnelStream | undefined
-    for (const mayGo of tiers) {
-      for (const stream of streams) {
-        if (mayGo(stream) && (!victim || stream.lastProgress < victim.lastProgress)) victim = stream
+    for (const mayGo of rules) {
+      for (const stream of this.streams) {
+        if (mayGo(stream) && (!victim || stream.overTime(now) > victim.overTime(now)))
+          victim = stream
       }
       if (victim) break
     }
     if (!victim) return false
-    if (isStuck(victim)) this.turnAt.set(victim.owner, now + limits.turnWaitMs)
+    if (victim.isSlow(now)) this.putLast(victim.owner, now)
     victim.destroy(gaveWay())
     return true
   }
 
   /** Whether an organization wasted a turn or a stream lately, so that all others go first. */
   private isLast(owner: string, now: number): boolean {
-    return (this.turnAt.get(owner) ?? 0) > now
+    return (this.lastUntil.get(owner) ?? 0) > now
+  }
+
+  private putLast(owner: string, now: number): void {
+    this.lastUntil.set(owner, now + this.limits.turnWaitMs)
   }
 
   /** Whether a stream may pass on its next piece. If not, it is called again. */
@@ -249,12 +259,17 @@ export class TunnelBudget {
     this.garbage += bytes
     if (this.collecting || this.garbage < this.limits.collectAfter) return
     this.collecting = true
-    // Not here, where the last pieces are still in use.
-    setImmediate(() => {
-      this.collecting = false
-      this.garbage = 0
-      this.collect()
-    })
+    // Not here, where the last pieces are still in use, and not often: everybody waits meanwhile.
+    const wait = this.collectedAt + this.limits.collectEveryMs - Date.now()
+    setTimeout(
+      () => {
+        this.collecting = false
+        this.garbage = 0
+        this.collect()
+        this.collectedAt = Date.now()
+      },
+      Math.max(0, wait)
+    )
   }
 
   /** Serves waiting streams, the organization served longest ago first. */
@@ -264,7 +279,7 @@ export class TunnelBudget {
     this.paceTimer = setTimeout(
       () => {
         try {
-          for (const stream of longestAgo(this.paced, this.servedAt)) {
+          for (const stream of longestAgo(this.paced, (owner) => this.servedAt.get(owner))) {
             if (refill(this.delivery, this.limits.replyRate, Date.now()) <= 0) break
             if (!this.paced.delete(stream)) continue
             this.servedAt.set(stream.owner, Date.now())
@@ -343,11 +358,13 @@ export class TunnelBudget {
         if (!stream.isBehind(now)) continue
         stream.destroy(tooSlow())
         // Last in the line for a while, or a few that never finish would take most of the time.
-        this.turnAt.set(stream.owner, now + this.limits.turnWaitMs)
+        this.putLast(stream.owner, now)
       }
     }
     if (!this.turn) {
-      const [next] = longestAgo(this.queued.keys(), this.turnAt)
+      const [next] = longestAgo(this.queued.keys(), (owner) =>
+        this.isLast(owner, now) ? now : this.turnAt.get(owner)
+      )
       if (next) {
         this.trackReplies(next, next.repliesCost, 0)
         this.turn = next
@@ -399,7 +416,9 @@ export class TunnelBudget {
     for (const served of [this.servedAt, this.turnAt]) {
       for (const [owner, at] of served) if (now - at > 2 * turnWaitMs) served.delete(owner)
     }
-    for (const [owner, until] of this.paused) if (until <= now) this.paused.delete(owner)
+    for (const ends of [this.paused, this.lastUntil]) {
+      for (const [owner, until] of ends) if (until <= now) ends.delete(owner)
+    }
   }
 
   enforceUnsent(): void {
@@ -435,9 +454,9 @@ const PACE_SLICE = 256 * 1024
 
 function longestAgo(
   streams: Iterable<TunnelStream>,
-  last: ReadonlyMap<string, number>
+  last: (owner: string) => number | undefined
 ): TunnelStream[] {
-  return [...streams].sort((a, b) => (last.get(a.owner) ?? 0) - (last.get(b.owner) ?? 0))
+  return [...streams].sort((a, b) => (last(a.owner) ?? 0) - (last(b.owner) ?? 0))
 }
 
 function tooMuchData(): StreamAbortError {
@@ -454,6 +473,10 @@ function tooSlow(): StreamAbortError {
   )
 }
 
+function lostReply(): StreamAbortError {
+  return new StreamAbortError(LOST_REPLY)
+}
+
 function noTurn(): StreamAbortError {
   return new StreamAbortError(
     'Many large pages are loading through private Redis connectors. Try again in a moment, or with fewer jobs per page.'
@@ -466,6 +489,9 @@ export interface TunnelTransport {
   /** The stream is gone and its id is free to forget. */
   released(stream: TunnelStream): void
 }
+
+/** A command with a large job is also in the request, its text and what was read from it. */
+const COMMAND_COPIES = 5
 
 /** Data is measured and passed on in pieces of this size: 4 KiB of tiny errors cost 1 MiB. */
 const PIECE_BYTES = 4 * 1024
@@ -489,8 +515,6 @@ export class TunnelStream extends Duplex {
   private received = 0
   private credited = 0
   private waiting: { chunk: Buffer; callback: (error?: Error | null) => void } | null = null
-  /** Writes that have not been sent completely. */
-  private pendingWrites = 0
   private remoteClosed = false
   private timer: ReturnType<typeof setTimeout> | null = null
   lastProgress = Date.now()
@@ -499,13 +523,20 @@ export class TunnelStream extends Duplex {
   private readonly replies: RespScanner
   /**
    * Commands written in one turn of the event loop are one request, whose replies are needed together.
-   * Here is by which command each request ends that is not answered yet.
+   * Here is by which command each request ends that is not answered yet, and how many bytes were
+   * written until then.
    */
-  private readonly requests: number[] = []
+  private readonly requests: Array<{ commands: number; bytes: number }> = []
   /** Which writes begin a request. */
   private readonly requestStarts: number[] = []
   private writes = 0
   private sentWrites = 0
+  /** Bytes of all commands that were written, that Redis can have, and that it answered. */
+  private writtenBytes = 0
+  private sentBytes = 0
+  private answeredBytes = 0
+  /** Writes that have not been sent completely. */
+  private pendingWrites = 0
   private requestOpen = false
   /** Total cost of the replies when the current request began to be answered, and when that was. */
   private requestCost = 0
@@ -593,14 +624,21 @@ export class TunnelStream extends Duplex {
     return this.queue.length === 0 && this.outstanding > 0 && now > this.dueAt
   }
 
-  /** Whether no command is on its way or unanswered. */
-  get isIdle(): boolean {
-    return !this.connecting && this.outstanding === 0 && this.pendingWrites === 0
+  /**
+   * For how long the stream could have given its place to another one. Without a command that begins soon,
+   * with one only when the whole answer takes too long, however much of it arrives in the meantime.
+   */
+  overTime(now: number): number {
+    const { idleMs, busyMs } = this.budget.limits
+    if (this.connecting) return now - this.lastProgress - busyMs
+    if (this.writtenBytes === this.answeredBytes) return now - this.lastProgress - idleMs
+    return now - this.requestAt - busyMs
   }
 
-  /** Whether nothing has moved for so long, and not because of this side. */
-  restsFor(ms: number, now: number): boolean {
-    return !this.connecting && this.queue.length === 0 && now - this.lastProgress >= ms
+  /** Whether a command takes too long, and not because of this side. */
+  isSlow(now: number): boolean {
+    const busy = this.connecting || this.writtenBytes > this.answeredBytes
+    return busy && this.queue.length === 0 && this.overTime(now) >= 0
   }
 
   /** True when the data completed an answer to a command at once. */
@@ -728,9 +766,7 @@ export class TunnelStream extends Duplex {
   private finishClosing(reason: number): void {
     const error = closeError(reason, this.connecting)
     // Without an error ioredis reconnects and sends unanswered commands a second time.
-    this.destroy(
-      error ?? (this.lostCommands ? new StreamAbortError('Redis closed the connection') : undefined)
-    )
+    this.destroy(error ?? (this.lostCommands ? lostReply() : undefined))
   }
 
   /** The socket underneath is gone. */
@@ -772,6 +808,7 @@ export class TunnelStream extends Duplex {
     encoding?: BufferEncoding | ((error?: Error | null) => void),
     callback?: (error?: Error | null) => void
   ): boolean {
+    this.writtenBytes += Buffer.byteLength(chunk as string | Buffer)
     this.pendingWrites += 1
     if (!this.requestOpen) {
       this.requestOpen = true
@@ -809,8 +846,10 @@ export class TunnelStream extends Duplex {
     const begins = this.requestStarts[0] === this.sentWrites
     if (begins) this.requestStarts.shift()
     this.sentWrites += 1
-    if (begins || this.requests.length === 0) this.requests.push(this.commands.completed)
-    else this.requests[this.requests.length - 1] = this.commands.completed
+    this.sentBytes += chunk.length
+    const request = { commands: this.commands.completed, bytes: this.sentBytes }
+    if (begins || this.requests.length === 0) this.requests.push(request)
+    else this.requests[this.requests.length - 1] = request
     this.waiting = { chunk, callback }
     this.flush()
   }
@@ -846,14 +885,15 @@ export class TunnelStream extends Duplex {
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
     this.connecting = false
     const { lostCommands } = this
-    this.budget.discard(this.heldCost)
+    // What was passed on before is counted already.
+    this.budget.discard(this.queuedCost + this.spare + this.unsentCost * COMMAND_COPIES)
     this.partial = null
     this.queue = []
     if (error instanceof StreamAbortError) {
       this.refusal = error
       if (error.overLimit) this.budget.pause(this.owner)
     } else if (lostCommands) {
-      this.refusal = new StreamAbortError('The connection ended before Redis replied.')
+      this.refusal = lostReply()
     }
     this.setTimeout(0)
     this.budget.forget(this)
@@ -893,7 +933,8 @@ export class TunnelStream extends Duplex {
 
   private trackUnsent(): void {
     if (this.destroyed) return
-    const cost = Math.max(this.writableLength, this.pendingWrites * MIN_CHUNK_COST)
+    const unanswered = this.writtenBytes - this.answeredBytes
+    const cost = Math.max(unanswered, this.pendingWrites * MIN_CHUNK_COST)
     this.budget.unsent += cost - this.unsentCost
     this.unsentCost = cost
   }
@@ -912,8 +953,13 @@ export class TunnelStream extends Duplex {
   private trackHeld(): void {
     if (this.destroyed) return
     const { heldPerStream, heldTotal, alwaysHeld, patienceMs } = this.budget.limits
-    while (this.requests.length > 0 && this.replies.completed >= (this.requests[0] as number)) {
+    for (;;) {
+      const [request] = this.requests
+      if (!request || this.replies.completed < request.commands) break
       this.requests.shift()
+      this.budget.discard((request.bytes - this.answeredBytes) * COMMAND_COPIES)
+      this.answeredBytes = request.bytes
+      this.trackUnsent()
       this.requestCost = this.replies.totalCost
       this.requestAt = Date.now()
       this.budget.endTurn(this)

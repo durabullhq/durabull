@@ -197,7 +197,7 @@ describe('a hostile or broken Redis', () => {
   })
 
   test.each([
-    ['a command', 'Redis closed the connection'],
+    ['a command', 'The connection ended before Redis replied.'],
     ['nothing', undefined],
     ['only the greeting of ioredis', undefined],
   ])('a normal end with %s waiting', async (waiting, message) => {
@@ -617,8 +617,8 @@ describe('when all streams are taken', () => {
   test('and one that gets no answer for long, but the idle ones first', () => {
     const { open, take } = room(2)
     const [stuck, idle] = [take('stuck', 1)[0], take('idle', 1)[0]] as [TunnelStream, TunnelStream]
-    later(CONNECTOR_LIMITS.stuckMs - 1_000, () => answer(idle))
-    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
+    later(CONNECTOR_LIMITS.busyMs - 1_000, () => answer(idle))
+    later(CONNECTOR_LIMITS.busyMs + 100, () => {
       take('newcomer', 1)
       expect(idle.destroyed).toBe(true)
       expect(stuck.destroyed).toBe(false)
@@ -626,15 +626,15 @@ describe('when all streams are taken', () => {
       expect(stuck.destroyed).toBe(true)
       expect(open('one more')).toBeNull()
       // It wasted a place while others needed one, so now it waits until there is a free one.
-      later(CONNECTOR_LIMITS.stuckMs + 600, () => {
+      later(CONNECTOR_LIMITS.busyMs + 600, () => {
         for (const stream of another) answer(stream)
       })
     })
-    later(2 * CONNECTOR_LIMITS.stuckMs + 1_000, () => {
+    later(2 * CONNECTOR_LIMITS.busyMs + 1_000, () => {
       expect(open('stuck')).toBeNull()
       take('one more', 1)
     })
-    later(CONNECTOR_LIMITS.stuckMs + CONNECTOR_LIMITS.turnWaitMs + 200, () => {
+    later(CONNECTOR_LIMITS.busyMs + CONNECTOR_LIMITS.turnWaitMs + 200, () => {
       expect(open('stuck')).not.toBeNull()
     })
   })
@@ -643,7 +643,7 @@ describe('when all streams are taken', () => {
     const { open, take, ended } = room(4)
     const stuck = take('stuck', 1)
     const honest = take('honest', 1)
-    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
+    later(CONNECTOR_LIMITS.busyMs + 100, () => {
       const fresh = take('stuck', 2)
       for (const stream of honest) answer(stream)
       take('newcomer', 1)
@@ -659,14 +659,60 @@ describe('when all streams are taken', () => {
     const { open, take, ended } = room(4)
     const small = take('small', 1)
     const large = take('large', 3)
-    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
+    later(CONNECTOR_LIMITS.busyMs + 100, () => {
       expect(open('large')).not.toBeNull()
       expect(ended(small)).toBe(0)
       expect(ended(large)).toBe(1)
     })
   })
 
-  test('nor one whose data waits for this side', () => {
+  test('of an organization with more, an idle one goes before one that works', () => {
+    const { take } = room(4)
+    const [working, idle] = take('large', 4) as [TunnelStream, TunnelStream]
+    later(CONNECTOR_LIMITS.busyMs - 2_000, () => answer(idle))
+    later(CONNECTOR_LIMITS.busyMs - 1_000, () => {
+      take('newcomer', 1)
+      expect(idle.destroyed).toBe(true)
+      expect(working.destroyed).toBe(false)
+    })
+  })
+
+  test('a byte now and then does not keep a place', () => {
+    const { budget, take } = room(1)
+    const { stream, data } = trickling(budget)
+    for (let ms = 4_000; ms < CONNECTOR_LIMITS.busyMs; ms += 4_000) {
+      later(ms, () => data(stream, 'x'))
+    }
+    later(CONNECTOR_LIMITS.busyMs - 1, () => {
+      expect(budget.makeRoomForStream('newcomer')).toBe(false)
+    })
+    later(CONNECTOR_LIMITS.busyMs, () => {
+      take('newcomer', 1)
+      expect(stream.destroyed).toBe(true)
+      expect(budget.makeRoomForStream('trickles')).toBe(false)
+    })
+  })
+
+  function trickling(budget: TunnelBudget) {
+    const { open, data } = setup({}, budget, 'trickles')
+    const { stream } = open()
+    stream.resume()
+    stream.write(PING)
+    data(stream, '$60000\r\n')
+    return { stream, data }
+  }
+
+  test('nor does one that the connector never opens', () => {
+    const { budget, take } = room(1)
+    const waiting = setup({}, budget, 'silent').session.openStream()
+    waiting.on('error', () => {})
+    later(CONNECTOR_LIMITS.busyMs, () => {
+      take('newcomer', 1)
+      expect(waiting.destroyed).toBe(true)
+    })
+  })
+
+  test('one whose data waits for this side goes too, but is not to blame', () => {
     const budget = new TunnelBudget({
       ...CONNECTOR_LIMITS,
       streams: 1,
@@ -677,22 +723,45 @@ describe('when all streams are taken', () => {
     stream.resume()
     stream.write(PING)
     data(stream, `$60000\r\n${'x'.repeat(30_000)}`)
-    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
-      expect(budget.makeRoomForStream('newcomer')).toBe(false)
-      expect(stream.destroyed).toBe(false)
+    later(CONNECTOR_LIMITS.busyMs, () => {
+      expect(budget.makeRoomForStream('newcomer')).toBe(true)
+      expect(stream.destroyed).toBe(true)
+      setup({}, budget, 'newcomer').open()
     })
-    stream.destroy()
+    later(CONNECTOR_LIMITS.busyMs + CONNECTOR_LIMITS.idleMs, () => {
+      expect(budget.makeRoomForStream('waits')).toBe(true)
+    })
+  })
+
+  test('an organization stays last when a large reply of it ends', () => {
+    const { budget, open, take } = room(2)
+    take('stuck', 1)
+    const large = setup({}, budget, 'stuck')
+    const { stream } = large.open()
+    stream.resume()
+    later(CONNECTOR_LIMITS.busyMs - 1_000, () => stream.write(PING))
+    later(CONNECTOR_LIMITS.busyMs, () => {
+      take('newcomer', 1)
+      ;(budget as unknown as { turn: TunnelStream }).turn = stream
+      budget.endTurn(stream)
+      take('another', 1)
+      expect(stream.destroyed).toBe(true)
+      expect(open('stuck')).toBeNull()
+    })
   })
 })
 
 describe('garbage', () => {
   function counting(collectAfter: number, more: Partial<ConnectorLimits> = {}) {
     let collected = 0
-    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, collectAfter, ...more }, () => {
+    const limits = { ...CONNECTOR_LIMITS, collectAfter, collectEveryMs: 0, ...more }
+    const budget = new TunnelBudget(limits, () => {
       collected += 1
     })
     return { ...setup({}, budget), collected: () => collected }
   }
+  // Its timer was set before this one.
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 5))
 
   test('is collected after so much was delivered, and not for every page', async () => {
     const { open, data, collected } = counting(100_000)
@@ -701,7 +770,7 @@ describe('garbage', () => {
     const load = async () => {
       stream.write(PING)
       data(stream, `$30000\r\n${'x'.repeat(30_000)}\r\n`)
-      await tick()
+      await settled()
     }
     // One page is about 47,000: the string, and the smaller buffer it began in.
     for (let i = 0; i < 2; i += 1) await load()
@@ -710,19 +779,67 @@ describe('garbage', () => {
     expect(collected()).toBe(2)
   })
 
+  test('is not collected again before some time has passed', async () => {
+    const { budget, collected } = counting(100, { collectEveryMs: 60_000 })
+    for (let i = 0; i < 2; i += 1) {
+      budget.discard(100)
+      await settled()
+      expect(collected()).toBe(1)
+    }
+    const soon = counting(100, { collectEveryMs: 50 })
+    for (let i = 0; i < 2; i += 1) {
+      soon.budget.discard(100)
+      await until(() => soon.collected() === i + 1, 'the collection')
+    }
+  })
+
+  const nothingPassedOn = { replyRate: { capacity: 0, refillPerSecond: 0 } }
+
   test('counts what is thrown away before anybody read it', async () => {
     // Nothing is passed on, so only the end of the stream can count it.
-    const { open, data, collected } = counting(100_000, {
-      replyRate: { capacity: 0, refillPerSecond: 0 },
-    })
+    const { open, data, collected } = counting(100_000, nothingPassedOn)
     const { stream } = open()
     stream.write(PING)
     for (let i = 0; i < 4; i += 1) data(stream, 'x'.repeat(30_000))
-    await tick()
+    await settled()
     expect(collected()).toBe(0)
     stream.destroy()
-    await tick()
+    await settled()
     expect(collected()).toBe(1)
+  })
+
+  test('counts what was passed on only once', async () => {
+    const { open, data, collected } = counting(200_000)
+    const { stream } = open()
+    stream.resume()
+    stream.write(PING)
+    // About 160,000 with the smaller buffers, all of it passed on.
+    data(stream, '*3\r\n')
+    for (let i = 0; i < 2; i += 1) {
+      data(stream, '$60000\r\n')
+      for (let sent = 0; sent < 60_000; sent += 30_000) data(stream, 'x'.repeat(30_000))
+      data(stream, '\r\n')
+    }
+    expect(stream.heldCost).toBeGreaterThan(60_000)
+    stream.destroy()
+    await settled()
+    expect(collected()).toBe(0)
+  })
+
+  test('counts large commands with everything that was made of them', async () => {
+    const command = `*1\r\n$30000\r\n${'x'.repeat(30_000)}\r\n`
+    const { open, data, collected } = counting(100_000)
+    const [answered, ended] = [open().stream, open().stream]
+    answered.write(command)
+    await settled()
+    expect(collected()).toBe(0)
+    data(answered, '+OK\r\n')
+    await settled()
+    expect(collected()).toBe(1)
+    ended.write(command)
+    ended.destroy()
+    await settled()
+    expect(collected()).toBe(2)
   })
 })
 
@@ -1037,6 +1154,23 @@ describe('flow control', () => {
     expect(budget.unsent).toBe(0)
   })
 
+  test('commands count until they are answered, also when the connector took them', async () => {
+    const { session, open, data, budget } = setup({ unsentTotal: 500_000 })
+    const [first, second] = [open(), open()]
+    const command = `*1\r\n$300000\r\n${'x'.repeat(300_000)}\r\n`
+    first.stream.write(command)
+    session.receive(encodeWindow(first.stream.id, STREAM_WINDOW_BYTES))
+    expect(first.stream.writableLength).toBe(0)
+    expect(budget.unsent).toBe(command.length)
+    data(first.stream, '+OK\r\n')
+    expect(budget.unsent).toBe(0)
+    second.stream.write(command)
+    first.stream.write(command)
+    await tick()
+    expect([...first.errors, ...second.errors].length).toBe(1)
+    expect(budget.unsent).toBe(command.length)
+  })
+
   test('returns credit only for what the reader took', async () => {
     const { sent, closes, open, data } = setup()
     const { stream } = open()
@@ -1105,13 +1239,13 @@ describe('flow control', () => {
     slower.socket.buffered = 500_000
     streams[0]?.write(PING)
     streams[1]?.write(PING)
-    expect(budget.unsent).toBe(900_000)
+    expect(budget.unsent).toBe(900_000 + 2 * PING.length)
     slow.socket.buffered = 600_000
     streams[0]?.write(PING)
     expect([slow, slower, fine].map(({ closes }) => closes)).toEqual([[-1], [], []])
-    expect(budget.unsent).toBe(500_000)
+    expect(budget.unsent).toBe(500_000 + PING.length)
     slower.socket.buffered = 0
     slower.session.trackQueued()
-    expect(budget.unsent).toBe(0)
+    expect(budget.unsent).toBe(PING.length)
   })
 })

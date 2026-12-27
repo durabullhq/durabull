@@ -13,6 +13,8 @@ export const ERROR_COST = 1024
  */
 export const MIN_CHUNK_COST = 512
 
+export const LOST_REPLY = 'The connection ended before Redis replied.'
+
 /**
  * Durabull gave up on a stream. Sending its commands again would only end the same way. The texts are
  * ours, so they are safe to log and to show.

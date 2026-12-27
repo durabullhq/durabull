@@ -6,29 +6,35 @@ const MiB = 1024 * 1024
 export const CONNECTOR_LIMITS = {
   /** When these are full, the organization with the most gives way, see fairShare. */
   sessions: 400,
-  streams: 128,
+  streams: 96,
   /** So many of each an organization keeps whatever others have: one stream for pages and one for alerts. */
   keptPerOrganization: 2,
   sessionsPerConnection: 4,
   streamsPerSession: 8,
   /**
-   * When all streams are taken, one without a command gives way, the one that was idle for longest first.
-   * The next request opens it again. The time is for requests that send several commands.
+   * When all streams are taken, one without a command for this long gives way, and the next request opens
+   * it again. The time is for requests that send several commands.
    */
   idleMs: 500,
-  /** So does one whose command got no data for this long, and its organization is last in the line then. */
-  stuckMs: 5_000,
+  /**
+   * So does one whose command is not answered completely after this long. If that was not because of this
+   * side, its organization is last in the line then.
+   */
+  busyMs: 5_000,
   /** How long a socket may take to answer a ping when the same connector asks for a new one. */
   probeMs: 3_000,
   frameBytes: FRAME_HEADER_BYTES + MAX_PAYLOAD_BYTES,
-  /** Commands waiting for credit; in total also what WebSockets have not sent yet. */
-  unsentPerStream: 8 * MiB,
-  unsentPerSocket: 8 * MiB,
-  unsentTotal: 32 * MiB,
+  /**
+   * Commands from when they are written until they are answered; in total also what WebSockets have not sent
+   * yet. The largest request to the API is 1 MiB. A large job takes about five times its size.
+   */
+  unsentPerStream: 4 * MiB,
+  unsentPerSocket: 4 * MiB,
+  unsentTotal: 8 * MiB,
   replyCost: 16 * MiB,
   /** Bytes on the wire. As buffers and decoded text they take several times as much. */
-  heldPerStream: 24 * MiB,
-  heldTotal: 32 * MiB,
+  heldPerStream: 20 * MiB,
+  heldTotal: 24 * MiB,
   /**
    * What all connectors together may deliver. A finished reply is garbage that still takes memory, and
    * half a CPU cannot collect it as fast as a fast connector can send.
@@ -39,6 +45,8 @@ export const CONNECTOR_LIMITS = {
    * the application has live data, which does not fit.
    */
   collectAfter: 16 * MiB,
+  /** On half a CPU it stops everything for up to half a second, so there is time to work in between. */
+  collectEveryMs: 2_000,
   /**
    * Replies above these sizes take turns, one at a time in the process, so that they cannot add up to
    * more than there is. Every stream may hold the first, as much as its window. Only what it holds beyond

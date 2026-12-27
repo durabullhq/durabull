@@ -258,6 +258,9 @@ describe('login', () => {
     connect(url, repository.allow(CONNECTION_B), redis.url)
     await until(() => hub.isOnline(CONNECTION_B), 'the named organization')
     for (const { code } of await refused) expect(['not_available', 'busy']).toContain(code)
+    // Also now that the server is full, which is not why they are refused.
+    const late = await handshake(url, { Authorization: `Bearer ${others[0]}` })
+    expect(late.code).toBe('not_available')
     expect(hub.connectionIds).toEqual([CONNECTION_B])
   })
 
