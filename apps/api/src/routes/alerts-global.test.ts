@@ -133,7 +133,9 @@ async function seedUser(id: string, name: string) {
   })
 }
 
-async function createGlobalAlertsRouteApp(options: { includeContext?: boolean } = {}) {
+async function createGlobalAlertsRouteApp(
+  options: { includeContext?: boolean; userId?: string } = {}
+) {
   const { default: alertsGlobalRoutes } = await import('./alerts-global')
   const includeContext = options.includeContext ?? true
   const app = new Hono()
@@ -142,7 +144,7 @@ async function createGlobalAlertsRouteApp(options: { includeContext?: boolean } 
     app.use('*', async (c, next) => {
       c.set('organizationId', TEST_ORG_ID)
       c.set('user', {
-        id: 'user-1',
+        id: options.userId ?? 'user-1',
         email: 'user@example.com',
         name: 'Test User',
         emailVerified: true,
@@ -656,6 +658,25 @@ describe('global alerts routes', () => {
       validationStatus: 'valid',
       linearOrganizationName: 'Acme',
     })
+  })
+
+  it('does not link a Linear workspace when somebody else is signed in at the callback', async () => {
+    const app = await createGlobalAlertsRouteApp()
+    const connectResponse = await app.request('/integrations/linear/connect', { method: 'POST' })
+    const { authorizationUrl } = (await connectResponse.json()) as { authorizationUrl: string }
+    const state = new URL(authorizationUrl).searchParams.get('state')
+
+    const somebodyElse = await createGlobalAlertsRouteApp({ userId: 'user-2' })
+    const response = await somebodyElse.request(
+      `/integrations/linear/callback?code=linear-code&state=${state}`
+    )
+
+    expect(response.status).toBe(302)
+    const location = new URL(response.headers.get('location') ?? '')
+    expect(location.searchParams.get('linear')).toBe('error')
+    expect(location.searchParams.get('message')).toContain('as the member who started it')
+    expect(exchangeLinearOauthCodeMock).not.toHaveBeenCalled()
+    expect(await linearIntegrationRepository.findByOrganization(TEST_ORG_ID)).toBeNull()
   })
 
   it('does not link the Linear workspace of someone who was removed meanwhile', async () => {

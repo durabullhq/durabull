@@ -12,7 +12,7 @@
  * for current subscribers.
  */
 
-export const BILLING_CATALOG_VERSION = '2026-12-27'
+export const BILLING_CATALOG_VERSION = '2026-12-28'
 
 /**
  * Version in the lookup keys and names of the objects created in Stripe. Bump
@@ -47,6 +47,7 @@ export const FEATURE_KEYS = [
   'alerts.pagerduty',
   'integrations.slack',
   'members.viewer_role',
+  'activity.audit_log',
 ] as const
 export type FeatureKey = (typeof FEATURE_KEYS)[number]
 
@@ -100,6 +101,7 @@ const TEAM_FEATURES = [
 const BUSINESS_FEATURES = [
   ...TEAM_FEATURES,
   'members.viewer_role',
+  'activity.audit_log',
 ] as const satisfies readonly FeatureKey[]
 
 export const PLANS: Record<PlanCode, PlanDefinition> = {
@@ -226,6 +228,11 @@ export const FEATURE_LABELS: Record<FeatureKey, { name: string; outcome: string 
     name: 'Viewer role',
     outcome:
       'Give support staff and stakeholders a look at queues, jobs and alerts without letting them change anything.',
+  },
+  'activity.audit_log': {
+    name: 'Activity log',
+    outcome:
+      'See who purged a queue, deleted a connection or changed a role, and export the list as CSV.',
   },
 }
 

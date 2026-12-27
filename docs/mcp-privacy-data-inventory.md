@@ -1,6 +1,6 @@
 # Plugin privacy data inventory
 
-Reviewed October 9, 2026. Public policy: `https://durabull.io/privacy`, authored in
+Reviewed October 9, 2026; activity log added December 26, 2026. Public policy: `https://durabull.io/privacy`, authored in
 [`apps/web/src/marketing/pages/privacy.tsx`](../apps/web/src/marketing/pages/privacy.tsx). The plugin manifest already
 uses this URL. This inventory records implementation evidence and deployment checks; it is
 not a claim that the revised policy is live or that marketplace approval is guaranteed.
@@ -42,7 +42,8 @@ data differently: rule routing can contain targets; delivery summaries omit thei
 | Processing | Implementation evidence | Disclosure |
 | --- | --- | --- |
 | Accounts, organizations, credentials, sessions, OAuth clients/consent/tokens | `packages/auth/src/index.ts`; `packages/dal/src/db/schemas/{user,auth,organization,oauth-mcp,mcp-policy,redis-connection}/schema.ts` | Names, emails, profiles, roles, provider accounts, credentials, IP/user agent and permissions; identity and access management; Google/GitHub when chosen |
-| MCP authorization audit | `apps/api/src/mcp/audit/mcp-audit.ts`; `apps/api/src/mcp/policy/mcp-policy-middleware.ts` | Timestamp, raw principal/org/connection IDs, correlation ID, operation/scopes, decision and SHA-256 input hash; no durable raw argument/result archive |
+| MCP authorization audit | `apps/api/src/mcp/audit/mcp-audit.ts`; `apps/api/src/mcp/policy/mcp-policy-middleware.ts` | Timestamp, raw principal/org/connection IDs, correlation ID, operation/scopes, decision and SHA-256 input hash; for changing tools also the actor, client, connection and queue names and the job, event or rule ID; no durable raw argument/result archive |
+| Organization activity log | `apps/api/src/activity/`; `packages/dal/src/db/schemas/activity/schema.ts` | Actor ID and name, source, action, outcome, connection/queue/item IDs and names (an invitation's item is the invited email address), counts, changed setting names. No IP address, user agent, payload, URL, secret or error text. Visible to organization owners and admins; MCP changes are read from the MCP audit, not copied |
 | Sanitized product/MCP analytics | `packages/analytics/src/sanitizer.ts`; `packages/analytics/src/server/{capture,identifiers}.ts`; `apps/api/src/mcp/observability/` | Usage/outcomes/times/durations and permitted client metadata; anonymous telemetry uses hashed identifiers; the configured app PostHog project links authenticated MCP events to the same user and organization IDs as browser analytics, with hashed service-account identities; configured PostHog or self-hosted forwarding to Cloud (signed only when a collect secret is set); every event carries deployment, distribution, release channel and version, plus a daily `instance_active` heartbeat per install |
 | Slack app analytics | `apps/api/src/lib/slack/analytics.ts`; `packages/analytics/src/sanitizer.ts`; [`docs/slack-analytics.md`](slack-analytics.md) | Coarse Slack usage and outcomes (commands, actions, alert posts, installs, link previews) with labels and counts only, never Slack workspace, channel, user or message ids, channel names or typed text. The app PostHog project links events to the same user and organization ids as browser analytics when a Slack user matches a member by email; unmatched Slack users and organization-level events use HMAC-hashed keys with person processing off. Self-hosted installs also send the anonymous copy. Matching a click or help request reads the Slack profile (cached for 5 minutes) only when analytics is on |
 | Browser PostHog stream | `packages/analytics/src/client.ts`; `apps/web/src/routes/__root.tsx`; `apps/web/src/marketing/lib/site-analytics.ts` | Separate from sanitized telemetry: user name/email/ID/profile and organization identity, URLs/interactions, cookies/local storage and exception diagnostics; provider-controlled features may include replay |
@@ -71,8 +72,20 @@ configuration; batches are HMAC-signed only when `DURABULL_TELEMETRY_COLLECT_SEC
 | Weekly summary: opt-out (user ID, date) | Until the person turns the summary on again; deleted with the account | `packages/dal/src/db/schemas/weekly-email/schema.ts` |
 | Weekly summary: deliveries (organization ID, user ID, week, status; no address) | Deleted by the hourly cleanup 60 days after the start of the week, also while the summary is off; deleted with the account or organization | `apps/api/src/lib/weekly-email.ts`; `redis-health-cleanup.ts` |
 | MCP audit | No automatic expiry or account-deletion cascade | `packages/dal/src/db/schemas/mcp-policy/schema.ts`; MCP policy repository |
+| Organization activity log | 90 days, `DURABULL_ACTIVITY_RETENTION_DAYS` 1–730; hourly bounded cleanup; cascades with the organization; names outlive the person or connection they describe | `apps/api/src/activity/retention.ts`; `packages/dal/src/repositories/activity.ts` |
 | Analytics, hosting logs, support, backups | No maximum enforced by application; operator/provider-managed expiry or manual deletion | Provider settings and support process must be confirmed |
 | Client/provider copies | Controlled by receiving service; disconnect does not delete history | Recipient settings |
+
+Fulfilling a verified deletion request for a person: their name and email also occur in
+`organization_activity` (`actor_name`, `target_name`) and `mcp_audit_event` (`actor_name`). Clear the
+names and keep the entries, for example:
+
+```sql
+UPDATE organization_activity SET actor_name = 'Deleted user' WHERE actor_id = '<user id>';
+UPDATE organization_activity SET target_name = 'Deleted user'
+  WHERE action LIKE 'team.%' AND (target_id = '<user id>' OR target_name IN ('<name>', '<email>'));
+UPDATE mcp_audit_event SET actor_name = 'Deleted user' WHERE principal_id = '<user id>';
+```
 
 Do not replace these behaviors with invented fixed deletion deadlines. Cleanup windows are
 eligibility thresholds, not guaranteed exact erasure times. If Cloud has established provider

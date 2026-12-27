@@ -67,7 +67,10 @@ export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
     },
     {
       label: 'Security',
-      items: [{ label: 'Authentication', to: `${basePath}/authentication`, hidden: isAuthless }],
+      items: [
+        { label: 'Activity', to: `${basePath}/activity`, hidden: isAuthless },
+        { label: 'Authentication', to: `${basePath}/authentication`, hidden: isAuthless },
+      ],
     },
     {
       label: 'Preferences',

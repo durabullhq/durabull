@@ -1,5 +1,15 @@
 // Relations (consolidated to avoid circular dependencies)
 
+// Activity log schema exports
+export {
+  type ActivityDetail,
+  type ActivityOutcome,
+  type ActivitySource,
+  activityOutcomes,
+  activitySources,
+  organizationActivity,
+} from './activity/schema'
+export type { NewOrganizationActivity, OrganizationActivity } from './activity/types'
 // Alert Check Cursor schema exports
 export { alertCheckCursor } from './alert-check-cursor/schema'
 export type { AlertCheckCursor, NewAlertCheckCursor } from './alert-check-cursor/types'

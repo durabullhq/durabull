@@ -15,6 +15,7 @@ import { isEmailConfigured } from '@durabull/email'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   isResourceSuspended,
@@ -328,6 +329,7 @@ const app = new Hono()
         config: body.type === 'webhook' ? {} : (slackConfig ?? body.config ?? {}),
         enabled: body.enabled,
       })
+      describeActivity(c, { targetId: destination.id, targetName: destination.name })
 
       if (destination.type === 'slack') {
         recordSlackEvent(
@@ -357,6 +359,11 @@ const app = new Hono()
     if (!existing) {
       return c.json({ error: 'Destination not found' }, 404)
     }
+
+    describeActivity(c, {
+      targetName: existing.name,
+      detail: { changed: changedFields(body, existing) },
+    })
 
     // Turning a paid destination back on needs the plan that delivers to it.
     // Editing or disabling one stays possible so a downgraded organization can
@@ -492,6 +499,7 @@ const app = new Hono()
     }
 
     const existing = await alertDestinationRepository.findById(destinationId, organizationId)
+    describeActivity(c, { targetName: existing?.name })
     const deleted = await alertDestinationRepository.delete(destinationId, organizationId)
     if (!deleted) {
       return c.json({ error: 'Destination not found' }, 404)

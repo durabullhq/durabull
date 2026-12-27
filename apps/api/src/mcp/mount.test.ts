@@ -6,6 +6,7 @@ import {
   closeDb,
   eq,
   getDb,
+  mcpAuditEvent,
   mcpPolicyBinding,
   mcpServiceAccount,
   member,
@@ -25,6 +26,7 @@ import {
 import { MCP_JSON_RPC_VERSION, mcpHeaders, parseSseJson, postMcpJson } from '@durabull/mcp/testing'
 import type { Hono } from 'hono'
 import { createApiApp } from '../app'
+import { drainBackgroundTasks } from '../lib/background-tasks'
 import { DEFAULT_AUTHLESS_MCP_BEARER_TOKEN } from './auth/mcp-auth-config'
 import { mountMcpIngress } from './mount'
 
@@ -1838,6 +1840,23 @@ describe('api MCP ingress', () => {
     const read = await callTool('list_connections')
     expect(read.status).toBe(200)
     expect(await read.text()).toContain(connectionId)
+
+    // Every refused change carries what the activity log shows; reading carries nothing.
+    await drainBackgroundTasks()
+    const audit = await (await getDb()).select().from(mcpAuditEvent)
+    const refused = audit.filter((event) => event.actorName && !event.granted)
+    expect(refused.map((event) => event.toolName).sort()).toEqual([...MCP_WRITE_TOOL_NAMES].sort())
+    for (const event of refused) {
+      expect(event).toMatchObject({
+        actorName: 'Seed User',
+        clientName: 'seed-client',
+        connectionName: 'Seed Connection',
+        organizationId: expect.stringContaining('seed-org-'),
+      })
+    }
+    for (const event of audit.filter((event) => event.toolName === 'list_connections')) {
+      expect(event.actorName).toBeNull()
+    }
 
     await setRole('member')
     expect(await (await callTool('snooze_alert_rule')).text()).not.toContain('read_only_role')

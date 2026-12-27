@@ -10,6 +10,7 @@ import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { Redis } from 'ioredis'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   isResourceSuspended,
@@ -27,6 +28,20 @@ import { connectionTestRateLimiter } from '../middleware/rate-limit'
 
 const CONNECTION_TEST_TIMEOUT_MS = 15_000
 const connectionPrefixSchema = z.string().trim().min(1)
+
+const URL_VIEW_WINDOW_MS = 10 * 60 * 1000
+const MAX_TRACKED_URL_VIEWS = 1_000
+const urlViews = new Map<string, number>()
+
+/** The page asks again on every focus. One entry per person, connection and 10 minutes is enough. */
+function isFirstUrlView(userId: string | undefined, connectionId: string): boolean {
+  const key = `${userId}:${connectionId}`
+  const now = Date.now()
+  if ((urlViews.get(key) ?? 0) > now) return false
+  if (urlViews.size >= MAX_TRACKED_URL_VIEWS) urlViews.clear()
+  urlViews.set(key, now + URL_VIEW_WINDOW_MS)
+  return true
+}
 
 const adminOnly = requireOrgAdmin(
   'Only organization owners and admins can manage Redis connections. Ask one of them to make this change.'
@@ -86,6 +101,15 @@ const app = new Hono()
     }
 
     const canViewSecret = await isOrgAdmin(c)
+    const suspended = await isResourceSuspended('connection', conn.id)
+    // Last, so nothing can fail between counting the view and showing the URL. HEAD shows nothing.
+    if (canViewSecret && c.req.method !== 'HEAD' && isFirstUrlView(c.get('user')?.id, conn.id)) {
+      describeActivity(c, {
+        action: 'connection.url_viewed',
+        connectionId: conn.id,
+        connectionName: conn.name,
+      })
+    }
 
     return c.json({
       connection: {
@@ -97,7 +121,7 @@ const app = new Hono()
         prefix: conn.prefix,
         allowSelfSignedCerts: conn.allowSelfSignedCerts,
         enabled: conn.enabled,
-        suspended: await isResourceSuspended('connection', conn.id),
+        suspended,
         createdAt: conn.createdAt.toISOString(),
         updatedAt: conn.updatedAt.toISOString(),
       },
@@ -169,6 +193,7 @@ const app = new Hono()
         enabled: body.enabled ?? true,
         organizationId,
       })
+      describeActivity(c, { connectionId: conn.id, connectionName: conn.name })
 
       return c.json(
         {
@@ -213,6 +238,12 @@ const app = new Hono()
       if (!existing) {
         return c.json({ error: 'Connection not found' }, 404)
       }
+      describeActivity(c, {
+        connectionId: id,
+        connectionName: existing.name,
+        targetName: body.name !== undefined && body.name !== existing.name ? body.name : null,
+        detail: { changed: changedFields(body, existing) },
+      })
       if (body.enabled === true && !existing.enabled) {
         await assertCapacity(organizationId, 'connections.enabled')
       }
@@ -312,6 +343,7 @@ const app = new Hono()
     if (!existing) {
       return c.json({ error: 'Connection not found' }, 404)
     }
+    describeActivity(c, { connectionId: id, connectionName: existing.name })
 
     const deleteResult = await redisConnectionRepository.deleteIfNoAlertRules(id, organizationId)
     if (deleteResult === 'blocked') {

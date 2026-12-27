@@ -134,6 +134,7 @@ const MIDDLEWARE = [
   'ALL /.well-known/oauth-authorization-server',
   'ALL /.well-known/oauth-protected-resource',
   'ALL /api/*',
+  'ALL /api/activity/*',
   'ALL /api/alerts/*',
   'ALL /api/alerts/destinations/*',
   'ALL /api/alerts/webhook-destinations/*',

@@ -53,6 +53,7 @@ test('standby mode skips syncStoredEnforcement and all background timers', async
     },
     startAlertMonitor: () => calls.push('alertMonitor'),
     startRedisHealthCleanupJob: () => calls.push('redisHealthCleanup'),
+    startActivityCleanupJob: () => calls.push('activityCleanup'),
     startBillingLifecycle: () => calls.push('billingLifecycle'),
     startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
     startWeeklyEmail: () => calls.push('weeklyEmail'),
@@ -72,6 +73,7 @@ test('active background mode runs syncStoredEnforcement before starting timers',
     },
     startAlertMonitor: () => calls.push('alertMonitor'),
     startRedisHealthCleanupJob: () => calls.push('redisHealthCleanup'),
+    startActivityCleanupJob: () => calls.push('activityCleanup'),
     startBillingLifecycle: () => calls.push('billingLifecycle'),
     startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
     startWeeklyEmail: () => calls.push('weeklyEmail'),
@@ -83,6 +85,7 @@ test('active background mode runs syncStoredEnforcement before starting timers',
     'syncStoredEnforcement',
     'alertMonitor',
     'redisHealthCleanup',
+    'activityCleanup',
     'billingLifecycle',
     'telemetryHeartbeat',
     'weeklyEmail',
@@ -122,4 +125,22 @@ test('graceful shutdown still closes the database when a background task never s
   release()
   await hungTask
   await drainBackgroundTasks()
+})
+
+test('a shutdown says how much could not be written', async () => {
+  const warnings: string[] = []
+  await runGracefulShutdown({
+    stopLoops: () => {},
+    drain: async () => {
+      throw new Error('Timed out')
+    },
+    unwritten: () => ({ 'activity entries': 7, 'MCP audit events': 0 }),
+    shutdownAnalytics: async () => {},
+    closeDb: async () => {},
+    log: () => {},
+    warn: (message) => warnings.push(message),
+  })
+  expect(warnings.filter((line) => line.includes('Lost'))).toEqual([
+    '[shutdown] Lost 7 activity entries that could not be written in time.',
+  ])
 })

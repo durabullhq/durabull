@@ -167,6 +167,8 @@ class FakeRedis {
 
 let redis: FakeRedis
 let requireFeature: ReturnType<typeof mock>
+/** What the last request reported to the activity log. */
+let activity: unknown
 
 async function createApp() {
   const { default: routes } = await import('./jobs')
@@ -177,6 +179,7 @@ async function createApp() {
       c.set('connectionPrefix', '{app}:bull')
       c.set('organizationId', 'org')
       await next()
+      activity = c.get('activityNote')?.()
     })
     .route('/', routes)
   app.onError((error, c) =>
@@ -548,6 +551,8 @@ describe('failed job groups', () => {
     const result = await retryFirst(app, listing)
 
     expect(result).toMatchObject({ retried: 0, failed: 0, unconfirmed: 25, remaining: 35 })
+    // The activity log must not call jobs failed that were never tried.
+    expect(activity).toEqual({ count: 0, detail: { statuses: ['failed'], unfinished: 60 } })
     expect(result.errors).toHaveLength(20)
   })
 

@@ -3,17 +3,21 @@ import {
   alertDeliveryRepository,
   alertEventRepository,
   decryptSecret,
+  eq,
+  getDb,
   linearIntegrationRepository,
   linearOauthStateRepository,
+  user,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { zValidator } from '@hono/zod-validator'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import { requireDeliveryFeature } from '../billing/entitlements'
 import { withAnnouncers } from '../lib/alert-announcements'
 import { sanitizeAlertDeliveryForClient } from '../lib/alert-webhook-channels'
-import { withVisibleActor } from '../lib/authless'
+import { isAuthlessMode, withVisibleActor } from '../lib/authless'
 import {
   exchangeLinearOauthCode,
   fetchLinearMetadata,
@@ -60,6 +64,14 @@ type LinearDefaultsInput = {
 const LINEAR_ADMIN_ONLY_MESSAGE =
   'Only organization owners and admins can change the Linear integration.'
 const linearAdminOnly = requireOrgAdmin(LINEAR_ADMIN_ONLY_MESSAGE)
+
+/** For the activity log. The work is done by then, so a failed lookup costs the name only. */
+async function findActor(userId: string): Promise<{ id: string; name: string | null }> {
+  const rows = await getDb()
+    .then((db) => db.select({ name: user.name }).from(user).where(eq(user.id, userId)).limit(1))
+    .catch(() => [])
+  return { id: userId, name: rows[0]?.name ?? null }
+}
 
 const app = new Hono()
   .use('*', async (c, next) => {
@@ -142,6 +154,7 @@ const app = new Hono()
     if (!event) {
       return c.json({ error: 'The alert event changed before it could be resolved.' }, 409)
     }
+    describeActivity(c, { connectionId: event.connectionId, queueName: event.queueName })
     queueSlackMessageSync([event.id])
 
     return c.json({ event })
@@ -158,7 +171,10 @@ const app = new Hono()
     }
 
     const event = await alertEventRepository.acknowledge(eventId, organizationId, user.id)
-    if (event) queueSlackMessageSync([event.id])
+    if (event) {
+      describeActivity(c, { connectionId: event.connectionId, queueName: event.queueName })
+      queueSlackMessageSync([event.id])
+    }
     if (!event) {
       const existing = await alertEventRepository.findById(eventId, organizationId)
       if (!existing) {
@@ -177,7 +193,10 @@ const app = new Hono()
     }
 
     const event = await alertEventRepository.unacknowledge(eventId, organizationId)
-    if (event) queueSlackMessageSync([event.id])
+    if (event) {
+      describeActivity(c, { connectionId: event.connectionId, queueName: event.queueName })
+      queueSlackMessageSync([event.id])
+    }
     if (!event) {
       const existing = await alertEventRepository.findById(eventId, organizationId)
       if (!existing) {
@@ -274,6 +293,16 @@ const app = new Hono()
       if (!oauthState) {
         return c.json({ error: 'Linear OAuth state is invalid or expired.' }, 400)
       }
+      // Signed in as somebody else: a link sent by another person must not connect the workspace
+      // of whoever opens it. No session at all is fine, the callback can be on another host.
+      const signedInUser = c.get('user')
+      if (!isAuthlessMode() && signedInUser && signedInUser.id !== oauthState.userId) {
+        return redirectToSettings(c, {
+          linear: 'error',
+          message:
+            'Finish connecting Linear while signed in to Durabull as the member who started it.',
+        })
+      }
       // Whoever started this can have been removed since.
       const { refusal } = await resolveActiveOrganization(
         c,
@@ -312,6 +341,13 @@ const app = new Hono()
           ...normalizeLinearDefaults(existing ?? {}),
         })
 
+        describeActivity(c, {
+          action: 'integration.linear_connected',
+          organizationId: oauthState.organizationId,
+          actor: signedInUser ?? (await findActor(oauthState.userId)),
+          targetName: validation.organizationName,
+        })
+
         return redirectToSettings(c, { linear: 'connected' })
       } catch (error) {
         if (error instanceof LinearApiError) {
@@ -337,6 +373,10 @@ const app = new Hono()
         return c.json({ error: 'Linear integration is not configured.' }, 404)
       }
 
+      describeActivity(c, {
+        targetName: existing.linearOrganizationName,
+        detail: { changed: changedFields(normalizeLinearDefaults(body), existing) },
+      })
       const integration = await linearIntegrationRepository.updateDefaults(organizationId, {
         validationStatus: existing.validationStatus,
         lastValidatedAt: existing.lastValidatedAt,
@@ -354,6 +394,7 @@ const app = new Hono()
 
     const integration = await linearIntegrationRepository.findByOrganization(organizationId)
     if (integration) {
+      describeActivity(c, { targetName: integration.linearOrganizationName })
       await revokeLinearIntegrationTokens(integration)
     }
     await linearIntegrationRepository.delete(organizationId)

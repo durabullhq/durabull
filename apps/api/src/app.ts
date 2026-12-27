@@ -8,6 +8,8 @@ import { cors } from 'hono/cors'
 import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
 
+import { authActivityRecorder } from './activity/auth-activity'
+import { activityRecorder } from './activity/middleware'
 import { assertBillingDeploymentSafe, getBillingConfig } from './billing/config'
 import { toBillingHttpError } from './billing/errors'
 import { getAuth } from './lib/auth'
@@ -33,6 +35,8 @@ import {
   telemetryCollectRateLimiter,
 } from './middleware/rate-limit'
 import { readOnlyRoleGuard } from './middleware/read-only-guard'
+import { uncachedOrganizationSession } from './middleware/uncached-session'
+import activityRoutes from './routes/activity'
 import alertDestinationsRoutes from './routes/alert-destinations'
 import alertWebhookDestinationsRoutes from './routes/alert-webhook-destinations'
 import alertsRoutes from './routes/alerts'
@@ -240,6 +244,7 @@ const apiRoutes = new Hono()
   .route('/slack', slackEventsRoutes)
   .route('/integrations/slack', slackIntegrationRoutes)
   .route('/service-accounts', serviceAccountsRoutes)
+  .route('/activity', activityRoutes)
   // User settings
   .route('/user-settings', userSettingsRoutes)
   .route('/alerts/destinations', alertDestinationsRoutes)
@@ -365,7 +370,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
 
   // Rate limiting
   app.use('/api/auth/*', createMcpOAuthAnalyticsMiddleware())
-  app.use('/api/auth/organization/*', suspendedMemberAuthGuard)
+  app.use('/api/auth/organization/*', uncachedOrganizationSession)
 
   // Skip rate limiting for session checks - these are read-only and shouldn't break user sessions
   // Only rate limit actual auth actions (sign-in, sign-up, etc.)
@@ -404,6 +409,11 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
         c.json({ error: 'Payload Too Large', message: 'Request body exceeds 1MB limit' }, 413),
     })
   )
+
+  // After the body limit, because both read the body. The guard is inside the recorder, so what it
+  // refuses is recorded as refused.
+  app.use('/api/auth/organization/*', authActivityRecorder)
+  app.use('/api/auth/organization/*', suspendedMemberAuthGuard)
 
   app.use('/api/telemetry/collect', telemetryCollectRateLimiter)
   app.use(
@@ -446,6 +456,9 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     // Slack-signed requests (events, slash commands, interactions); no session.
     .route('/slack', slackEventsRoutes)
 
+  // Around the session and role checks, so refused changes are recorded too.
+  api.use('*', activityRecorder)
+
   // Apply session middleware to routes that need it
   api.use('/session', sessionMiddleware)
   api.use('/app/config', sessionMiddleware)
@@ -460,6 +473,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   })
   api.use('/service-accounts/*', sessionMiddleware)
   api.use('/integrations/*', sessionMiddleware)
+  api.use('/activity/*', sessionMiddleware)
   // Connection middleware includes session handling - no need for both
   api.use('/c/:connectionId/*', connectionMiddleware)
   // Needs the session set above, and must stay before the routes it protects.
@@ -481,6 +495,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     .route('/team', teamRoutes)
     .route('/billing', billingRoutes)
     .route('/service-accounts', serviceAccountsRoutes)
+    .route('/activity', activityRoutes)
     .route('/user-settings', userSettingsRoutes)
     .route('/mcp', mcpOAuthRoutes)
     .route('/alerts/destinations', alertDestinationsRoutes)

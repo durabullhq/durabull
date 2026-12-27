@@ -17,6 +17,7 @@ import { zValidator } from '@hono/zod-validator'
 import { type Context, Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   hasFeature,
@@ -442,6 +443,7 @@ const app = new Hono()
       const rules = await alertRuleRepository.findByConnection(connectionId, organizationId)
       const existing = rules.find(isSame)
       if (!existing) return null
+      describeActivity(c, { unchanged: true })
       const suspended = await isResourceSuspended('alert_rule', existing.id)
       return c.json({ rule: serializeAlertRule(existing, suspended), created: false }, 200)
     }
@@ -468,12 +470,21 @@ const app = new Hono()
       }
     }
 
+    const describe = (rule: AlertRuleRow) =>
+      describeActivity(c, {
+        queueName: rule.queueName,
+        targetId: rule.id,
+        targetName: rule.name,
+      })
     if (onlyIfMissing) {
       const { rule, created } = await alertRuleRepository.createIfMissing(ruleInput, isSame)
+      if (created) describe(rule)
+      else describeActivity(c, { unchanged: true })
       const suspended = !created && (await isResourceSuspended('alert_rule', rule.id))
       return c.json({ rule: serializeAlertRule(rule, suspended), created }, created ? 201 : 200)
     }
     const rule = await alertRuleRepository.create(ruleInput)
+    describe(rule)
 
     return c.json({ rule: serializeAlertRule(rule), created: true }, 201)
   })
@@ -489,6 +500,12 @@ const app = new Hono()
     if (!existingRule) {
       return c.json({ error: 'Rule not found' }, 404)
     }
+    // Read at the end: until then `body` lacks the webhook secrets the client never gets.
+    describeActivity(c, () => ({
+      queueName: existingRule.queueName,
+      targetName: existingRule.name,
+      detail: { changed: changedFields(body, existingRule) },
+    }))
     if (body.enabled === true && !existingRule.enabled) {
       await assertCapacity(organizationId, 'alerts.enabled')
     }
@@ -574,6 +591,8 @@ const app = new Hono()
       return c.json({ error: 'Rule not found' }, 404)
     }
 
+    describeActivity(c, { queueName: existingRule.queueName, targetName: existingRule.name })
+
     const deletionRequestedAt = new Date()
     const { rule: disabledRule, conflict } = await alertRuleRepository.updateIfCurrent(
       ruleId,
@@ -610,6 +629,7 @@ const app = new Hono()
     if (!rule) {
       return c.json({ error: 'Rule not found' }, 404)
     }
+    describeActivity(c, { queueName: rule.queueName, targetName: rule.name })
 
     return c.json({ rule: serializeAlertRule(rule) })
   })
@@ -624,6 +644,7 @@ const app = new Hono()
     if (!rule) {
       return c.json({ error: 'Rule not found' }, 404)
     }
+    describeActivity(c, { queueName: rule.queueName, targetName: rule.name })
 
     return c.json({ rule: serializeAlertRule(rule) })
   })
@@ -941,6 +962,7 @@ const app = new Hono()
         resolvedBy: c.get('user')?.id ?? null,
       })
       queueSlackMessageSync(resolvedEvents.map((event) => event.id))
+      describeActivity(c, { count: resolvedEvents.length })
 
       return c.json({
         resolvedCount: resolvedEvents.length,
@@ -960,6 +982,7 @@ const app = new Hono()
     if (!existing || existing.connectionId !== connectionId) {
       return c.json({ error: 'Event not found' }, 404)
     }
+    describeActivity(c, { queueName: existing.queueName })
     if (existing.status === 'suppressed') {
       return c.json({ error: 'Suppressed events are informational and cannot be resolved.' }, 409)
     }
@@ -995,6 +1018,7 @@ const app = new Hono()
     if (!existing || existing.connectionId !== connectionId) {
       return c.json({ error: 'Event not found' }, 404)
     }
+    describeActivity(c, { queueName: existing.queueName })
 
     const event = await alertEventRepository.acknowledge(eventId, organizationId, user.id)
     if (event) queueSlackMessageSync([event.id])
@@ -1016,6 +1040,7 @@ const app = new Hono()
     if (!existing || existing.connectionId !== connectionId) {
       return c.json({ error: 'Event not found' }, 404)
     }
+    describeActivity(c, { queueName: existing.queueName })
 
     const event = await alertEventRepository.unacknowledge(eventId, organizationId)
     if (event) queueSlackMessageSync([event.id])
@@ -1037,6 +1062,7 @@ const app = new Hono()
     if (!event || event.connectionId !== connectionId) {
       return c.json({ error: 'Event not found' }, 404)
     }
+    describeActivity(c, { queueName: event.queueName })
 
     const reset = await alertDeliveryRepository.resetForRetry(deliveryId, eventId)
     if (!reset) {

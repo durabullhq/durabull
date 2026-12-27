@@ -205,7 +205,7 @@ Authenticated callers still receive:
 - **Output redaction** — known sensitive keys and URL/token patterns redacted; `_mcpSafety.redactionCount` when redactions occur
 - **Rate limits** (production) — independent, continuously refilled budgets for setup/discovery (120 burst, 10/sec), ordinary reads (180 burst, 6/sec), diagnostics (90 burst, 3/sec), and writes (30 burst, 1/sec), keyed by validated user and OAuth client. HTTP ingress has a 600-request burst and 20/sec refill. A 429 reports the next-token delay in `Retry-After`; it does not impose a fixed one-minute lockout. Limits are per process, and OAuth registration retains its separate limit.
 - **Typed errors** — tool failures return `{ error: { code, message } }` with `code` in `not_found`, `validation_error`, `conflict`, `forbidden`, `internal_error`; messages are redacted before they leave the server
-- **Audit** — best-effort `mcp_audit_event` rows for tool calls (may drop under backpressure; see runbook)
+- **Audit** — best-effort `mcp_audit_event` rows for tool calls (may drop under backpressure; see runbook). Owners and admins see the changes, with the person and the AI client, in the [activity log](/documentation/workflows/activity-log)
 
 Operators: telemetry signals, SQL examples, and incident playbooks are in the [MCP operations runbook](https://github.com/durabullhq/durabull/blob/main/docs/mcp-operations-runbook.md).
 

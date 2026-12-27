@@ -25,6 +25,7 @@ import {
   billingRepository,
   type OrganizationEntitlement,
 } from '@durabull/dal'
+import { recordActivity } from '../activity/recorder'
 import { getRedisHealthRetentionDays } from '../lib/redis-health-history'
 import { recordBillingEvent } from './analytics'
 import { isBillingEnabled, shouldCheckStoredBillingProtections } from './config'
@@ -261,6 +262,7 @@ export async function materializeEntitlementLocked(
         if (capacityAdjustmentExpiresAt) lastCapacityAdjustmentEndedAt = now
         capacityAdjustmentExpiresAt = null
         if (result.suspended.length > 0) {
+          recordPausedResources(organizationId, result.suspended.length)
           console.warn(
             `[billing] Suspended ${result.suspended.length} resource(s) above plan limits for organization ${organizationId}`
           )
@@ -272,10 +274,11 @@ export async function materializeEntitlementLocked(
         capacityAdjustmentExpiresAt = transition.windowExpiresAt
         // Only connections and memberships get the adjustment window.
         if (transition.suspendImmediately.length > 0) {
-          await allocateCapacity(organizationId, resolved.limits, {
+          const result = await allocateCapacity(organizationId, resolved.limits, {
             reason: `Plan ${resolved.planCode} limits after ${options.reason}`,
             only: transition.suspendImmediately,
           })
+          recordPausedResources(organizationId, result.suspended.length)
         }
         // Restore previously suspended resources when the new limits allow.
         await allocateCapacity(organizationId, resolved.limits, {
@@ -356,6 +359,16 @@ export async function materializeEntitlementLocked(
         previous_plan: existing.planCode,
         entitlement_source: row.source,
       })
+      if (existing.planCode !== row.planCode) {
+        // Stripe reports it, not a person. Who started a checkout is an entry of its own.
+        recordActivity({
+          organizationId,
+          source: 'system',
+          actor: null,
+          action: 'billing.plan_changed',
+          detail: { from: existing.planCode, to: row.planCode },
+        })
+      }
       if (existing.source === 'trial' && row.source !== 'trial') {
         recordBillingEvent('trial_ended', organizationId, {
           plan: row.planCode,
@@ -370,6 +383,17 @@ export async function materializeEntitlementLocked(
     }
     return row
   }
+}
+
+function recordPausedResources(organizationId: string, count: number): void {
+  if (count === 0) return
+  recordActivity({
+    organizationId,
+    source: 'system',
+    actor: null,
+    action: 'billing.resources_paused',
+    count,
+  })
 }
 
 /** Require a capability for an authenticated organization. */

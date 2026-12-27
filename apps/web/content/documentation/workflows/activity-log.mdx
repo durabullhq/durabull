@@ -1,0 +1,87 @@
+---
+title: Activity Log
+description: See who purged a queue, deleted a connection or changed a role, and export it as CSV.
+---
+
+**Settings → Activity** lists who changed what in your organization and when: from the app, an AI agent
+or other MCP client, a service account, Slack, or Durabull itself.
+
+## Who can see it
+
+Owners and admins. On Durabull Cloud, viewing and exporting need the Business or Enterprise plan.
+Self-hosted installs have it without a plan. Installs without accounts (authless mode and the desktop
+apps with one local user) do not record activity.
+
+Durabull Cloud records activity on every plan, so an upgrade shows up to 90 days of earlier activity.
+
+## What is recorded
+
+| Area | Examples |
+| --- | --- |
+| Queues | Pause, resume, clean, purge, delete, flow controls |
+| Jobs | Add, retry, run now, change data, remove, clear logs or stack traces |
+| Schedulers | Create, change, delete |
+| Connections | Add, change, delete, delete a Redis key, open a connection together with its Redis URL |
+| Alerts | Rules, snoozes, destinations, acknowledged and resolved incidents, alerts sent again |
+| Team | Invitations, joins, role changes, removals, organization settings |
+| Service accounts | Create, replace the token, enable or disable, delete |
+| Integrations and billing | Slack and Linear connections, checkout, plan changes, paused items |
+
+An entry shows the person or service account, the AI client if there was one, the connection, the queue
+and the item. A bulk action is one entry with the number of jobs.
+
+An action that was refused or failed is worded as an attempt, for example **Tried to pause queue**, on the
+page and in the export. **Refused** means that the person's role did not allow it. Over MCP it can also
+mean that the token or the plan did not; a plan limit in the app is not recorded. **Failed** means that at
+least part of it did not work or was not finished. Jobs counted as **not finished** were not tried in time,
+or Redis gave no answer about them, so some of those may have worked.
+
+Reading data is not recorded, except opening a connection together with its Redis URL: that is listed at
+most once every ten minutes per person and connection.
+
+### What is never stored
+
+Job payloads and results, Redis URLs, passwords, tokens, webhook URLs, error messages and IP addresses.
+For a changed setting you see its name, not its value. Invitations show the invited email address.
+
+## Find something
+
+Filter by person or AI client, by connection, queue or item, by kind of action, by where it came from,
+and by date. Names match on any part. Dates are days in your own time zone, and both are included.
+
+**Export CSV** downloads what the filters show, at most the newest 10,000 entries; for more, export one
+period at a time. Times in the file are in UTC. A cell that a spreadsheet could run as a formula starts
+with an apostrophe. The export itself is recorded too.
+
+## How long entries are kept
+
+90 days, then they are deleted. Self-hosted installs can choose 1–730 days with
+[`DURABULL_ACTIVITY_RETENTION_DAYS`](/documentation/getting-started/environment-variables).
+
+Names are copied into the entry, so it stays readable after the person, connection or service account is
+deleted. Deleting the organization deletes its entries.
+
+## Limits
+
+- Actions that are repeated often are listed one by one up to an hourly limit per person **and action**.
+  Further ones are counted in one entry that names the action. The limit is 200 for added, retried or
+  started jobs, incident updates, alerts sent again, and refused attempts of any kind. It is 2,000 for
+  pausing and resuming, flow controls, changed job data, and creating or changing schedulers and alert rules.
+- Everything else has no such limit: deletions, purges, removed jobs, team changes, connections and
+  their secrets, service accounts, integrations and billing.
+- One entry holds at most 4 KB. Names are cut at 200 characters, and shorter in the rare entry that would
+  still be larger.
+- Changes over MCP are listed one by one too, within the
+  [MCP rate limits](/documentation/integrations/mcp-server#safety-controls).
+- Recording never blocks or fails the action itself. Entries wait in memory for a moment and are written
+  together, so **an entry can be lost** in these cases:
+  - The database cannot be written to for longer than about a second, or is so slow that 300 entries of
+    your organization or 1,000 of all organizations are waiting. Repeated actions and refused attempts can
+    use only 200 and 600 of those places, and are counted instead of listed when there is none left.
+  - Durabull is killed or crashes: everything not yet written is lost, and nothing shows it. A
+    normal restart or update waits up to three seconds and writes the number of lost entries to its own log.
+- When entries were lost while Durabull kept running, the activity log says how many, usually within
+  seconds after it can be written again.
+- Changes made with other tools directly in Redis, or by your own workers, are not visible to Durabull.
+- Changes made before this feature was installed, or while an older version was running during an
+  update or after a rollback, are missing.

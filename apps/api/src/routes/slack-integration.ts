@@ -15,6 +15,7 @@ import { env } from '@durabull/env'
 import { zValidator } from '@hono/zod-validator'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import { hasFeature, requireFeature } from '../billing/entitlements'
 import { isAuthlessMode } from '../lib/authless'
 import {
@@ -391,6 +392,12 @@ const app = new Hono()
         [AnalyticsProperties.SLACK_ACTIONS_ENABLED]: installation.actionsEnabled,
         [AnalyticsProperties.SLACK_UNFURLS_ENABLED]: installation.unfurlsEnabled,
       })
+      describeActivity(c, {
+        action: 'integration.slack_connected',
+        organizationId: oauthState.organizationId,
+        targetId: installation.slackTeamId,
+        targetName: installation.slackTeamName,
+      })
       return redirectWithResult(c, slug, page, { slack: 'connected' })
     } catch (error) {
       if (error instanceof SlackApiError || error instanceof SlackNotConfiguredError) {
@@ -412,6 +419,11 @@ const app = new Hono()
     if (!before) return c.json({ error: 'Slack is not connected.' }, 404)
     const installation = await slackInstallationRepository.updateSettings(organizationId, settings)
     if (!installation) return c.json({ error: 'Slack is not connected.' }, 404)
+    describeActivity(c, {
+      targetId: before.slackTeamId,
+      targetName: before.slackTeamName,
+      detail: { changed: changedFields(settings, before) },
+    })
     const settingsActor = { organizationId, userId: c.get('user')?.id ?? null }
     for (const [setting, changed, enabled] of [
       [
@@ -447,6 +459,10 @@ const app = new Hono()
     if (!organizationId) return c.json({ error: 'Organization is required' }, 403)
     const installation = await slackInstallationRepository.findByOrganization(organizationId)
     if (!installation) return c.json({ success: true })
+    describeActivity(c, {
+      targetId: installation.slackTeamId,
+      targetName: installation.slackTeamName,
+    })
 
     // A workspace shared with another Durabull organization uses the same bot
     // token; revoking it would disconnect that organization too.

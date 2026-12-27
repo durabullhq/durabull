@@ -1,6 +1,7 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import { requireFeature } from '../billing/entitlements'
 import {
   FINGERPRINT_LENGTH,
@@ -34,7 +35,16 @@ const app = new Hono()
       await requireFeature(c.get('organizationId')!, 'jobs.bulk_recovery')
     }
     const queue = await getQueueFromContext(c, c.req.param('queueName'))
-    return c.json(await retryFailures(queue, request))
+    const result = await retryFailures(queue, request)
+    describeActivity(c, {
+      count: result.retried,
+      detail: {
+        statuses: ['failed'],
+        failed: result.failed || undefined,
+        unfinished: result.unconfirmed + result.remaining || undefined,
+      },
+    })
+    return c.json(result)
   })
 
 export default app

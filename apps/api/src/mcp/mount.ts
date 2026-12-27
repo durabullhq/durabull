@@ -4,7 +4,11 @@ import { createMcpRoutes, getDefaultAllowedHosts, getProductionAllowedHosts } fr
 
 import { createMiddleware } from 'hono/factory'
 import { APP_VERSION } from '../lib/build-info'
-import { hashMcpToolInput, writeMcpAuditEventNonBlocking } from './audit/mcp-audit'
+import {
+  describeMcpChange,
+  hashMcpToolInput,
+  writeMcpAuditEventNonBlocking,
+} from './audit/mcp-audit'
 import { assertMcpAuthConfiguration } from './auth/mcp-auth-config'
 import { createMcpSessionMiddleware } from './auth/mcp-session-middleware'
 import { createMcpToolRateLimitMiddleware } from './middleware/mcp-tool-rate-limit'
@@ -142,6 +146,10 @@ export async function mountMcpIngress() {
           granted: true,
           inputHash: c.get('mcpToolInputHash') ?? hashMcpToolInput(input.arguments),
           responseClass: input.responseClass,
+          change: describeMcpChange(input.toolName, input.arguments, {
+            clientId: c.get('mcpSession')?.clientId ?? null,
+            organizationId: c.get('mcpResolvedConnection')?.organizationId ?? null,
+          }),
         })
       }
 
