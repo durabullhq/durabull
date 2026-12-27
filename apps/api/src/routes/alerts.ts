@@ -42,6 +42,15 @@ import {
   describeRefusal,
   readQueueSnapshot,
 } from '../lib/alert-queue-sample'
+import { findRefusals } from '../lib/alert-refusals'
+import { createWorkerNames, readQueueSignals } from '../lib/alert-signal-sample'
+import {
+  backlogConfigSchema,
+  isWorkerListProblem,
+  scheduleMissedConfigSchema,
+  WORKER_LIST_PROBLEMS,
+  workersMissingConfigSchema,
+} from '../lib/alert-signals'
 import {
   mergeWebhookSecretsOnUpdate,
   resolveWebhookTestSecret,
@@ -75,6 +84,9 @@ const alertTypeSchema = z.enum([
   'queue_stalled',
   'job_failed',
   'redis_health',
+  'workers_missing',
+  'backlog',
+  'schedule_missed',
 ])
 const queueFilterModeSchema = z.enum(['include', 'exclude'])
 const alertEventStatusSchema = z.enum(['firing', 'resolved', 'suppressed'])
@@ -238,8 +250,25 @@ const app = new Hono()
       organizationId
     )
 
+    // The monitor stores this on every poll. It holds for the whole connection.
+    const listProblem = rules.some((rule) => rule.type === 'workers_missing' && rule.enabled)
+      ? await alertCheckCursorRepository.findWorkerListProblem(
+          connectionId,
+          new Date(Date.now() - 24 * 60 * 60_000)
+        )
+      : null
+    const cannotList = isWorkerListProblem(listProblem) ? WORKER_LIST_PROBLEMS[listProblem] : null
+    const refusalOf = rules.some((rule) => rule.type !== 'redis_health' && rule.enabled)
+      ? await findRefusals(connectionId)
+      : () => null
+
     return c.json({
-      rules: rules.map((rule) => serializeAlertRule(rule, suspendedRules.has(rule.id))),
+      rules: rules.map((rule) => ({
+        ...serializeAlertRule(rule, suspendedRules.has(rule.id)),
+        cannotCheck: rule.enabled
+          ? (refusalOf(rule) ?? (rule.type === 'workers_missing' ? cannotList : null))
+          : null,
+      })),
       destinations: destinations.map((destination) => ({
         id: destination.id,
         name: destination.name,
@@ -485,13 +514,17 @@ const app = new Hono()
         }
         evaluation = evaluateRedisHealthRule(rule, snapshot)
       } else {
-        let resolvedQueueName = rule.queueName
+        // The form stores the chosen queues as a filter, so test one the rule really watches.
+        const filtered = rule.filterQueueNames ?? []
+        let resolvedQueueName =
+          (rule.queueFilterMode === 'include' ? filtered[0] : null) ?? rule.queueName
         if (!resolvedQueueName) {
+          const excluded = new Set(rule.queueFilterMode === 'exclude' ? filtered : [])
           const discovered = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
             offset: 0,
-            limit: 1,
+            limit: excluded.size + 1,
           })
-          resolvedQueueName = discovered[0]?.name ?? null
+          resolvedQueueName = discovered.find((row) => !excluded.has(row.name))?.name ?? null
         }
         if (!resolvedQueueName) {
           return c.json({ error: 'No queue available to test this rule yet' }, 400)
@@ -526,10 +559,15 @@ const app = new Hono()
             : null
 
         const plan = planHistory([rule])
-        const sampled = await readQueueSnapshot(queue, queueName, connectionName, {
+        let sampled = await readQueueSnapshot(queue, queueName, connectionName, {
           plan,
           newestFailure: previous?.newestFailure ?? null,
         }).catch(explainRefusal)
+        if (plan.signals) {
+          const names = createWorkerNames()
+          const read = await readQueueSignals(queue, plan.signals, names, { alwaysList: true })
+          sampled = { ...sampled, ...read }
+        }
         const capturedAt = new Date()
         snapshot = sampled
         const history = advanceHistory({
@@ -898,6 +936,18 @@ function validateAlertConfig(type: string, config: Record<string, unknown>): str
     }
     case 'redis_health': {
       const result = redisHealthConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'workers_missing': {
+      const result = workersMissingConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'backlog': {
+      const result = backlogConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'schedule_missed': {
+      const result = scheduleMissedConfigSchema.safeParse(config)
       return result.success ? null : `Invalid config: ${result.error.message}`
     }
     default:

@@ -180,6 +180,171 @@ describe('alerts routes', () => {
     })
   })
 
+  it.each([
+    [
+      'workers_missing',
+      { minWorkers: 2, missingMinutes: 5, onlyWhenWaiting: false },
+      [{ missingMinutes: 0 }, { missingMinutes: 5, minWorkers: 0 }, { minWorkers: 1 }],
+    ],
+    [
+      'backlog',
+      { minWaiting: 100, backlogMinutes: 5 },
+      [{ minWaiting: 100 }, { minWaiting: 1.5, backlogMinutes: 5 }],
+    ],
+    ['schedule_missed', { graceMinutes: 10 }, [{}, { graceMinutes: 1441 }]],
+  ])('checks the config of %s rules', async (type, config, invalid) => {
+    const app = await createAlertsRouteApp()
+    const create = (body: Record<string, unknown>) =>
+      app.request(
+        '/rules',
+        jsonRequest({ name: type, type, queueFilterMode: 'exclude', config: body })
+      )
+
+    const created = await create(config)
+    expect(created.status).toBe(201)
+    expect(await created.json()).toMatchObject({ rule: { type, config } })
+    for (const body of invalid) expect((await create(body)).status).toBe(400)
+  })
+
+  it('says in a live test why workers cannot be counted, for a queue the rule watches', async () => {
+    const asked: string[] = []
+    const denied = Object.assign(new Error('NOPERM no permissions'), { name: 'ReplyError' })
+    mock.module('../lib/redis', () => ({
+      ...realRedisModule,
+      getQueue: async (_id: string, _url: string, name: string) => {
+        asked.push(name)
+        return {
+          name,
+          opts: { prefix: 'bull' },
+          keys: {},
+          getJobCounts: async () => ({ failed: 0, waiting: 3, active: 0, completed: 0 }),
+          getMetrics: async () => ({ meta: { count: 0 }, data: [] }),
+          client: Promise.resolve({
+            info: async () => {
+              throw denied
+            },
+            durabullQueueSignals: async () => [Date.now(), 0, 0, 9, 0, 0, 0, [], 3],
+          }),
+        }
+      },
+    }))
+    for (const name of ['a-first', 'b-second']) await seedDiscoveredQueue(name)
+    const rule = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      name: 'Workers',
+      type: 'workers_missing' as const,
+      config: { missingMinutes: 5 },
+      cooldownMinutes: 30,
+      filterQueueNames: ['b-second'],
+    }
+    const included = await alertRuleRepository.create({ ...rule, queueFilterMode: 'include' })
+    const excluded = await alertRuleRepository.create({
+      ...rule,
+      queueFilterMode: 'exclude',
+      filterQueueNames: ['a-first'],
+    })
+
+    const app = await createAlertsRouteApp()
+    for (const { id } of [included, excluded]) {
+      const response = await app.request(`/rules/${id}/test`, { method: 'POST' })
+      expect(await response.json()).toMatchObject({
+        evaluation: {
+          triggered: false,
+          available: false,
+          needsSetup: true,
+          summary: expect.stringContaining('may not run CLIENT LIST'),
+        },
+      })
+    }
+    expect(asked).toEqual(['b-second', 'b-second'])
+  })
+
+  it('lists workers rules with the reason why the monitor cannot check them', async () => {
+    const rule = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      cooldownMinutes: 30,
+    }
+    const workers = { type: 'workers_missing' as const, config: { missingMinutes: 5 } }
+    await alertRuleRepository.create({ ...rule, ...workers, name: 'on' })
+    await alertRuleRepository.create({ ...rule, ...workers, name: 'off', enabled: false })
+    await alertRuleRepository.create({
+      ...rule,
+      name: 'other',
+      type: 'backlog',
+      config: { minWaiting: 5, backlogMinutes: 5 },
+    })
+    const app = await createAlertsRouteApp()
+    const reasons = async (queueName: string, stored: Record<string, unknown>) => {
+      await alertCheckCursorRepository.upsert({
+        connectionId: TEST_CONNECTION_ID,
+        queueName,
+        lastCheckedAt: new Date(),
+        lastFailedCount: 0,
+        lastCompletedCount: 0,
+        lastMetricsSnapshot: { history: { q: { n: 0, u: 1, k: {}, ...stored } } },
+      })
+      const { rules } = (await (await app.request('/rules')).json()) as {
+        rules: Array<{ name: string; cannotCheck: string | null }>
+      }
+      return Object.fromEntries(rules.map(({ name, cannotCheck }) => [name, cannotCheck]))
+    }
+    const none = { on: null, off: null, other: null }
+    expect(await reasons('a', {})).toEqual(none)
+    const now = Date.now()
+    expect(await reasons('b', { t: now - 1_000, p: 'forbidden' })).toEqual({
+      ...none,
+      on: expect.stringContaining('may not run CLIENT LIST'),
+    })
+    expect(await reasons('c', { t: now - 500, p: 'from_a_newer_release' })).toEqual(none)
+    expect(await reasons('d', { t: now })).toEqual(none)
+  })
+
+  it('lists every rule that Redis refuses with the reason', async () => {
+    const base = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      cooldownMinutes: 30,
+      config: {},
+    }
+    for (const [name, type, enabled] of [
+      ['stalled', 'queue_stalled', true],
+      ['backlog', 'backlog', true],
+      ['off', 'backlog', false],
+      ['redis', 'redis_health', true],
+    ] as const) {
+      await alertRuleRepository.create({ ...base, name, type, enabled })
+    }
+    const app = await createAlertsRouteApp()
+    const refused = async (isTotal: boolean, age = 0) => {
+      await alertCheckCursorRepository.upsert({
+        connectionId: TEST_CONNECTION_ID,
+        queueName: '__durabull_internal__:refusals',
+        lastCheckedAt: new Date(Date.now() - age),
+        lastFailedCount: 0,
+        lastCompletedCount: 0,
+        lastMetricsSnapshot: {
+          kind: 'refusals',
+          refusals: [{ queueName: 'a', reason: 'The Redis user lacks a permission.', isTotal }],
+        },
+      })
+      const { rules } = (await (await app.request('/rules')).json()) as {
+        rules: Array<{ name: string; cannotCheck: string | null }>
+      }
+      for (const { cannotCheck } of rules) {
+        expect([
+          null,
+          'Redis refuses what this rule needs. The Redis user lacks a permission.',
+        ]).toContain(cannotCheck)
+      }
+      return rules.flatMap((rule) => (rule.cannotCheck ? [rule.name] : [])).sort()
+    }
+    expect(await refused(true, 25 * 60 * 60_000)).toEqual([])
+    expect(await refused(true)).toEqual(['backlog', 'stalled'])
+    expect(await refused(false)).toEqual(['backlog'])
+  })
+
   it('rejects invalid rule configs on create', async () => {
     const app = await createAlertsRouteApp()
 

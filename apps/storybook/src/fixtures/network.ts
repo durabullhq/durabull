@@ -14,6 +14,7 @@ import {
   organizationFixture,
   queues,
   rule,
+  rules,
   scheduler,
   user,
   workers,
@@ -309,7 +310,7 @@ function readFixture(path: string, url: URL): unknown {
     }
   if (path.endsWith('/alerts/events'))
     return { events: list([event]), total: state === 'empty' ? 0 : 1, hasMore: false }
-  if (path.endsWith('/alerts/rules')) return { rules: list([rule]) }
+  if (path.endsWith('/alerts/rules')) return { rules: list(rules) }
   if (path.includes('/alerts/rules/')) return { rule }
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))

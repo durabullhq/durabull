@@ -224,6 +224,8 @@ export const alertEventRepository = {
    * Atomically establishes the single firing incident for a rule and scope.
    * The partial unique index is the cross-process arbiter; the read-after-
    * conflict returns the winner to callers running on another API replica.
+   * The index does not cover rule types added after it. For those, looking
+   * first is enough, because `expectedRule` keeps the rule's row locked.
    */
   async createOrGetActive(
     data: Omit<NewAlertEvent, 'id' | 'createdAt' | 'updatedAt' | 'status'>,
@@ -290,6 +292,27 @@ export const alertEventRepository = {
         }
       }
 
+      const findActive = async () => {
+        const [existing] = await tx
+          .select()
+          .from(alertEvent)
+          .where(
+            and(
+              eq(alertEvent.alertRuleId, data.alertRuleId),
+              eq(alertEvent.queueName, data.queueName),
+              eq(alertEvent.status, 'firing')
+            )
+          )
+          .orderBy(desc(alertEvent.firedAt))
+          .limit(1)
+          // Waits for someone who is resolving it right now: then it is no longer the active one.
+          .for('update')
+        return existing
+      }
+
+      const active = await findActive()
+      if (active) return { event: active, created: false, staleRule: false }
+
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const [inserted] = await tx
           .insert(alertEvent)
@@ -303,18 +326,7 @@ export const alertEventRepository = {
 
         if (inserted) return { event: inserted, created: true, staleRule: false }
 
-        const [existing] = await tx
-          .select()
-          .from(alertEvent)
-          .where(
-            and(
-              eq(alertEvent.alertRuleId, data.alertRuleId),
-              eq(alertEvent.queueName, data.queueName),
-              eq(alertEvent.status, 'firing')
-            )
-          )
-          .orderBy(desc(alertEvent.firedAt))
-          .limit(1)
+        const existing = await findActive()
         if (existing) return { event: existing, created: false, staleRule: false }
         // The conflicting incident may have resolved between INSERT and SELECT.
         // Retry once so a fresh incident can be established for this evaluation.
@@ -406,6 +418,21 @@ export const alertEventRepository = {
       missing.set(scope, left)
     }
     return new Map([...missing].map(([scope, left]) => [scope, left.size === 0]))
+  },
+
+  /** What the open incidents of these rules have announced, as `ruleId:queueName`. */
+  async findActiveAnnouncements(alertRuleIds: string[]): Promise<Map<string, unknown>> {
+    if (alertRuleIds.length === 0) return new Map()
+    const db = await getDb()
+    const rows = await db
+      .select({
+        ruleId: alertEvent.alertRuleId,
+        queueName: alertEvent.queueName,
+        announcement: sql<unknown>`${alertEvent.context}->'announcement'`,
+      })
+      .from(alertEvent)
+      .where(and(inArray(alertEvent.alertRuleId, alertRuleIds), eq(alertEvent.status, 'firing')))
+    return new Map(rows.map((row) => [`${row.ruleId}:${row.queueName}`, row.announcement]))
   },
 
   /**
@@ -531,7 +558,8 @@ export const alertEventRepository = {
       queueName: string
       capturedAt: Date
       observationToken: string
-    }
+    },
+    reason: AlertResolutionReason = 'auto_condition_cleared'
   ): Promise<{ event: AlertEvent | null; staleRule: boolean }> {
     const db = await getDb()
     return db.transaction(async (tx) => {
@@ -578,7 +606,7 @@ export const alertEventRepository = {
           linearResolutionSyncPending: true,
           linearResolutionSyncClaimToken: null,
           linearResolutionSyncClaimedAt: null,
-          linearResolutionReason: 'auto_condition_cleared',
+          linearResolutionReason: reason,
           linearResolutionRetryAt: now,
           linearResolutionAttempts: 0,
           linearResolutionFailedAt: null,

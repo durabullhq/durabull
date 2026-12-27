@@ -1,6 +1,6 @@
 ---
 title: Queue Alerts
-description: How failure count, failure rate, and stalled queue rules look back over their time window, and what they need to be exact.
+description: What the failure, stalled queue, missing workers, backlog, and missed schedule rules check, and what they need to be exact.
 ---
 
 Queue alert rules watch the jobs of one or more BullMQ queues. Durabull checks every queue once per
@@ -12,6 +12,9 @@ time since the last check. Rules with different windows can watch the same queue
 | Failure threshold | At least N jobs failed within the last M minutes | Fewer than N failures are left in the window |
 | Failure rate | More than X% of the jobs that finished within the last M minutes failed, and at least the minimum sample finished | The rate or the sample of the window falls below the limit |
 | Queue stalled | Jobs wait or run, but no job finished for M minutes | A job finishes, the queue is empty, or it is paused |
+| Workers missing | Fewer than N workers have been connected for M minutes, by default only while jobs wait | Enough workers are connected, or no job waits |
+| Backlog | At least N jobs have been waiting for M minutes | Fewer than N jobs wait, or the queue is paused |
+| Schedule missed | A run of a job scheduler has not started M minutes after it was due | A worker starts the run, the schedule is removed, or the queue is paused |
 
 Only final failures count. A failed attempt that BullMQ will retry does not. The
 [Redis Health rule](/documentation/workflows/redis-health-alerts) is described separately.
@@ -44,6 +47,73 @@ stays open for up to the length of the window after the last one.
 Before a stalled rule fires, Durabull checks the queue's BullMQ event stream for finished jobs. This
 is why queues that remove completed jobs at once do not raise false alarms.
 
+## Missing Workers
+
+Durabull counts the connections that BullMQ workers name after their queue, the same ones that BullMQ's
+`queue.getWorkers()` returns. A worker is one `Worker` object, whatever its concurrency.
+
+- **Deploys and restarts** are fine as long as workers are back within the time you set. The time starts
+  again whenever enough workers are connected.
+- **"If jobs wait"** is the default. Use it if your workers scale down to zero. With "Always", the rule
+  also fires for an empty queue.
+- **Unused queues are left out.** A queue in which nothing has happened since the rule started (no worker seen,
+  no job added, due, or finished) does not raise an alert, even if old jobs are still in it.
+- **Workers that show no name** cannot be counted. If jobs are being processed although no worker shows
+  up, the rule does not fire. This can happen with proxies, with libraries other than BullMQ, and with a
+  worker `name` that contains a space: Redis refuses such names, so use `worker-1` instead of `Worker 1`.
+  While a rate limit is active, a waiting worker without a visible name cannot be told from a missing
+  one. The time then starts when the limit ends. With "Always", it also starts again while the queue is
+  empty or paused, if no worker of the queue shows a name.
+- **Workers that die during a job** leave the job's lock behind, and the job counts as being processed
+  until the lock expires. The time starts after that: 30 seconds with BullMQ's default `lockDuration`,
+  but later if you set a longer one.
+- **Permissions:** the Redis user needs `INFO` and `CLIENT LIST`. Some managed Redis services forbid them,
+  and servers with more than 2,000 clients are not listed, because the list would hold up Redis for too
+  long. The rule never fires there: the list of rules shows **Cannot be checked**, and **Run live test**
+  says why. Use a backlog rule instead. It notices missing workers as well, without those commands.
+  After you allow the commands, the list can go on showing it for up to 24 hours if no job waits in the
+  queue. The live test shows the current state at once.
+
+## Backlogs
+
+Waiting jobs are all jobs that a worker could start now: waiting and prioritized ones, and delayed ones
+that are overdue. The number has to stay at or above the limit in every check for the whole time.
+
+- **Paused queues** have no backlog. The time starts again when they resume.
+- **Rate limited queues** do have one: their jobs wait, whatever the reason.
+- The rule looks at the number of jobs and not at their age, because Redis cannot tell cheaply how long
+  a job has been waiting.
+
+## Missed Schedules
+
+BullMQ stores when each job scheduler is due next and moves that time on when a worker **starts** the
+run. A schedule that is still due in the past has therefore missed its run. Time zones, daylight saving,
+edited schedules, and very frequent ones need no settings.
+
+- The rule is about the start of a run. Use a failure rule to hear about runs that fail.
+- It also fires if a schedule stops: its last run started, but no next one was planned.
+- Schedules that ended through `endDate` or `limit`, and removed schedules, are not missed.
+- **Stopped or ended?** Only the job of the last run shows whether another run should have followed. If
+  Durabull cannot tell, it does not alert, and **Run live test** says how many schedules that concerns:
+  - The job of the last run is gone, for example because of `removeOnComplete` or `removeOnFail`, or
+    because the job of the next run was removed. To hear about stopped schedules, keep at least a few
+    completed and failed jobs. A run that nobody starts is noticed in any case.
+  - A cron schedule with an `endDate`, or a repeat strategy of your own.
+  - Schedules made by BullMQ versions before about 5.45.
+  - A schedule with a `limit` that BullMQ 5.44 saved again while one of its runs was active.
+- **Paused queues** run nothing, so nothing is missed. After a resume, runs get the full grace period.
+- A rate limit or a long backlog can delay a run beyond the grace period. That counts as missed.
+- Runs that were due more than 7 days ago in an unused queue (see above) are left out.
+- **One incident covers all missed schedules of a queue.** When another schedule misses its run, Durabull
+  replaces the incident with a new one that names it and counts the others, even during the cooldown.
+  There are at most three such messages per cooldown period (or per hour, if that is longer), and at
+  least five minutes between them. A schedule that keeps recovering and failing again does this once a
+  day at most. Durabull remembers up to 500 schedules per queue for this.
+- Repeatable jobs of the older API work too.
+- Each check looks at up to 500 schedules per queue that are due in the past. Remove ended schedules if
+  a live test tells you there are more. An open incident about up to 50 schedules still ends, because
+  those are checked in any case. One about more stays open until Durabull can see all of them again.
+
 ## New Rules and Missing Data
 
 Durabull does not guess. While it cannot tell whether a condition is met, a rule neither fires nor
@@ -56,10 +126,29 @@ resolves an open incident, and **Run live test** shows **Unavailable** with the 
   again if the gap was longer than five minutes. That is for the default one-minute poll: if you poll
   less often than every two minutes, it is two and a half times your poll interval.
 - If the queue produces so many events that its event stream no longer covers what has to be checked.
+  With metrics on, a stalled rule can still fire.
 - If the queue keeps no events at all (`streams.events.maxLen: 0`) and its workers collect no metrics.
   Stalled rules then never fire, and neither do failure rate rules, because completed jobs cannot be
   counted. Turn on one of the two. If such a queue also removes its completed jobs and you turn its
   metrics off, a stalled rule can fire by mistake for up to 24 hours.
+- If Redis does not answer, or does not allow what a rule needs. If the Redis user lacks a permission,
+  the list of rules shows **Cannot be checked** with the reason. All rules about queues need to run
+  scripts (`EVALSHA` and `EVAL`).
+
+If a queue is deleted, or you change the prefix of the connection, incidents about queues that are no
+longer found are resolved for rules that watch all queues. Two cases are different, because checking a
+queue can create its entry in Redis again:
+
+- A rule that names the queue keeps watching it, so a workers rule set to **Always** keeps its incident
+  open. Change or delete the rule.
+- If Durabull restarts before it notices that a queue was deleted, the empty queue can return to your
+  list. Delete it again.
+
+The rules about workers, backlogs, and schedules start when they are created. Missing workers and
+backlogs need their full time from then on, unless another rule of the queue has already watched the same
+number of workers or jobs. That time counts for the new rule too. The monitor may be away for up to five minutes (longer if you
+poll less often than every two minutes, see above), for example during an update, without starting the
+time again.
 
 ## Turn On BullMQ Metrics for Exact Counts
 

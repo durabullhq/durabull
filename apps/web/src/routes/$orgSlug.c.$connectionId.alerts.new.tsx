@@ -2,10 +2,12 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { zodValidator } from '@tanstack/zod-adapter'
 import { toast } from 'sonner'
 import { z } from 'zod'
+import { UnknownRuleTypeNotice } from '@/components/alerts/alert-primitives'
 import {
   AlertRuleBuilder,
   AlertRuleBuilderSkeleton,
 } from '@/components/alerts/alert-rule-builder-v2'
+import { isEditableRule } from '@/components/alerts/alert-rule-form'
 import { useConnection } from '@/components/connection-provider'
 import { Button } from '@/components/ui/button'
 import {
@@ -87,6 +89,8 @@ export function CreateAlertRuleRoute() {
       </div>
     )
   }
+
+  if (duplicateFrom && !isEditableRule(duplicateFrom)) return <UnknownRuleTypeNotice />
 
   return (
     <AlertRuleBuilder

@@ -89,7 +89,12 @@ export type AlertRuleType =
   | 'failure_rate'
   | 'queue_stalled'
   | 'job_failed'
+  | 'workers_missing'
+  | 'backlog'
+  | 'schedule_missed'
   | 'redis_health'
+/** A newer release may have stored types that this one does not know, for example after a rollback. */
+export type StoredAlertRuleType = AlertRuleType | 'unknown'
 export type QueueFilterMode = 'include' | 'exclude'
 export type AlertEventStatus = 'firing' | 'resolved' | 'suppressed'
 export type AlertRuleState = 'active' | 'snoozed' | 'disabled'
@@ -142,16 +147,21 @@ export interface AlertRuleRecord {
   queueFilterMode: QueueFilterMode | null
   filterQueueNames: string[]
   name: string
-  type: AlertRuleType
+  type: StoredAlertRuleType
   config: Record<string, unknown>
   enabled: boolean
   notificationChannels: AlertNotificationChannel[]
   cooldownMinutes: number
   mutedUntil: string | Date | null
   state: AlertRuleState
+  /** Why the monitor cannot check the rule on this connection, if it found out. */
+  cannotCheck?: string | null
   createdAt?: string | Date
   updatedAt?: string | Date
 }
+
+/** Only these can be edited or copied: the form would turn an unknown rule into another one. */
+export type EditableAlertRule = AlertRuleRecord & { type: AlertRuleType }
 
 export interface AlertEventRecord {
   id: string
@@ -159,7 +169,7 @@ export interface AlertEventRecord {
   organizationId: string
   connectionId: string
   queueName: string
-  type: AlertRuleType
+  type: StoredAlertRuleType
   status: AlertEventStatus
   summary: string
   context: Record<string, unknown>
@@ -372,6 +382,9 @@ function isAlertRuleType(value: unknown): value is AlertRuleType {
     value === 'failure_rate' ||
     value === 'queue_stalled' ||
     value === 'job_failed' ||
+    value === 'workers_missing' ||
+    value === 'backlog' ||
+    value === 'schedule_missed' ||
     value === 'redis_health'
   )
 }
@@ -508,13 +521,14 @@ function normalizeAlertRule(value: unknown): AlertRuleRecord {
     queueFilterMode: isQueueFilterMode(source.queueFilterMode) ? source.queueFilterMode : null,
     filterQueueNames: normalizeStringArray(source.filterQueueNames),
     name: typeof source.name === 'string' ? source.name : 'Alert rule',
-    type: isAlertRuleType(source.type) ? source.type : 'failure_threshold',
+    type: isAlertRuleType(source.type) ? source.type : 'unknown',
     config: isRecord(source.config) ? source.config : {},
     enabled,
     notificationChannels: normalizeNotificationChannels(source.notificationChannels),
     cooldownMinutes: toNumber(source.cooldownMinutes, 30),
     mutedUntil,
     state: isAlertRuleState(source.state) ? source.state : computeRuleState(enabled, mutedUntil),
+    cannotCheck: typeof source.cannotCheck === 'string' ? source.cannotCheck : null,
     createdAt:
       typeof source.createdAt === 'string' || source.createdAt instanceof Date
         ? source.createdAt
@@ -535,7 +549,7 @@ function normalizeAlertEvent(value: unknown): AlertEventRecord {
     organizationId: typeof source.organizationId === 'string' ? source.organizationId : '',
     connectionId: typeof source.connectionId === 'string' ? source.connectionId : '',
     queueName: typeof source.queueName === 'string' ? source.queueName : '',
-    type: isAlertRuleType(source.type) ? source.type : 'failure_threshold',
+    type: isAlertRuleType(source.type) ? source.type : 'unknown',
     status: isAlertEventStatus(source.status) ? source.status : 'firing',
     summary: typeof source.summary === 'string' ? source.summary : '',
     context: isRecord(source.context) ? source.context : {},

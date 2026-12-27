@@ -7,7 +7,11 @@ import {
   getAlertTypeMeta,
   RuleStateBadge,
 } from '@/components/alerts/alert-primitives'
-import { buildSentenceTokens, createAlertRuleDraft } from '@/components/alerts/alert-rule-form'
+import {
+  buildSentenceTokens,
+  createAlertRuleDraft,
+  isEditableRule,
+} from '@/components/alerts/alert-rule-form'
 import { AlertsHeader } from '@/components/alerts/alerts-view-switcher'
 import { RuleTemplateCards } from '@/components/alerts/rule-template-cards'
 import { SnoozeMenu } from '@/components/alerts/snooze-menu'
@@ -16,6 +20,7 @@ import { PausedBadge } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -274,7 +279,11 @@ function RulesTable({
             const TypeIcon = meta.icon
             // Say what the rule actually checks ("≥ 25 new failures within 5 min"),
             // not what its type means in general.
-            const tokens = buildSentenceTokens(createAlertRuleDraft(rule), destinations)
+            const isEditable = isEditableRule(rule)
+            const canOpen = isEditable && !housekeepingOnly
+            const tokens = isEditable
+              ? buildSentenceTokens(createAlertRuleDraft(rule), destinations)
+              : []
             const condition = tokens.find((token) => token.key === 'condition')?.label
             const cooldown = tokens.find((token) => token.key === 'cooldown')?.label
             const routingLabels = rule.notificationChannels.flatMap((channel) => {
@@ -299,14 +308,14 @@ function RulesTable({
                 key={rule.id}
                 data-testid="alert-rule-row"
                 className={cn(
-                  !housekeepingOnly && 'cursor-pointer',
+                  canOpen && 'cursor-pointer',
                   !rule.enabled && 'text-muted-foreground'
                 )}
                 // The rule editor needs the connection, which is not reachable
                 // while it is paused or disabled.
-                onClick={housekeepingOnly ? undefined : () => onRowOpen(rule.id)}
+                onClick={canOpen ? () => onRowOpen(rule.id) : undefined}
                 onKeyDown={(event) => {
-                  if (housekeepingOnly) return
+                  if (!canOpen) return
                   // Ignore keys bubbling from nested action buttons/menus.
                   if (event.target !== event.currentTarget) return
                   if (event.key === 'Enter' || event.key === ' ') {
@@ -314,9 +323,10 @@ function RulesTable({
                     onRowOpen(rule.id)
                   }
                 }}
-                tabIndex={housekeepingOnly ? undefined : 0}
+                tabIndex={canOpen ? 0 : undefined}
               >
-                <TableCell className="min-w-[260px] py-2.5">
+                {/* Wraps, or a long condition would push the actions out of the table. */}
+                <TableCell className="min-w-[260px] whitespace-normal py-2.5 [overflow-wrap:anywhere]">
                   <div className="flex items-start gap-2.5">
                     <TypeIcon
                       className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
@@ -324,13 +334,22 @@ function RulesTable({
                     />
                     <div className="min-w-0">
                       <div className="flex min-w-0 items-center gap-2 font-medium">
-                        <span className="truncate">{rule.name}</span>
+                        <span>{rule.name}</span>
                         {isPaused('alert_rule', rule.id) ? <PausedBadge /> : null}
+                        {rule.cannotCheck && rule.state === 'active' ? (
+                          <Badge variant="warning" className="shrink-0">
+                            Cannot be checked
+                          </Badge>
+                        ) : null}
                       </div>
-                      <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                      <div className="mt-0.5 text-xs text-muted-foreground">
                         {condition ?? meta.description}
                         {cooldown ? <span className="text-faint"> · {cooldown}</span> : null}
                       </div>
+                      {/* As text, because a tooltip never opens on a touch screen. */}
+                      {rule.cannotCheck && rule.state === 'active' ? (
+                        <p className="mt-0.5 text-xs text-status-warning">{rule.cannotCheck}</p>
+                      ) : null}
                     </div>
                   </div>
                 </TableCell>
@@ -415,8 +434,8 @@ function RulesTable({
                         className="w-40"
                         onClick={(event) => event.stopPropagation()}
                       >
-                        {/* Editing and duplicating need a usable connection. */}
-                        {housekeepingOnly ? null : (
+                        {/* Editing and duplicating need a usable connection and a rule type we know. */}
+                        {!canOpen ? null : (
                           <>
                             <DropdownMenuItem onClick={() => onRowOpen(rule.id)}>
                               <Pencil />

@@ -50,8 +50,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type {
   AlertDestinationRecord,
   AlertRuleMutationInput,
-  AlertRuleRecord,
   AlertTestResult,
+  EditableAlertRule,
 } from '@/hooks/use-alerts'
 import { useAlertDestinations, useLinearMetadata, useTestWebhook } from '@/hooks/use-alerts'
 import { useEntitlement } from '@/hooks/use-entitlement'
@@ -68,9 +68,9 @@ interface AlertRuleBuilderProps {
   connectionName?: string | null
   availableQueues: string[]
   /** Existing rule when editing. */
-  rule?: AlertRuleRecord | null
+  rule?: EditableAlertRule | null
   /** Create mode: rule to duplicate (`?from=` search param, resolved by the route). */
-  duplicateFrom?: AlertRuleRecord | null
+  duplicateFrom?: EditableAlertRule | null
   /** Create mode: template key to preselect (`?template=` search param). */
   initialTemplateKey?: string
   onSave: (inputs: AlertRuleMutationInput[]) => Promise<void>
@@ -124,6 +124,12 @@ function suggestRuleName(draft: AlertRuleDraft): string {
       return `${queuePart}: ≥${draft.failureRatePercent || '?'}% failures / ${draft.failureRateWindowMinutes || '?'}m`
     case 'queue_stalled':
       return `${queuePart}: stalled ${draft.stalledMinutes || '?'}m`
+    case 'workers_missing':
+      return `${queuePart}: ${draft.workersMissingMinWorkers === '1' ? 'no workers' : `<${draft.workersMissingMinWorkers || '?'} workers`} for ${draft.workersMissingMinutes || '?'}m`
+    case 'backlog':
+      return `${queuePart}: ≥${draft.backlogMinWaiting || '?'} waiting for ${draft.backlogMinutes || '?'}m`
+    case 'schedule_missed':
+      return `${queuePart}: scheduled job ${draft.scheduleMissedGraceMinutes || '?'}m late`
     case 'job_failed':
       return `${queuePart}: Linear issue per failed job`
     case 'redis_health': {
@@ -135,6 +141,19 @@ function suggestRuleName(draft: AlertRuleDraft): string {
     default:
       return `${queuePart}: alert`
   }
+}
+
+function ConditionNote({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <p
+      className={cn(
+        'rounded-md border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground',
+        className
+      )}
+    >
+      {children}
+    </p>
+  )
 }
 
 export function AlertRuleBuilder({
@@ -296,7 +315,9 @@ export function AlertRuleBuilder({
       if (result.evaluation.available === false) {
         toast.warning(
           result.evaluation.needsSetup
-            ? 'This queue needs events or metrics'
+            ? ['workers_missing', 'backlog', 'schedule_missed'].includes(draft.type)
+              ? 'This rule cannot check this queue'
+              : 'This queue needs events or metrics'
             : result.evaluation.summary
               ? 'Not enough data yet'
               : 'Metric is not available yet',
@@ -446,6 +467,9 @@ export function AlertRuleBuilder({
                 'failure_threshold',
                 'failure_rate',
                 'queue_stalled',
+                'workers_missing',
+                'backlog',
+                'schedule_missed',
                 'job_failed',
                 'redis_health',
               ] as const
@@ -555,11 +579,110 @@ export function AlertRuleBuilder({
               </div>
             ) : null}
 
+            {draft.type === 'workers_missing' ? (
+              <div className="grid gap-4 sm:grid-cols-3">
+                <NumberField
+                  id="alert-workers-minimum"
+                  label="Expected workers"
+                  unit="workers"
+                  value={draft.workersMissingMinWorkers}
+                  error={fieldError('workersMissingMinWorkers')}
+                  onChange={(value) => updateDraft({ workersMissingMinWorkers: value })}
+                  onBlur={() => markTouched('workersMissingMinWorkers')}
+                  helper="Alert when fewer are connected. 1 means: no worker at all."
+                />
+                <NumberField
+                  id="alert-workers-minutes"
+                  label="Missing for"
+                  unit="min"
+                  value={draft.workersMissingMinutes}
+                  error={fieldError('workersMissingMinutes')}
+                  onChange={(value) => updateDraft({ workersMissingMinutes: value })}
+                  onBlur={() => markTouched('workersMissingMinutes')}
+                  helper="Choose more than a deploy of your workers takes."
+                />
+                <div className="space-y-1.5">
+                  <Label>Alert</Label>
+                  <div className={cn(SEGMENTED_GROUP_CLASS, 'flex')}>
+                    <button
+                      type="button"
+                      aria-pressed={draft.workersMissingOnlyWhenWaiting}
+                      className={segmentedItemClass(draft.workersMissingOnlyWhenWaiting)}
+                      onClick={() => updateDraft({ workersMissingOnlyWhenWaiting: true })}
+                    >
+                      If jobs wait
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!draft.workersMissingOnlyWhenWaiting}
+                      className={segmentedItemClass(!draft.workersMissingOnlyWhenWaiting)}
+                      onClick={() => updateDraft({ workersMissingOnlyWhenWaiting: false })}
+                    >
+                      Always
+                    </button>
+                  </div>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    Keep &quot;If jobs wait&quot; when your workers scale down to zero.
+                  </p>
+                </div>
+                <ConditionNote className="sm:col-span-3">
+                  Needs a Redis user that may run <code>INFO</code> and <code>CLIENT LIST</code>,
+                  and a server with at most 2,000 clients. Otherwise this rule never fires: run a
+                  live test after saving, or use a Backlog rule instead. Queues in which nothing has
+                  happened since the rule was created are left out.
+                </ConditionNote>
+              </div>
+            ) : null}
+
+            {draft.type === 'backlog' ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NumberField
+                  id="alert-backlog-waiting"
+                  label="Waiting jobs"
+                  unit="jobs"
+                  value={draft.backlogMinWaiting}
+                  error={fieldError('backlogMinWaiting')}
+                  onChange={(value) => updateDraft({ backlogMinWaiting: value })}
+                  onBlur={() => markTouched('backlogMinWaiting')}
+                  helper="Includes prioritized jobs and delayed jobs that are overdue."
+                />
+                <NumberField
+                  id="alert-backlog-minutes"
+                  label="For at least"
+                  unit="min"
+                  value={draft.backlogMinutes}
+                  error={fieldError('backlogMinutes')}
+                  onChange={(value) => updateDraft({ backlogMinutes: value })}
+                  onBlur={() => markTouched('backlogMinutes')}
+                  helper="The backlog must stay that high for the whole time."
+                />
+              </div>
+            ) : null}
+
+            {draft.type === 'schedule_missed' ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NumberField
+                  id="alert-schedule-grace"
+                  label="Grace period"
+                  unit="min"
+                  value={draft.scheduleMissedGraceMinutes}
+                  error={fieldError('scheduleMissedGraceMinutes')}
+                  onChange={(value) => updateDraft({ scheduleMissedGraceMinutes: value })}
+                  onBlur={() => markTouched('scheduleMissedGraceMinutes')}
+                  helper="How late a run of a job scheduler may start before you hear about it."
+                />
+                <ConditionNote className="sm:col-span-2">
+                  A schedule that stopped looks like one that ended if the job of its last run was
+                  removed or came from BullMQ before 5.45. This rule does not report those.
+                </ConditionNote>
+              </div>
+            ) : null}
+
             {draft.type === 'job_failed' ? (
-              <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+              <ConditionNote>
                 Every failed job opens exactly one deduplicated Linear issue. Tune the per-poll
                 issue cap under Advanced.
-              </p>
+              </ConditionNote>
             ) : null}
 
             {draft.type === 'redis_health' ? (
