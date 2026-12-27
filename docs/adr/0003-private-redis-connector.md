@@ -305,9 +305,10 @@ How many customers fit, and when a bigger server is needed, is in
 
 ### Measured under attack
 
-**These figures are from before large replies took turns and before there was a limit on streams, and the 300 MB
-were inert, which makes the engine collect sooner than it does in the application. The series has to be repeated for the current code,
-with five more patterns: stalled replies, announced or held, next to honest traffic. The 31 below did not have that.**
+**These figures are from before large replies took turns and before there was a limit on streams. The 300 MB were
+inert, which makes the engine collect sooner than it does in the application. The series has to be repeated for the
+current code, with twelve more patterns: five with stalled replies next to honest traffic, and seven with the whole
+application loaded.**
 
 The gateway ran in a container with 0.5 CPU and 512 MB that already used 300 MB, 31 patterns, five runs of
 20 seconds each. None of the 155 runs was killed. The highest total in them was 460 MB. A single run just
