@@ -451,6 +451,7 @@ describe('AlertRuleBuilder', () => {
   it.each([
     ['queue_stalled', { stalledMinutes: 5 }, 'This queue needs events or metrics'],
     ['workers_missing', { missingMinutes: 5 }, 'This rule cannot check this queue'],
+    ['backlog', { minWaiting: 5, backlogMinutes: 5 }, 'This rule cannot check this queue'],
     ['schedule_missed', { graceMinutes: 5 }, 'This rule cannot check this queue'],
   ] as const)('does not suggest to wait if %s needs another setup', async (type, config, title) => {
     const user = userEvent.setup()

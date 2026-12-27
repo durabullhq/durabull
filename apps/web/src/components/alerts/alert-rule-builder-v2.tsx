@@ -315,7 +315,7 @@ export function AlertRuleBuilder({
       if (result.evaluation.available === false) {
         toast.warning(
           result.evaluation.needsSetup
-            ? draft.type === 'workers_missing' || draft.type === 'schedule_missed'
+            ? ['workers_missing', 'backlog', 'schedule_missed'].includes(draft.type)
               ? 'This rule cannot check this queue'
               : 'This queue needs events or metrics'
             : result.evaluation.summary

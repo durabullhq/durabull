@@ -32,6 +32,7 @@ import {
 import { env } from '@durabull/env'
 import type { AlertEvaluation, QueueSnapshot } from './alert-evaluator'
 import {
+  evaluateBacklog,
   evaluateScheduleMissed,
   evaluateWorkersMissing,
   type QueueSignals,
@@ -1290,6 +1291,32 @@ describe('rules about work that does not get done', () => {
       const idle = evaluate('workers_missing', { workers, waiting: 0 })
       expect(idle.summary).toStartWith('No job waits and no worker shows the name')
       expect(idle.needsSetup).toBeUndefined()
+    })
+
+    it.each([
+      ['refuses a command', 'The Redis user is not allowed to run ZCOUNT.', true],
+      ['does not answer', 'The request to Redis failed.', undefined],
+    ])('if Redis %s', (_, reason, needsSetup) => {
+      const snapshot = {
+        queueName: 'orders',
+        signals: null,
+        signalsError: { reason, isRefused: needsSetup === true },
+      } as unknown as QueueSnapshot
+      for (const evaluation of [
+        evaluateWorkersMissing(
+          { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+          snapshot,
+          at
+        ),
+        evaluateBacklog({ minWaiting: 1, backlogMinutes: 5 }, snapshot, at),
+        evaluateScheduleMissed({ graceMinutes: 5 }, snapshot, at),
+      ]) {
+        expect(evaluation).toMatchObject({ triggered: false, available: false })
+        expect(evaluation.summary).toBe(
+          `Durabull could not read what this rule needs from Redis. ${reason}`
+        )
+        expect(evaluation.needsSetup).toBe(needsSetup)
+      }
     })
 
     it('if too many finished schedules are in the way', () => {

@@ -39,7 +39,7 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
     redis.disconnect()
   })
 
-  const read = async (plan: Partial<SignalPlan> = {}, target = queue, follow: string[] = []) => {
+  const readFrom = (plan: Partial<SignalPlan>, target: Queue, follow: string[] = []) => {
     const signals = {
       workers: [{ minWorkers: 1, missingMinutes: 1, onlyWhenWaiting: true }],
       backlogs: [],
@@ -52,6 +52,8 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       followsAll: follow.length > 0,
     })
   }
+  const read = async (plan: Partial<SignalPlan> = {}, target = queue, follow: string[] = []) =>
+    (await readFrom(plan, target, follow)).signals
   const work = (
     options: Partial<WorkerOptions> = {},
     run: () => Promise<unknown> = async () => 'done'
@@ -371,6 +373,17 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
     expect(await read({}, restricted)).toMatchObject({
       waiting: 1,
       workers: { problem: 'forbidden' },
+    })
+  })
+
+  it('says which command the Redis user may not run, but not who that is', async () => {
+    const restricted = await as('+@all', '-zcount')
+    expect(await readFrom({}, restricted)).toEqual({
+      signals: null,
+      signalsError: {
+        reason: 'The Redis user is not allowed to run ZCOUNT.',
+        isRefused: true,
+      },
     })
   })
 

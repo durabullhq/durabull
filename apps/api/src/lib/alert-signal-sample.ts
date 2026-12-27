@@ -1,6 +1,13 @@
 /** Reads from Redis what the rules in `alert-signals.ts` need. Only for queues with such a rule. */
 import type { Queue } from 'bullmq'
-import type { OverdueSchedule, QueueSignals, SignalPlan, WorkerListProblem } from './alert-signals'
+import { describeRedisError, describeRefusal } from './alert-queue-sample'
+import type {
+  OverdueSchedule,
+  QueueSignals,
+  SignalPlan,
+  SignalsError,
+  WorkerListProblem,
+} from './alert-signals'
 import { storableText } from './storable-text'
 
 /**
@@ -191,6 +198,8 @@ export function countWorkerNames(list: string): Map<string, number> {
 }
 
 /** Null if Redis did not answer: then these rules stay undecided, and the others go on. */
+type SignalsRead = { signals: QueueSignals | null; signalsError?: SignalsError }
+
 export async function readQueueSignals(
   queue: SignalQueue,
   plan: SignalPlan,
@@ -203,7 +212,7 @@ export async function readQueueSignals(
     /** Those are all that open incidents know of, so once they recover, all is well. */
     followsAll?: boolean
   } = {}
-): Promise<QueueSignals | null> {
+): Promise<SignalsRead> {
   try {
     const client = (await queue.client) as unknown as SignalsClient
     if (!client.durabullQueueSignals) {
@@ -226,7 +235,7 @@ export async function readQueueSignals(
       MAX_SCHEDULES_CHECKED,
       ...follow
     )
-    if (!reply) return null
+    if (!reply) return { signals: null }
     const [
       at,
       paused,
@@ -244,7 +253,7 @@ export async function readQueueSignals(
       (options.alwaysList || waiting > 0 || plan.workers.some((config) => !config.onlyWhenWaiting))
     const names = needsNames ? await workerNames(queue) : null
     const name = `${queue.opts.prefix}:${Buffer.from(queue.name).toString('base64')}`
-    return {
+    const signals: QueueSignals = {
       at,
       paused: paused === 1,
       waiting,
@@ -266,12 +275,14 @@ export async function readQueueSignals(
               unclear,
             },
     }
+    return { signals }
   } catch (error) {
     console.warn(
       `[alert-monitor] Could not read the state of ${queue.name}:`,
       error instanceof Error ? error.message : 'unknown error'
     )
-    return null
+    const isRefused = describeRefusal(error) !== null
+    return { signals: null, signalsError: { reason: describeRedisError(error), isRefused } }
   }
 }
 

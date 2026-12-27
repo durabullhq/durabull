@@ -1,6 +1,6 @@
 import type { AlertRule } from '@durabull/dal'
 import type { Queue } from 'bullmq'
-import { type QueueSnapshot, windowToConfirm } from './alert-evaluator'
+import { METRICS_READ_MINUTES, type QueueSnapshot, windowToConfirm } from './alert-evaluator'
 import {
   applyEventScan,
   type EventScan,
@@ -13,7 +13,6 @@ import {
   toSecond,
 } from './alert-history'
 
-const METRICS_WINDOW_MINUTES = 60
 /**
  * What one script call may read, so that it never keeps Redis busy for long. Entries hold return
  * values, so their size counts as well.
@@ -31,9 +30,13 @@ const SCAN_CALLS_PER_POLL = 200
  */
 const SCAN_QUEUE_EVENTS_SCRIPT = `
 local rcall = redis.call
-local time = rcall('TIME')
 local skew = tonumber(ARGV[2])
-  or tonumber(ARGV[1]) - (tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
+if not skew then
+  -- A Redis user may lack the right to TIME. Then both clocks are taken to agree.
+  local time = redis.pcall('TIME')
+  skew = time.err and 0
+    or tonumber(ARGV[1]) - (tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
+end
 local startAt = tonumber(ARGV[3])
 local cursor = ARGV[4]
 local limit = tonumber(ARGV[5])
@@ -186,8 +189,8 @@ export async function readQueueSnapshot(
   const [redisReadAt, jobCounts, failed, completed] = await Promise.all([
     readRedisTime(client),
     queue.getJobCounts('failed', 'waiting', 'active', 'completed', 'prioritized', 'delayed'),
-    queue.getMetrics('failed', 0, METRICS_WINDOW_MINUTES),
-    queue.getMetrics('completed', 0, METRICS_WINDOW_MINUTES),
+    queue.getMetrics('failed', 0, METRICS_READ_MINUTES),
+    queue.getMetrics('completed', 0, METRICS_READ_MINUTES),
   ])
   const series = ({ meta, data }: typeof failed) => ({
     count: meta.count,
@@ -359,8 +362,29 @@ export async function confirmWithEvents(
       `[alert-monitor] Could not read the events of ${snapshot.queueName}:`,
       error instanceof Error ? error.message : 'unknown error'
     )
-    return snapshot
+    return { ...snapshot, eventsError: describeRedisError(error) }
   }
+}
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : '')
+
+/** For users to read, or null. The message of Redis itself can hold the name of its user. */
+export function describeRefusal(error: unknown): string | null {
+  const message = messageOf(error)
+  const command = /run the '([\w|]+)' command/.exec(message)?.[1]
+  if (command) return `The Redis user is not allowed to run ${command.toUpperCase()}.`
+  if (/NOPERM|ACL failure|can't run this command/.test(message)) {
+    return 'The Redis user lacks a permission.'
+  }
+  return null
+}
+
+export function describeRedisError(error: unknown): string {
+  const code = /^[A-Z]{3,}\b/.exec(messageOf(error))?.[0]
+  return (
+    describeRefusal(error) ??
+    (code ? `Redis answered with the error ${code}.` : 'The request to Redis failed.')
+  )
 }
 
 async function scanEvents(

@@ -17,7 +17,12 @@ import {
   serializeHistory,
   toSecond,
 } from './alert-history'
-import { confirmWithEvents, createScanBudget, readQueueSnapshot } from './alert-queue-sample'
+import {
+  confirmWithEvents,
+  createScanBudget,
+  describeRefusal,
+  readQueueSnapshot,
+} from './alert-queue-sample'
 
 const url = process.env.DURABULL_TEST_REDIS_URL
 
@@ -25,6 +30,9 @@ const rule = (type: AlertRule['type'], config: Record<string, number>) =>
   ({ id: 'rule', type, config }) as unknown as AlertRule
 const stalled = rule('queue_stalled', { stalledMinutes: 15 })
 const rate = rule('failure_rate', { rate: 0.2, windowMinutes: 15, minSample: 10 })
+
+const BULLMQ_PERMISSIONS =
+  '+@read +@write +@blocking +@transaction +@scripting +@connection +@pubsub +info'.split(' ')
 
 describe.skipIf(!url)('alert checks against a real Redis', () => {
   let redis: Redis
@@ -39,6 +47,26 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     await queue.close()
     redis.disconnect()
   })
+
+  const ownQueue = () => queue
+
+  /** The same queue, for a Redis user with only these permissions. */
+  async function asUser(permissions: string[], run: (limited: Queue) => Promise<void>) {
+    const name = `limited-${randomUUID()}`
+    await redis.call('ACL', 'SETUSER', name, 'on', '>secret', '~*', '&*', '-@all', ...permissions)
+    const address = new URL(url ?? '')
+    address.username = name
+    address.password = 'secret'
+    const connection = new Redis(address.href, { maxRetriesPerRequest: null })
+    const limited = new Queue(queue.name, { connection })
+    try {
+      await run(limited)
+    } finally {
+      await limited.close()
+      connection.disconnect()
+      await redis.call('ACL', 'DELUSER', name)
+    }
+  }
 
   /** Adds an event as if it had happened that long ago. Has to come before any real one. */
   const pastEvent = (minutesAgo: number, event: string) =>
@@ -73,7 +101,7 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
   }
 
   /** The totals have not moved for `since` minutes, as the monitor would remember it. */
-  async function check(rules: AlertRule[], since = 20, failed = 0) {
+  async function check(rules: AlertRule[], since = 20, failed = 0, queue = ownQueue()) {
     const sampled = await readQueueSnapshot(queue, queue.name, 'Redis', {
       plan: planHistory(rules),
       newestFailure: null,
@@ -149,6 +177,38 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     const { results, snapshot } = await check([stalled])
     expect(results[0]).toMatchObject({ triggered: false, available: false })
     expect(snapshot.history?.scan).toMatchObject({ trimmed: true })
+  })
+
+  it('fires for a Redis user who may do all that BullMQ needs, but not TIME', async () => {
+    await pastEvent(30, 'added')
+    await pastEvent(20, 'completed')
+    await queue.add('waits', {})
+    await asUser(BULLMQ_PERMISSIONS, async (limited) => {
+      const { results, snapshot } = await check([stalled], 20, 0, limited)
+      expect(snapshot.redisReadAt).toBeUndefined()
+      expect(results[0]).toMatchObject({ triggered: true, available: true })
+    })
+    await queue.drain()
+    await work(30, { removeOnComplete: { count: 0 } }, 2)
+    await asUser(BULLMQ_PERMISSIONS, async (limited) => {
+      const { results } = await check([rate], 0, 15, limited)
+      expect(results[0]).toMatchObject({ triggered: true, context: { rate: 0.5 } })
+    })
+  })
+
+  it('says which command the Redis user may not run', async () => {
+    await pastEvent(30, 'added')
+    await queue.add('waits', {})
+    await asUser(['+@all', '-xrevrange'], async (limited) => {
+      const { results } = await check([stalled], 20, 0, limited)
+      expect(results[0]).toMatchObject({ triggered: false, available: false })
+      expect(results[0]?.summary).toContain('The Redis user is not allowed to run XREVRANGE.')
+      expect(results[0]?.summary).not.toContain('limited-')
+    })
+    await asUser(['+@all', '-@scripting'], async (limited) => {
+      const refused = await check([stalled], 20, 0, limited).catch(describeRefusal)
+      expect(refused).toMatch(/^The Redis user is not allowed to run EVAL(SHA)?\.$/)
+    })
   })
 
   it('leaves paused and rate limited queues alone', async () => {
@@ -274,7 +334,7 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     expect(confirmed.history?.scan?.open).toEqual({ failed: 5, completed: 0 })
   })
 
-  it('counts every event once over consecutive polls, however long each call takes', async () => {
+  async function pollWhileWriting(reader: Queue) {
     await pastEvent(30, 'added')
     const plan = planHistory([rate])
     const writer = redis.duplicate()
@@ -293,7 +353,7 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     }
     // The time between the reading of our clock and that of Redis differs from call to call.
     let latency = 0
-    const slowClient = new Proxy(redis, {
+    const slowClient = new Proxy(await reader.client, {
       get(target, name) {
         const value = Reflect.get(target, name)
         if (typeof value !== 'function') return value
@@ -304,7 +364,7 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
         }
       },
     })
-    const slowQueue = { keys: queue.keys, client: Promise.resolve(slowClient) }
+    const slowQueue = { keys: reader.keys, client: Promise.resolve(slowClient) }
     const started = Date.now()
     let history: QueueHistory | null = {
       failuresFrom: started - 60 * MINUTE_MS,
@@ -319,7 +379,7 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
     let lastCheckedAt = new Date(started - 1_000)
     const poll = async (delay: number) => {
       latency = delay
-      const sampled = await readQueueSnapshot(queue, queue.name, 'Redis', {
+      const sampled = await readQueueSnapshot(reader, reader.name, 'Redis', {
         plan,
         newestFailure: null,
       })
@@ -359,7 +419,13 @@ describe.skipIf(!url)('alert checks against a real Redis', () => {
       0
     )
     expect(counted).toBe(written)
-  })
+  }
+
+  it('counts every event once over consecutive polls, however long each call takes', () =>
+    pollWhileWriting(queue))
+
+  it('counts them once without TIME too, if both clocks agree', () =>
+    asUser(BULLMQ_PERMISSIONS, pollWhileWriting))
 
   it('tells the jobs of earlier polls apart, across several calls', async () => {
     await pastEvent(30, 'added')
