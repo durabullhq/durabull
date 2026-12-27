@@ -117,6 +117,9 @@ export const AnalyticsEvents = {
   // Settings Events
   SETTINGS_VIEWED: 'settings_viewed',
 
+  // Demo workspace (made-up data in the browser); the demo itself sends nothing
+  DEMO_OPENED: 'demo_opened',
+
   // App Lifecycle Events
   APP_UPDATE_CLICKED: 'app_update_clicked',
 

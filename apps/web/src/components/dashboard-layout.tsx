@@ -98,7 +98,7 @@ export function DashboardLayout() {
   return (
     <AppTopBarProvider>
       <CommandPaletteProvider orgSlug={orgSlug}>
-        <div className="flex h-screen overflow-hidden bg-background">
+        <div className="flex h-[var(--app-height,100vh)] overflow-hidden bg-background">
           <aside className="hidden w-60 shrink-0 border-r md:block">
             <AppSidebar orgSlug={orgSlug} user={displayUser} />
           </aside>

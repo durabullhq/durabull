@@ -56,6 +56,11 @@ export function isBackendPath(pathname: string): boolean {
   return BACKEND_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
 }
 
+/** The demo shows made-up data, which search engines should not list. */
+function isDemoPath(pathname: string): boolean {
+  return pathname === '/~demo' || pathname.startsWith('/~demo/')
+}
+
 function isUnsafePath(raw: string, decoded: string): boolean {
   return (
     raw.startsWith('//') ||
@@ -171,7 +176,9 @@ export function createSiteHandler({ files, backend, surfaceOf }: SiteOptions) {
       surface === 'app'
         ? { ...DASHBOARD_SECURITY_HEADERS }
         : { 'X-Content-Type-Options': 'nosniff' }
-    if (!CANONICAL_HOSTS.has(url.hostname)) headers['X-Robots-Tag'] = 'noindex, nofollow'
+    if (!CANONICAL_HOSTS.has(url.hostname) || (surface === 'app' && isDemoPath(pathname))) {
+      headers['X-Robots-Tag'] = 'noindex, nofollow'
+    }
 
     if (pathname.startsWith('/assets/')) {
       const asset = await serve(request, pathname, { ...headers, 'Cache-Control': IMMUTABLE })

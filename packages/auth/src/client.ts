@@ -65,6 +65,9 @@ function getBaseURL(): string {
  */
 export const authClient = createAuthClient({
   baseURL: getBaseURL(),
+  // By default the client keeps the fetch it finds here, before the demo has
+  // replaced it, and would then ask the server who is signed in.
+  fetchOptions: { customFetchImpl: (input, init) => fetch(input, init) },
   plugins: [organizationClient()],
 })
 

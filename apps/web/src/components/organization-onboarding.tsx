@@ -8,6 +8,7 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { GoogleIcon } from '@/components/auth-layout'
 import { useConnection } from '@/components/connection-provider'
+import { DemoLink } from '@/components/demo-link'
 import { OutboundAddresses } from '@/components/outbound-addresses'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
@@ -204,6 +205,8 @@ export function OrganizationOnboarding({
           <ConnectRedisForm local={isAuthless} />
         )}
       </Panel>
+
+      <DemoLink orgSlug={orgSlug} surface="onboarding" />
 
       {isAuthless ? null : (
         <>
