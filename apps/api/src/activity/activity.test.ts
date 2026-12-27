@@ -47,6 +47,7 @@ import {
   UNRECORDED_ROUTES,
 } from './catalog'
 import { csvCell } from './csv'
+import { changedFields } from './middleware'
 import {
   type ActivityInput,
   noteLostActivity,
@@ -552,6 +553,38 @@ describe('what is recorded', () => {
     ])
     expect(rows[1].detail).toEqual({ changed: ['config'] })
     expect(await alertRuleRepository.countByConnection(connectionId, ORG)).toBe(0)
+  })
+
+  it('names no setting when a rule is saved without a change', async () => {
+    const rules = `/api/c/${connectionId}/alerts/rules`
+    const rule = {
+      name: 'Failure rate',
+      type: 'failure_rate',
+      config: { rate: 0.5, windowMinutes: 5, minSample: 10 },
+    }
+    const created = await call('member', 'POST', rules, { ...rule, notificationChannels: [] })
+    expect(created.status).toBe(201)
+    const path = `${rules}/${created.body.rule.id}`
+    expect((await call('member', 'PATCH', path, rule)).status).toBe(200)
+    const config = { ...rule.config, minSample: 20 }
+    expect((await call('member', 'PATCH', path, { ...rule, config })).status).toBe(200)
+    expect((await call('member', 'DELETE', path)).status).toBe(202)
+    expect((await stored()).map((row) => row.detail)).toEqual([
+      null,
+      null,
+      { changed: ['config'] },
+      null,
+    ])
+  })
+
+  it('compares settings without the order of keys, but with the order of a list', () => {
+    const before = { config: { a: 1, b: { c: [1, 2], d: null } }, logo: null }
+    expect(changedFields({ config: { b: { d: null, c: [1, 2] }, a: 1 } }, before)).toEqual([])
+    expect(changedFields({ config: { a: 1, b: { c: [2, 1], d: null } } }, before)).toEqual([
+      'config',
+    ])
+    expect(changedFields({ logo: null, missing: null, skipped: undefined }, before)).toEqual([])
+    expect(changedFields({ logo: '', missing: false }, before)).toEqual(['logo', 'missing'])
   })
 })
 

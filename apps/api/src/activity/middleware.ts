@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { matchedRoutes } from 'hono/route'
@@ -34,11 +35,14 @@ export function changedFields(input: object, stored: object): string[] {
   const before = stored as Record<string, unknown>
   return Object.entries(input)
     .filter(
+      // Not compared as text: Postgres stores the keys of an object in an order of its own.
       ([key, value]) =>
-        value !== undefined && JSON.stringify(value) !== JSON.stringify(before[key] ?? null)
+        value !== undefined && !isDeepStrictEqual(asJson(value), asJson(before[key]))
     )
     .map(([key]) => key)
 }
+
+const asJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null))
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
