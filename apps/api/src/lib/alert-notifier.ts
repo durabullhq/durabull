@@ -117,12 +117,26 @@ export async function dispatchAlertNotification(
   ruleName: string,
   options?: Pick<ProcessAlertDeliveriesOptions, 'background'>
 ): Promise<void> {
-  const deliveries = await Promise.all(
+  await alertDeliveryRepository.enqueueMany(await buildDeliveryInputs(channels, event))
+  await processAlertDeliveries(event, connection, ruleName, options)
+}
+
+export function buildDeliveryInputs(
+  channels: NotificationChannel[],
+  event: Pick<AlertEvent, 'id' | 'organizationId'>
+) {
+  return Promise.all(
     channels.map((channel) => buildDeliveryInput(channel, event.id, event.organizationId))
   )
+}
 
-  await alertDeliveryRepository.enqueueMany(deliveries)
-  await processAlertDeliveries(event, connection, ruleName, options)
+/** What tells the deliveries of an incident apart, as in `findActiveFiringScopes`. */
+export function deliveryKey(channel: NotificationChannel): string {
+  return `${channel.type}:${
+    'destinationId' in channel
+      ? getSavedWebhookDeliveryTarget(channel.destinationId)
+      : getDeliveryTarget(channel)
+  }`
 }
 
 async function buildDeliveryInput(
@@ -179,7 +193,7 @@ export type ProcessAlertDeliveriesOptions = {
 }
 
 export async function processAlertDeliveries(
-  event: AlertEvent,
+  requested: AlertEvent,
   connection: AlertNotificationConnection,
   ruleName: string,
   options?: ProcessAlertDeliveriesOptions
@@ -187,16 +201,17 @@ export async function processAlertDeliveries(
   const dueDeliveries =
     options?.claimedDeliveries ??
     (options?.deliveryId
-      ? await alertDeliveryRepository.claimById(options.deliveryId, event.id)
+      ? await alertDeliveryRepository.claimById(options.deliveryId, requested.id)
       : await alertDeliveryRepository.claimDueForEvent(
-          event.id,
+          requested.id,
           undefined,
           options?.background ? backgroundFence() : null
         ))
   if (dueDeliveries.length === 0) return
 
-  const currentEvent = await alertEventRepository.findById(event.id, event.organizationId)
-  if (!currentEvent || currentEvent.status !== 'firing') {
+  // Read after the claim: a summary changes the incident's text together with its deliveries.
+  const event = await alertEventRepository.findById(requested.id, requested.organizationId)
+  if (!event || event.status !== 'firing') {
     await Promise.all(
       dueDeliveries.map((delivery) =>
         alertDeliveryRepository.markFailed(delivery.id, {

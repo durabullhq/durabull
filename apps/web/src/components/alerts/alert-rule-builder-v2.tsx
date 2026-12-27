@@ -294,9 +294,14 @@ export function AlertRuleBuilder({
       const result = await onTest()
       setLastTestResult(result)
       if (result.evaluation.available === false) {
-        toast.warning('Metric is not available yet', {
-          description: 'Redis needs another valid INFO sample before this rule can be evaluated.',
-        })
+        toast.warning(
+          result.evaluation.needsSetup
+            ? 'This queue needs events or metrics'
+            : result.evaluation.summary
+              ? 'Not enough data yet'
+              : 'Metric is not available yet',
+          { description: result.evaluation.summary || REDIS_SAMPLE_MISSING }
+        )
       } else {
         toast.success(
           result.evaluation.triggered ? 'Rule would fire right now' : 'Rule would stay quiet',
@@ -545,7 +550,7 @@ export function AlertRuleBuilder({
                   error={fieldError('stalledMinutes')}
                   onChange={(value) => updateDraft({ stalledMinutes: value })}
                   onBlur={() => markTouched('stalledMinutes')}
-                  helper="How long jobs can wait without completions."
+                  helper="No job finishes for this long while jobs wait or run. Choose more than your longest job takes."
                 />
               </div>
             ) : null}
@@ -1439,6 +1444,9 @@ function LinearOverrideFields({
   )
 }
 
+const REDIS_SAMPLE_MISSING =
+  'Redis needs another valid INFO sample before this rule can be evaluated.'
+
 function LiveTestResultPanel({ result }: { result: AlertTestResult }) {
   const metricUnavailable = result.evaluation.available === false
 
@@ -1456,7 +1464,7 @@ function LiveTestResultPanel({ result }: { result: AlertTestResult }) {
         )}
         <p className="leading-5 text-muted-foreground">
           {metricUnavailable
-            ? 'Redis needs another valid INFO sample before this rule can be evaluated.'
+            ? result.evaluation.summary || REDIS_SAMPLE_MISSING
             : result.evaluation.summary || 'The live metric snapshot did not trigger this rule.'}
         </p>
         {result.webhookTests && result.webhookTests.length > 0 ? (

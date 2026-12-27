@@ -24,6 +24,7 @@
     "workflows/queue-history",
     "workflows/weekly-summary",
     "workflows/bullmq-native-metrics",
+    "workflows/queue-alerts",
     "workflows/redis-health-alerts",
     "workflows/queue-operations",
     "workflows/job-lifecycle-and-debugging",

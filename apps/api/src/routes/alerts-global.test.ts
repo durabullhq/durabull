@@ -322,6 +322,50 @@ describe('global alerts routes', () => {
     })
   })
 
+  it('names the incident that announced others, unless it is gone or not of this organization', async () => {
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: FIRST_CONNECTION_ID,
+      queueName: 'email-send',
+      name: 'Queue stalled',
+      type: 'queue_stalled',
+      config: { stalledMinutes: 5 },
+      cooldownMinutes: 30,
+    })
+    const create = (queueName: string, context: Record<string, unknown>) =>
+      alertEventRepository.create({
+        alertRuleId: rule.id,
+        organizationId: TEST_ORG_ID,
+        connectionId: FIRST_CONNECTION_ID,
+        queueName,
+        type: rule.type,
+        status: 'firing',
+        summary: `${queueName} appears stalled`,
+        context,
+        firedAt: new Date(),
+      })
+    const announcer = await create('email-send', { alsoFiredFor: 1 })
+    await create('covered', { announcedWith: announcer.id })
+    await create('orphan', { announcedWith: crypto.randomUUID() })
+
+    const app = await createGlobalAlertsRouteApp()
+    const { events } = (await (await app.request('/events')).json()) as {
+      events: Array<{ queueName: string; announcedWith?: unknown }>
+    }
+    const shown = Object.fromEntries(events.map((item) => [item.queueName, item.announcedWith]))
+    expect(shown).toEqual({
+      'email-send': undefined,
+      covered: {
+        id: announcer.id,
+        connectionId: FIRST_CONNECTION_ID,
+        queueName: 'email-send',
+        ruleName: 'Queue stalled',
+      },
+      orphan: null,
+    })
+    expect(await alertEventRepository.findNames([announcer.id], 'another-org')).toEqual([])
+  })
+
   it('returns open incident counts grouped by connection', async () => {
     const firstRule = await alertRuleRepository.create({
       organizationId: TEST_ORG_ID,

@@ -10,6 +10,8 @@ export interface QuietObservation {
   observationToken: string
   lastFailedCount: number
   lastCompletedCount: number
+  /** What the next poll needs to look back over a rule's window. */
+  history?: Record<string, unknown>
 }
 
 export const alertCheckCursorRepository = {
@@ -63,8 +65,8 @@ export const alertCheckCursorRepository = {
   },
 
   /**
-   * Stores observations that no rule acts on, all in one statement. They need no snapshot,
-   * because an interrupted evaluation of them would have nothing to replay.
+   * Stores observations that no rule acts on, all in one statement. They need no snapshot apart
+   * from their history, because an interrupted evaluation of them would have nothing to replay.
    */
   async recordQuiet(connectionId: string, observations: QuietObservation[]): Promise<void> {
     if (observations.length === 0) return
@@ -75,12 +77,13 @@ export const alertCheckCursorRepository = {
       o.observationToken,
       o.lastFailedCount,
       o.lastCompletedCount,
+      o.history ? { history: o.history } : {},
     ])
     await db.execute(sql`
       INSERT INTO alert_check_cursor AS c (id, connection_id, queue_name, last_checked_at,
         last_observation_token, last_failed_count, last_completed_count, last_metrics_snapshot)
       SELECT gen_random_uuid(), ${connectionId}::uuid, r->>0, (r->>1)::timestamptz, r->>2,
-        (r->>3)::int, (r->>4)::int, '{"kind":"queue","evaluationApplied":true}'
+        (r->>3)::int, (r->>4)::int, '{"kind":"queue","evaluationApplied":true}'::jsonb || (r->5)
       FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) AS r
       ON CONFLICT (connection_id, queue_name) DO UPDATE SET
         last_checked_at = excluded.last_checked_at,

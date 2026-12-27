@@ -1,4 +1,10 @@
 import {
+  alertCheckCursorRepository,
+  and,
+  eq,
+  getDb,
+  isOwnerOrAdminRole,
+  member,
   redisConnectionRepository,
   redisDiscoveredQueueRepository,
   shouldUseEnvConnections,
@@ -15,6 +21,7 @@ import {
   rebalanceCapacity,
   suspendedResourceIds,
 } from '../billing/entitlements'
+import { historySource } from '../lib/alert-history'
 import { buildIoRedisConnectionOptions } from '../lib/connection-options'
 import { resetQueueDiscoveryState } from '../lib/queue-discovery'
 import { assertHostnameResolves, closeRedisConnection } from '../lib/redis'
@@ -268,6 +275,11 @@ const app = new Hono()
       if (shouldClearDiscoveredQueues) {
         await redisDiscoveredQueueRepository.deleteByConnection(id)
         resetQueueDiscoveryState(id)
+      }
+      // The totals of another Redis or prefix would look like a sudden wave of jobs. With only a new
+      // password it is the same data, and rules must not lose their window.
+      if (historySource(conn) !== historySource(existing)) {
+        await alertCheckCursorRepository.deleteByConnection(id)
       }
       if (
         (body.url !== undefined && body.url !== existing.url) ||

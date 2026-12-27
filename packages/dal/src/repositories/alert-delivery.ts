@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import {
   type AlertDeliveryChannelType,
@@ -43,6 +43,148 @@ function normalizeAlertDeliveryRow(row: AlertDelivery): AlertDelivery {
     nextRetryAt: toDate(row.nextRetryAt) ?? row.nextRetryAt,
     claimedAt: toDate(row.claimedAt) ?? row.claimedAt,
   }
+}
+
+type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>['transaction']>[0]>[0]
+
+/**
+ * Whoever changes several incidents in a transaction locks all of them here first. One order for
+ * everybody, or two that overlap wait for each other and Postgres aborts one of them.
+ */
+export function lockAlertEvents(tx: Transaction, where: SQL | undefined) {
+  return tx
+    .select({
+      id: alertEvent.id,
+      ruleId: alertEvent.alertRuleId,
+      status: alertEvent.status,
+      context: alertEvent.context,
+    })
+    .from(alertEvent)
+    .where(where)
+    .orderBy(asc(alertEvent.id))
+    .for('update')
+}
+
+const announcedWith = (carrierId: string) =>
+  and(eq(alertEvent.status, 'firing'), sql`${alertEvent.context}->>'announcedWith' = ${carrierId}`)
+
+const carriesOthers = (context: unknown): boolean =>
+  Boolean((context as Record<string, unknown> | null)?.alsoFiredFor)
+
+/**
+ * Locks the incident of a delivery before the delivery itself, matching cascading deletion's
+ * parent-to-child order, and with it the incidents that share its message.
+ */
+async function lockForDelivery(tx: Transaction, deliveryId: string) {
+  const [event] = await tx
+    .select({ id: alertEvent.id, ruleId: alertEvent.alertRuleId, context: alertEvent.context })
+    .from(alertDelivery)
+    .innerJoin(alertEvent, eq(alertEvent.id, alertDelivery.alertEventId))
+    .where(eq(alertDelivery.id, deliveryId))
+    .limit(1)
+  if (!event) return null
+  const isCarrier = carriesOthers(event.context)
+  await lockAlertEvents(
+    tx,
+    isCarrier
+      ? and(
+          eq(alertEvent.alertRuleId, event.ruleId),
+          or(eq(alertEvent.id, event.id), announcedWith(event.id))
+        )
+      : eq(alertEvent.id, event.id)
+  )
+  return { id: event.id, isCarrier }
+}
+
+/** Starts the sentence that a shared message adds to the summary of its carrier. */
+export const ALSO_FIRED_FOR = '. The rule also fired for '
+
+/**
+ * Incidents that share the message of `carrierId` are open for announcement again once that message
+ * is sure to miss a channel: its delivery failed for good, or the carrier has resolved first. One
+ * that is being sent right now is waited for; its outcome leads here again. The channels that did
+ * get the message are noted, so that only the others get more. A channel that is still being
+ * retried, or added later, hears of the incidents from their own messages, so the carrier speaks
+ * for itself again.
+ */
+export async function releaseAnnouncedWith(tx: Transaction, carrierId: string): Promise<void> {
+  const [found] = await tx
+    .select({ ruleId: alertEvent.alertRuleId, context: alertEvent.context })
+    .from(alertEvent)
+    .where(eq(alertEvent.id, carrierId))
+  if (!found || !carriesOthers(found.context)) return
+  // Of two deliveries that end at once, the second has to see the first.
+  const locked = await lockAlertEvents(
+    tx,
+    and(
+      eq(alertEvent.alertRuleId, found.ruleId),
+      or(eq(alertEvent.id, carrierId), announcedWith(carrierId))
+    )
+  )
+  const carrier = locked.find(({ id }) => id === carrierId)
+  const covered = locked.filter(({ id }) => id !== carrierId).map(({ id }) => id)
+  if (!carrier || covered.length === 0) return
+
+  // A claim does not lock the incident. With the rows locked, whoever sends one next reads the text
+  // as it is after this, and a claim made just before is seen here.
+  const deliveries = await tx
+    .select()
+    .from(alertDelivery)
+    .where(eq(alertDelivery.alertEventId, carrierId))
+    .orderBy(asc(alertDelivery.id))
+    .for('update')
+  if (deliveries.some(({ status }) => status === 'claimed')) return
+  const arrived = deliveries.filter(({ status }) => status === 'delivered')
+  const lost = deliveries.filter((row) => row.status === 'failed' && row.nextRetryAt === null)
+  if (deliveries.length > 0) {
+    if (arrived.length === deliveries.length) return
+    if (carrier.status === 'firing' && lost.length === 0) return
+  }
+
+  if (carrier.status === 'firing') {
+    await tx
+      .update(alertEvent)
+      .set({
+        summary: sql`split_part(${alertEvent.summary}, ${ALSO_FIRED_FOR}, 1)`,
+        context: sql`${alertEvent.context} - 'alsoFiredFor' - 'alsoFiredQueues'`,
+        updatedAt: new Date(),
+      })
+      .where(eq(alertEvent.id, carrierId))
+  }
+
+  await tx
+    .update(alertEvent)
+    .set({
+      notificationSentAt: null,
+      context: sql`${alertEvent.context} - 'announcedWith'`,
+      updatedAt: new Date(),
+    })
+    .where(inArray(alertEvent.id, covered))
+  if (arrived.length === 0) return
+  await tx
+    .insert(alertDelivery)
+    .values(
+      covered.flatMap((alertEventId) =>
+        arrived.map(({ organizationId, channelType, target, providerMetadata }) => ({
+          alertEventId,
+          organizationId,
+          channelType,
+          target,
+          status: 'delivered' as const,
+          // Only what names the channel. The issue, thread or link belongs to the carrier: resolving
+          // this incident must not touch it. Secrets have no business here either.
+          providerMetadata: {
+            ...Object.fromEntries(
+              ['type', 'destinationId', 'destinationName', 'resolvedType'].flatMap((key) =>
+                providerMetadata?.[key] === undefined ? [] : [[key, providerMetadata[key]]]
+              )
+            ),
+            announcedWith: carrierId,
+          },
+        }))
+      )
+    )
+    .onConflictDoNothing()
 }
 
 export interface AlertDeliveryInput {
@@ -319,20 +461,9 @@ export const alertDeliveryRepository = {
   ): Promise<boolean> {
     const db = await getDb()
     return db.transaction(async (tx) => {
-      const [delivery] = await tx
-        .select({ alertEventId: alertDelivery.alertEventId })
-        .from(alertDelivery)
-        .where(eq(alertDelivery.id, id))
-        .limit(1)
-      if (!delivery) return false
-
-      // Serialize with resolution before publishing the issue reference. Lock
-      // the event first, matching cascading deletion's parent-to-child order.
-      await tx
-        .select({ id: alertEvent.id })
-        .from(alertEvent)
-        .where(eq(alertEvent.id, delivery.alertEventId))
-        .for('update')
+      // Serialize with resolution before publishing the issue reference.
+      const event = await lockForDelivery(tx, id)
+      if (!event) return false
       const now = new Date()
       const [delivered] = await tx
         .update(alertDelivery)
@@ -378,6 +509,8 @@ export const alertDeliveryRepository = {
           })
           .where(and(eq(alertEvent.id, delivered.alertEventId), eq(alertEvent.status, 'resolved')))
       }
+      // It may have been the last one on its way, after another channel had failed.
+      if (event.isCarrier) await releaseAnnouncedWith(tx, event.id)
       return true
     })
   },
@@ -394,28 +527,33 @@ export const alertDeliveryRepository = {
     }
   ): Promise<boolean> {
     const db = await getDb()
-    const now = new Date()
-    const rows = await db
-      .update(alertDelivery)
-      .set({
-        status: 'failed',
-        attemptCount: sql`${alertDelivery.attemptCount} + 1`,
-        claimedAt: null,
-        nextRetryAt: options.retryable ? (options.nextRetryAt ?? now) : null,
-        lastError: options.error.slice(0, 1000),
-        ...(options.providerMetadata ? { providerMetadata: options.providerMetadata } : {}),
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(alertDelivery.id, id),
-          eq(alertDelivery.status, 'claimed'),
-          eq(alertDelivery.claimedAt, options.expectedClaimedAt)
+    return db.transaction(async (tx) => {
+      const event = await lockForDelivery(tx, id)
+      if (!event) return false
+      const now = new Date()
+      const [failed] = await tx
+        .update(alertDelivery)
+        .set({
+          status: 'failed',
+          attemptCount: sql`${alertDelivery.attemptCount} + 1`,
+          claimedAt: null,
+          nextRetryAt: options.retryable ? (options.nextRetryAt ?? now) : null,
+          lastError: options.error.slice(0, 1000),
+          ...(options.providerMetadata ? { providerMetadata: options.providerMetadata } : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(alertDelivery.id, id),
+            eq(alertDelivery.status, 'claimed'),
+            eq(alertDelivery.claimedAt, options.expectedClaimedAt)
+          )
         )
-      )
-      .returning({ id: alertDelivery.id })
-
-    return rows.length > 0
+        .returning({ id: alertDelivery.id })
+      if (!failed) return false
+      if (event.isCarrier) await releaseAnnouncedWith(tx, event.id)
+      return true
+    })
   },
 
   async countByStatuses(alertEventId: string): Promise<Record<AlertDeliveryStatus, number>> {

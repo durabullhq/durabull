@@ -706,6 +706,35 @@ describe('alerts routes', () => {
     })
   })
 
+  it('says in the live test which command Redis refuses, but not to whom', async () => {
+    mock.module('../lib/redis', () => ({
+      ...realRedisModule,
+      getQueue: async () => ({
+        getJobCounts: async () => {
+          throw new Error("NOPERM User acme-ops has no permissions to run the 'evalsha' command")
+        },
+        getMetrics: async () => ({ meta: { count: 0 }, data: [] }),
+      }),
+    }))
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      queueName: 'email-send',
+      name: 'Refused',
+      type: 'queue_stalled',
+      config: { stalledMinutes: 5 },
+      cooldownMinutes: 30,
+    })
+
+    const app = await createAlertsRouteApp()
+    const response = await app.request(`/rules/${rule.id}/test`, { method: 'POST' })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: 'Durabull cannot check this queue. The Redis user is not allowed to run EVALSHA.',
+    })
+  })
+
   it('returns a live evaluation snapshot without persisting a firing event', async () => {
     const getQueueMock = mock(async () => ({
       getJobCounts: async () => ({

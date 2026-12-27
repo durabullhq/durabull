@@ -17,11 +17,14 @@ function focusPanel(targetId: string) {
 function TokenButton({
   token,
   onTokenClick,
+  after,
 }: {
   token: SentenceToken
+  /** Punctuation that has to stay on the line on which the token ends. */
+  after?: string
   onTokenClick?: (token: SentenceToken) => void
 }) {
-  return (
+  const button = (
     <button
       type="button"
       data-testid={`sentence-token-${token.key}`}
@@ -39,6 +42,15 @@ function TokenButton({
     >
       {token.set ? token.label : `[${token.label}]`}
     </button>
+  )
+  // A line may always break after a button, even before a comma. Inside a flex box it cannot.
+  return after ? (
+    <span className="inline-flex max-w-full items-end">
+      {button}
+      <span className="pb-0.5">{after}</span>
+    </span>
+  ) : (
+    button
   )
 }
 
@@ -59,10 +71,11 @@ export function AlertRuleSentence({ tokens, onTokenClick }: AlertRuleSentencePro
       className="min-w-0 text-[13px] leading-7 text-muted-foreground"
       data-testid="alert-rule-sentence"
     >
-      When {queues ? <TokenButton token={queues} onTokenClick={onTokenClick} /> : null} records{' '}
-      {condition ? <TokenButton token={condition} onTokenClick={onTokenClick} /> : null}, notify{' '}
-      {routes ? <TokenButton token={routes} onTokenClick={onTokenClick} /> : null} —{' '}
-      {cooldown ? <TokenButton token={cooldown} onTokenClick={onTokenClick} /> : null}.
+      When {queues ? <TokenButton token={queues} onTokenClick={onTokenClick} /> : null}{' '}
+      {queues?.plural ? 'record' : 'records'}{' '}
+      {condition ? <TokenButton token={condition} onTokenClick={onTokenClick} after="," /> : null}{' '}
+      notify {routes ? <TokenButton token={routes} onTokenClick={onTokenClick} /> : null} —{' '}
+      {cooldown ? <TokenButton token={cooldown} onTokenClick={onTokenClick} after="." /> : null}
     </p>
   )
 }

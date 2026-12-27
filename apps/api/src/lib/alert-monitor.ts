@@ -19,18 +19,29 @@ import {
 import { env } from '@durabull/env'
 import type { Queue } from 'bullmq'
 import { isBillingEnabled } from '../billing/config'
+import { AnnouncementLimit } from './alert-announcements'
 import {
   type AlertEvaluation,
   type CursorState,
   evaluateRedisHealthRule,
   evaluateRule,
+  planHistory,
   type QueueSnapshot,
 } from './alert-evaluator'
 import {
+  advanceHistory,
+  historySource,
+  lastScanAt,
+  restoreHistory,
+  serializeHistory,
+} from './alert-history'
+import {
+  deliveryKey,
   dispatchAlertNotification,
   type NotificationChannel,
   processAlertDeliveries,
 } from './alert-notifier'
+import { confirmWithEvents, createScanBudget, readQueueSnapshot } from './alert-queue-sample'
 import {
   finalizePendingAlertRuleDeletion,
   syncLinearIssuesForResolvedEvents,
@@ -65,7 +76,6 @@ const CONNECTION_TIMEOUT_MS = 30_000
 const REDIS_INFO_TIMEOUT_MS = 20_000
 const MAX_CONCURRENT_CONNECTIONS = 3
 const MAX_CONCURRENT_QUEUES = 5
-const METRICS_WINDOW_MINUTES = 60
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 const EVENT_RETENTION_DAYS = 90
 const PENDING_LINEAR_SYNC_MAX_RETENTION_DAYS = 365
@@ -182,6 +192,7 @@ function restoreQueueSnapshot(value: unknown): QueueSnapshot | null {
     jobCounts: jobCounts as QueueSnapshot['jobCounts'],
     failedMetrics: failedMetrics as unknown as QueueSnapshot['failedMetrics'],
     completedMetrics: completedMetrics as unknown as QueueSnapshot['completedMetrics'],
+    history: restoreHistory(source.history) ?? undefined,
   }
 }
 
@@ -639,7 +650,14 @@ async function processConnection(
     const isJobRule = (rule: AlertRule) => rule.type === 'job_failed'
     const [activeScopes, jobEventFingerprints] = await Promise.all([
       alertEventRepository.findActiveFiringScopes(
-        rules.filter((rule) => !isJobRule(rule)).map((rule) => rule.id)
+        new Map(
+          rules
+            .filter((rule) => !isJobRule(rule))
+            .map((rule) => [
+              rule.id,
+              ((rule.notificationChannels ?? []) as NotificationChannel[]).map(deliveryKey),
+            ])
+        )
       ),
       alertEventRepository.findJobEventFingerprints(rules.filter(isJobRule).map((rule) => rule.id)),
     ])
@@ -660,7 +678,20 @@ async function processConnection(
     const queueNames = getUniqueQueueNames(queueRules, discoveredQueueNames)
     if (queueNames.length === 0) return
 
+    const source = historySource(connection)
+    for (const [queueName, row] of cursorMap) {
+      const stored = restoreHistory(objectValue(row.lastMetricsSnapshot)?.history)
+      // Written before the connection was changed, or by a poll that was still under way then.
+      if (stored?.source && stored.source !== source) cursorMap.delete(queueName)
+    }
+    // Reading events is limited per poll, so those who have waited longest for it go first.
+    const scannedAt = (queueName: string) =>
+      lastScanAt(objectValue(cursorMap.get(queueName)?.lastMetricsSnapshot)?.history)
+    queueNames.sort((a, b) => scannedAt(a) - scannedAt(b))
+
     const quietObservations: QuietObservation[] = []
+    const scanBudget = createScanBudget()
+    const announcements = new AnnouncementLimit()
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
       const queue = await getQueue(
@@ -701,12 +732,13 @@ async function processConnection(
               cursorRow.lastCheckedAt,
               queueName,
               cursorRow.lastObservationToken,
-              activeScopes
+              activeScopes,
+              announcements
             )
           }
         }
 
-        const source = objectValue(cursorRow.lastMetricsSnapshot) ?? {}
+        const pending = objectValue(cursorRow.lastMetricsSnapshot) ?? {}
         const replayedCursor = await alertCheckCursorRepository.upsert({
           connectionId,
           queueName,
@@ -714,7 +746,7 @@ async function processConnection(
           observationToken: cursorRow.lastObservationToken,
           lastFailedCount: pendingSnapshot?.jobCounts.failed ?? cursorRow.lastFailedCount,
           lastCompletedCount: pendingSnapshot?.jobCounts.completed ?? cursorRow.lastCompletedCount,
-          lastMetricsSnapshot: { ...source, evaluationApplied: true },
+          lastMetricsSnapshot: { ...pending, evaluationApplied: true },
         })
         if (
           replayedCursor.lastCheckedAt.getTime() !== cursorRow.lastCheckedAt.getTime() ||
@@ -731,36 +763,39 @@ async function processConnection(
       }
 
       const observationToken = randomUUID()
-      const [jobCountsRaw, failedMetricsRaw, completedMetricsRaw] = await Promise.all([
-        queue.getJobCounts('failed', 'waiting', 'active', 'completed'),
-        queue.getMetrics('failed', 0, METRICS_WINDOW_MINUTES),
-        queue.getMetrics('completed', 0, METRICS_WINDOW_MINUTES),
-      ])
+      const applicableRules = queueRules.filter((rule) => isRuleApplicableToQueue(rule, queueName))
+      const replayableRules = applicableRules.filter((rule) => rule.type !== 'job_failed')
+      const plan = planHistory(replayableRules)
+      const previous = restoreHistory(objectValue(cursorRow?.lastMetricsSnapshot)?.history)
+      const sampled = await readQueueSnapshot(queue, queueName, connection.name, {
+        plan,
+        newestFailure: previous?.newestFailure ?? null,
+      })
       // Counter deltas must use the time the values were actually observed,
       // not the start of a potentially slow Redis round trip.
       const capturedAt = new Date()
 
-      const snapshot: QueueSnapshot = {
-        queueName,
-        connectionName: connection.name,
-        jobCounts: {
-          failed: jobCountsRaw.failed ?? 0,
-          waiting: jobCountsRaw.waiting ?? 0,
-          active: jobCountsRaw.active ?? 0,
-          completed: jobCountsRaw.completed ?? 0,
-        },
-        failedMetrics: {
-          count: failedMetricsRaw.meta.count,
-          dataPoints: failedMetricsRaw.data,
-        },
-        completedMetrics: {
-          count: completedMetricsRaw.meta.count,
-          dataPoints: completedMetricsRaw.data,
-        },
+      let snapshot = sampled
+      if (replayableRules.length > 0) {
+        const history = advanceHistory({
+          previous,
+          cursor,
+          snapshot: sampled,
+          capturedAt,
+          plan,
+          pollIntervalMs: getPollIntervalMs(),
+          source,
+        })
+        snapshot = await confirmWithEvents(
+          queue,
+          { ...sampled, history },
+          replayableRules,
+          capturedAt,
+          plan,
+          scanBudget
+        )
       }
-
-      const applicableRules = queueRules.filter((rule) => isRuleApplicableToQueue(rule, queueName))
-      const replayableRules = applicableRules.filter((rule) => rule.type !== 'job_failed')
+      const storedHistory = snapshot.history && serializeHistory(snapshot.history)
 
       const isQuiet = replayableRules.every((rule) =>
         isUneventful(
@@ -777,6 +812,7 @@ async function processConnection(
           observationToken,
           lastFailedCount: snapshot.jobCounts.failed,
           lastCompletedCount: snapshot.jobCounts.completed,
+          history: storedHistory,
         })
       } else {
         const evaluationBaseline = cursor
@@ -794,6 +830,7 @@ async function processConnection(
           jobCounts: snapshot.jobCounts,
           failedMetrics: snapshot.failedMetrics,
           completedMetrics: snapshot.completedMetrics,
+          history: storedHistory,
           evaluationApplied: false,
           evaluationBaseline,
           applicableRuleRevisions: capturedRuleRevisions(replayableRules),
@@ -824,7 +861,8 @@ async function processConnection(
             capturedAt,
             queueName,
             observationToken,
-            activeScopes
+            activeScopes,
+            announcements
           )
         }
 
@@ -845,6 +883,9 @@ async function processConnection(
       await processWithConcurrency(queueNames, MAX_CONCURRENT_QUEUES, processQueue)
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
+      if (mayContinueBackgroundWork()) {
+        await announcements.sendSummaries(connection, markLegacyNotificationSentIfComplete)
+      }
     }
   } catch (error) {
     console.error(`[alert-monitor] Connection ${connectionId} failed:`, describeMonitorError(error))
@@ -858,7 +899,7 @@ async function processRedisHealthRules(
   options: {
     persistHistory?: boolean
     shareClient?: boolean
-    activeScopes?: Set<string>
+    activeScopes?: Map<string, boolean>
     queueHistory?: QueueHistoryProbe
   } = {}
 ): Promise<void> {
@@ -1037,7 +1078,8 @@ async function evaluateAndMaybeAlert(
   capturedAt?: Date,
   cursorScope?: string,
   observationToken?: string,
-  activeScopes?: Set<string>
+  activeScopes?: Map<string, boolean>,
+  announcements?: AnnouncementLimit
 ): Promise<void> {
   const evaluation = evaluateRule(rule, snapshot, cursor, capturedAt)
 
@@ -1049,19 +1091,24 @@ async function evaluateAndMaybeAlert(
     capturedAt,
     cursorScope,
     observationToken,
-    activeScopes
+    activeScopes,
+    announcements
   )
 }
 
-/** Nothing to report and nothing open to resolve: the usual case, which needs no queries. */
+/**
+ * Nothing changes: no incident is open or due, or it is open and its messages are on their way.
+ * This is the usual case, which needs no queries.
+ */
 function isUneventful(
   rule: AlertRule,
   eventScope: string,
   evaluation: AlertEvaluation,
-  activeScopes: Set<string>
+  activeScopes: Map<string, boolean>
 ): boolean {
   if (evaluation.available === false) return true
-  return !evaluation.triggered && !activeScopes.has(`${rule.id}:${eventScope}`)
+  const announced = activeScopes.get(`${rule.id}:${eventScope}`)
+  return evaluation.triggered ? announced === true : announced === undefined
 }
 
 async function processAlertEvaluation(
@@ -1073,11 +1120,12 @@ async function processAlertEvaluation(
   cursorScope?: string,
   observationToken?: string,
   /** Open incidents of this poll's rules, see `findActiveFiringScopes`. */
-  activeScopes?: Set<string>
+  activeScopes?: Map<string, boolean>,
+  announcements?: AnnouncementLimit
 ): Promise<void> {
   if (activeScopes) {
     if (isUneventful(rule, eventScope, evaluation, activeScopes)) return
-    if (evaluation.triggered) activeScopes.add(`${rule.id}:${eventScope}`)
+    if (evaluation.triggered) activeScopes.set(`${rule.id}:${eventScope}`, false)
   }
 
   const currentRule = await alertRuleRepository.findById(rule.id, rule.organizationId)
@@ -1118,14 +1166,7 @@ async function processAlertEvaluation(
 
   const activeEvent = await alertEventRepository.findActiveFiring(rule.id, eventScope)
   if (activeEvent) {
-    // Announced everywhere; the delivery sweep takes care of manual retries.
-    if (activeEvent.notificationSentAt) return
-    try {
-      await resumeAlertNotification(activeEvent, rule, connection)
-      await markLegacyNotificationSentIfComplete(activeEvent.id)
-    } catch (error) {
-      console.error('[alert-monitor] Delivery retry failed:', error)
-    }
+    await announceOpenIncident(activeEvent, rule, connection, announcements)
     return
   }
 
@@ -1201,17 +1242,12 @@ async function processAlertEvaluation(
 
   if (staleRule || !event) return
 
+  if (created) console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
   if (!created) {
-    try {
-      await resumeAlertNotification(event, rule, connection)
-      await markLegacyNotificationSentIfComplete(event.id)
-    } catch (error) {
-      console.error('[alert-monitor] Delivery retry failed:', error)
-    }
+    await announceOpenIncident(event, rule, connection, announcements)
     return
   }
-
-  console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
+  if (announcements && !announcements.admit(rule, event)) return
 
   const channels = (rule.notificationChannels ?? []) as NotificationChannel[]
   if (channels.length === 0) return
@@ -1221,6 +1257,30 @@ async function processAlertEvaluation(
     await markLegacyNotificationSentIfComplete(event.id)
   } catch (error) {
     console.error('[alert-monitor] Notification dispatch failed:', error)
+  }
+}
+
+/** Sends what is missing for an incident that an earlier evaluation opened. */
+async function announceOpenIncident(
+  event: AlertEvent,
+  rule: AlertRule,
+  connection: RedisConnection,
+  announcements?: AnnouncementLimit
+): Promise<void> {
+  // Announced everywhere; the delivery sweep takes care of manual retries.
+  if (event.notificationSentAt) return
+  try {
+    if (announcements) {
+      const deliveries = await alertDeliveryRepository.listByEvent(event.id)
+      const existing = new Set(deliveries.map((item) => `${item.channelType}:${item.target}`))
+      const channels = (rule.notificationChannels ?? []) as NotificationChannel[]
+      const complete = channels.every((channel) => existing.has(deliveryKey(channel)))
+      if (!complete && !announcements.admit(rule, event, deliveries.length > 0)) return
+    }
+    await resumeAlertNotification(event, rule, connection)
+    await markLegacyNotificationSentIfComplete(event.id)
+  } catch (error) {
+    console.error('[alert-monitor] Delivery retry failed:', error)
   }
 }
 

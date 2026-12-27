@@ -242,7 +242,7 @@ describe.each(TEST_DATABASES)('pending work on $database', ({ url }) => {
     ])
     await alertCheckCursorRepository.recordQuiet(connectionId, [
       observation('quiet-a', at, 100),
-      observation(odd, later, 3),
+      { ...observation(odd, later, 3), history: { v: 1, b: [1, 2, 3] } },
     ])
     const read = (name: string) =>
       alertCheckCursorRepository.findByConnectionQueue(connectionId, name)
@@ -251,7 +251,15 @@ describe.each(TEST_DATABASES)('pending work on $database', ({ url }) => {
       lastFailedCount: 3,
       lastCompletedCount: 7,
       lastCheckedAt: later,
-      lastMetricsSnapshot: { kind: 'queue', evaluationApplied: true },
+    })
+    expect((await read('quiet-a'))?.lastMetricsSnapshot).toEqual({
+      kind: 'queue',
+      evaluationApplied: true,
+    })
+    expect((await read(odd))?.lastMetricsSnapshot).toEqual({
+      kind: 'queue',
+      evaluationApplied: true,
+      history: { v: 1, b: [1, 2, 3] },
     })
   })
 
