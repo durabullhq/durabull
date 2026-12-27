@@ -364,7 +364,11 @@ function markPermanentRedisFailure(failureKey: string, message: string, cause?: 
 }
 
 function recordRedisConnectionFailure(failureKey: string, message: string, cause?: ConnectorError) {
-  const consecutive = (recentRedisConnectionFailures.get(failureKey)?.consecutive ?? 0) + 1
+  // Asking a connector that has no room costs little, and there may be room again in seconds.
+  const consecutive =
+    cause?.problem === 'connector_busy'
+      ? 1
+      : (recentRedisConnectionFailures.get(failureKey)?.consecutive ?? 0) + 1
   const permanent = isPermanentRedisConnectionError(message)
   const backoffMs = Math.min(
     REDIS_FAILURE_BACKOFF_BASE_MS * 2 ** (consecutive - 1),

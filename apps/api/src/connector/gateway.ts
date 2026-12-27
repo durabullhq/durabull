@@ -138,9 +138,6 @@ export class ConnectorGateway {
       TOKEN_BUDGET
     )
     if (!byToken.allowed) return tooMany(byToken.retryAfter)
-    if (hub.size + this.logins >= hub.limits.sessions) {
-      return refuse(503, 'full', 'Durabull cannot take more connectors right now.', 60)
-    }
     if (this.logins >= MAX_CONCURRENT_LOGINS) {
       return refuse(503, 'busy', 'Durabull is busy. Trying again.', 2)
     }
@@ -165,6 +162,16 @@ export class ConnectorGateway {
         return refuse(403, 'connection_suspended', 'This connection is paused by the plan’s limit.')
       }
       if (this.draining) return refuse(503, 'restarting', 'Durabull is restarting.', 1)
+      // Only here is it known whose it is. Nobody gives way before the socket is really open.
+      if (!hub.findRoom(token.connectionId, access.organizationId).room) {
+        hub.refused.sockets += 1
+        return refuse(
+          503,
+          'full',
+          'Durabull has no room for more connectors right now. Trying again.',
+          hub.isOnline(token.connectionId) ? 5 : 60
+        )
+      }
 
       const version = request.headers.get(HEADER_AGENT_VERSION) ?? ''
       const data: ConnectorSocketData = {
@@ -229,11 +236,17 @@ export class ConnectorGateway {
       organizationId
     )
     socket.data.session = session
+    if (!hub.add(session)) {
+      session.close(SocketClose.Full)
+      return
+    }
     session.welcome(this.instanceId)
     if (this.peers.length > 0) session.announcePeers(this.peers)
     // The first frames may already have been too many for the socket.
-    if (!session.isOpen) return
-    hub.add(session)
+    if (!session.isOpen) {
+      hub.remove(session)
+      return
+    }
     this.markSeen([connectionId], version)
   }
 
@@ -260,6 +273,7 @@ export class ConnectorGateway {
     this.ticking = true
     this.ticks += 1
     try {
+      if (this.ticks % RECONCILE_TICKS === 0) this.reportRefused()
       if (this.ticks % HEARTBEAT_TICKS === 0) await this.heartbeat()
       // A login that waits has to hear of changes too.
       if (hub.size === 0 && this.logins === 0) return
@@ -280,6 +294,17 @@ export class ConnectorGateway {
     } finally {
       this.ticking = false
     }
+  }
+
+  private reportRefused(): void {
+    const { hub } = this.options
+    const { sockets, streams } = hub.refused
+    if (sockets + streams === 0) return
+    hub.refused = { sockets: 0, streams: 0 }
+    console.warn(
+      `[connector] No room: refused ${sockets} connectors and ${streams} Redis connections since the last check. ` +
+        `In use: ${hub.size} of ${hub.limits.sessions} and ${hub.budget.streams.size} of ${hub.limits.streams}.`
+    )
   }
 
   /**

@@ -16,6 +16,7 @@ export interface ConnectorSocket {
   /** Bytes sent, -1 when queued, 0 when dropped. */
   sendBinary(data: Uint8Array): number
   getBufferedAmount(): number
+  ping(): number
   close(code?: number, reason?: string): void
   terminate(): void
 }
@@ -26,6 +27,8 @@ export class ConnectorSession implements TunnelTransport {
   private readonly streams = new Map<number, TunnelStream>()
   private lastStream = 0
   private ended = false
+  private lastSeen = Date.now()
+  private probedAt = 0
   /** Bytes the WebSocket holds because the connector does not take them. */
   unsentCost = 0
 
@@ -76,8 +79,20 @@ export class ConnectorSession implements TunnelTransport {
     })
   }
 
+  /**
+   * Whether the connector has not answered a ping. The first call sends it. A connector that lost its
+   * network comes back long before the silence of its old socket is noticed.
+   */
+  isDead(now: number): boolean {
+    if (this.probedAt > this.lastSeen) return now - this.probedAt >= this.budget.limits.probeMs
+    this.probedAt = Math.max(now, this.lastSeen + 1)
+    this.socket.ping()
+    return false
+  }
+
   private guard(handle: () => void): void {
     if (this.ended) return
+    this.lastSeen = Date.now()
     try {
       if (!this.budget.spendFrame(this.owner)) {
         throw new ProtocolError('Too many frames')

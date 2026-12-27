@@ -168,8 +168,8 @@ export class Connector {
     else this.log.warn(`Disconnected from Durabull: ${why}`)
     if (code === SocketClose.TokenRevoked || code === SocketClose.ConnectionUnavailable) {
       this.notBefore = Date.now() + jitter(this.timings.retryMaxMs)
-    } else if (code === SocketClose.Replaced) {
-      this.notBefore = Date.now() + this.timings.refusedRetryMs
+    } else if (code === SocketClose.Replaced || code === SocketClose.Full) {
+      this.notBefore = Date.now() + this.timings.refusedRetryMs * (0.75 + Math.random() * 0.5)
     }
     // A socket that never got a welcome counts as a failure, or a crash loop would hammer.
     if (state.instance === null) this.failures += 1
@@ -224,6 +224,8 @@ function closeMessage(code: number): string {
       return 'Durabull received something it did not expect, possibly from Redis.'
     case SocketClose.Overloaded:
       return 'too much data was waiting.'
+    case SocketClose.Full:
+      return 'it has no room for more connectors right now. Trying again in about a minute.'
     default:
       return 'the network connection was lost.'
   }

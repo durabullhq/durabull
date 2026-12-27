@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import type net from 'node:net'
 import {
   CONNECT_PATH,
@@ -170,11 +170,133 @@ describe('login', () => {
   test('has a limit on connectors in total', async () => {
     const repository = new MemoryRepository()
     const redis = await redisServer()
-    const { url, hub } = await start(repository, { limits: { sessions: 1 } })
+    const { url, hub, gateway } = await start(repository, { limits: { sessions: 1 } })
     connect(url, repository.allow(CONNECTION_A), redis.url)
     await until(() => hub.size === 1, 'first connector')
     const second = { Authorization: `Bearer ${repository.allow(CONNECTION_B)}` }
     expect(await handshake(url, second)).toEqual({ status: 503, code: 'full' })
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // Two minutes, and one line for the owner of the server.
+      for (let i = 0; i < 24; i += 1) await gateway.tick()
+      const lines = warn.mock.calls.map(([line]) => String(line))
+      expect(lines.filter((line) => line.includes('No room: refused 1 connectors')).length).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('the organization with the most connectors gives way to one with fewer', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub } = await start(repository, { limits: { sessions: 5 } })
+    const id = (index: number) => CONNECTION_A.slice(0, -1) + index
+    const join = async (index: number, organizationId: string) => {
+      const token = repository.allow(id(index), SECRET, { organizationId })
+      const running = connect(url, token, redis.url, { refusedRetryMs: 60_000 })
+      await until(() => running.connector.instances.length === 1, `connector ${index}`)
+      return running
+    }
+    const small = await join(0, 'small')
+    const large = [
+      await join(1, 'large'),
+      await join(2, 'large'),
+      await join(3, 'large'),
+      await join(4, 'large'),
+    ]
+    const newcomer = await join(5, 'newcomer')
+    const online = (all: (typeof small)[]) =>
+      all.filter(({ connector }) => connector.instances.length === 1).length
+    await until(() => online(large) === 3, 'one of the four gave way')
+    expect(online([small, newcomer])).toBe(2)
+    expect(hub.size).toBe(5)
+    const why = large.flatMap(({ log }) => log).filter((line) => line.includes('no room for more'))
+    expect(why.length).toBe(1)
+    // The one that gave way does not push anybody out when it returns.
+    const back = {
+      Authorization: `Bearer ${repository.allow(id(6), SECRET, { organizationId: 'large' })}`,
+    }
+    expect(await handshake(url, back)).toEqual({ status: 503, code: 'full' })
+  })
+
+  test('a refused connector says why, tries again and gets the next free place', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub } = await start(repository, { limits: { sessions: 1 } })
+    const first = connect(url, repository.allow(CONNECTION_A), redis.url)
+    await until(() => hub.size === 1, 'first connector')
+    const second = connect(url, repository.allow(CONNECTION_B), redis.url)
+    await until(() => second.log.some((line) => line.includes('no room for more')), 'the reason')
+    // The server asks for a minute, which is too long for a test.
+    const waiting = second.connector as unknown as {
+      timer: ReturnType<typeof setTimeout> | null
+      schedule(ms: number): void
+    }
+    first.connector.stop()
+    await until(() => hub.size === 0, 'a free place')
+    await until(() => waiting.timer !== null, 'the next attempt')
+    clearTimeout(waiting.timer as ReturnType<typeof setTimeout>)
+    waiting.timer = null
+    waiting.schedule(0)
+    await until(() => hub.isOnline(CONNECTION_B), 'second connector')
+  })
+
+  test('organizations the switch does not name take no place, however many there are', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub } = await start(repository, {
+      limits: { sessions: 1 },
+      isAllowed: (id) => id === CONNECTION_B,
+      clientAddress: () => crypto.randomUUID(),
+    })
+    const others = Array.from({ length: 100 }, (_, i) =>
+      repository.allow(CONNECTION_A.slice(0, -3) + String(100 + i))
+    )
+    const refused = Promise.all(
+      others.map((token) => handshake(url, { Authorization: `Bearer ${token}` }))
+    )
+    connect(url, repository.allow(CONNECTION_B), redis.url)
+    await until(() => hub.isOnline(CONNECTION_B), 'the named organization')
+    for (const { code } of await refused) expect(['not_available', 'busy']).toContain(code)
+    expect(hub.connectionIds).toEqual([CONNECTION_B])
+  })
+
+  test('a connector that lost its network gets its place back when there is no other', async () => {
+    const repository = new MemoryRepository()
+    const { url, hub } = await start(repository, { limits: { sessions: 1, probeMs: 50 } })
+    const authorized = { Authorization: `Bearer ${repository.allow(CONNECTION_A)}` }
+    const net = await import('node:net')
+    // Never answers a ping, like a socket whose other end is gone.
+    const gone = net.connect(Number(new URL(url).port), '127.0.0.1')
+    cleanup.push(() => gone.destroy())
+    gone.write(
+      `GET ${CONNECT_PATH} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+        `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n` +
+        `${HEADER_PROTOCOL}: 1\r\nAuthorization: ${authorized.Authorization}\r\n\r\n`
+    )
+    await until(() => hub.size === 1, 'the first socket')
+    const [old] = hub.all()
+    expect(await handshake(url, authorized)).toEqual({ status: 503, code: 'full' })
+    await Bun.sleep(60)
+    const redis = await redisServer()
+    connect(url, authorized.Authorization.slice(7), redis.url)
+    await until(() => hub.size === 1 && hub.all()[0] !== old, 'the new socket')
+    expect(old?.isOpen).toBe(false)
+  })
+
+  test('but one that answers keeps its place', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub } = await start(repository, { limits: { sessions: 1, probeMs: 20 } })
+    const token = repository.allow(CONNECTION_A)
+    connect(url, token, redis.url)
+    await until(() => hub.size === 1, 'online')
+    const [session] = hub.all()
+    for (let i = 0; i < 3; i += 1) {
+      expect((await handshake(url, { Authorization: `Bearer ${token}` })).code).toBe('full')
+      await Bun.sleep(40)
+    }
+    expect(session?.isOpen).toBe(true)
   })
 
   test('a token that is replaced during the login does not stay connected', async () => {
@@ -413,6 +535,33 @@ describe('Redis through the tunnel', () => {
     await expect(third.connect()).rejects.toThrow()
     expect(errors[0]).toMatchObject({ problem: 'connector_busy' })
     expect(errors[0]?.message).toContain('online, but all of its Redis connections are in use')
+  })
+
+  test('says that Durabull has no room, and serves a client whose stream gave way again', async () => {
+    const repository = new MemoryRepository()
+    const redis = await redisServer()
+    const { url, hub } = await start(repository, { limits: { streams: 1, idleMs: 50 } })
+    connect(url, repository.allow(CONNECTION_A), redis.url)
+    connect(url, repository.allow(CONNECTION_B), redis.url)
+    await until(() => hub.size === 2, 'online')
+    const first = client(hub)
+    await first.ping()
+    const refused = new Redis({
+      Connector: createIoRedisConnector(CONNECTION_B, hub),
+      lazyConnect: true,
+      retryStrategy: () => null,
+    })
+    const errors: Error[] = []
+    refused.on('error', (error) => errors.push(error))
+    await expect(refused.connect()).rejects.toThrow()
+    expect(errors[0]).toMatchObject({ problem: 'connector_busy' })
+    expect(errors[0]?.message).toContain('Durabull has no room')
+    await Bun.sleep(60)
+    first.on('error', () => first.disconnect())
+    expect(await client(hub, CONNECTION_B).ping()).toBe('PONG')
+    expect(hub.budget.streams.size).toBe(1)
+    await Bun.sleep(60)
+    expect(await client(hub).ping()).toBe('PONG')
   })
 
   test.each([

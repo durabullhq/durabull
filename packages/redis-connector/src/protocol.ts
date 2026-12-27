@@ -49,6 +49,7 @@ export const SocketClose = {
   ConnectionUnavailable: 4003,
   Replaced: 4008,
   Overloaded: 4009,
+  Full: 4010,
 } as const
 
 export interface Frame {

@@ -4,9 +4,22 @@ const MiB = 1024 * 1024
 
 /** The process has 512 MB for everything, so each of these is a hard stop. See docs/adr/0003. */
 export const CONNECTOR_LIMITS = {
-  sessions: 1_000,
+  /** When these are full, the organization with the most gives way, see fairShare. */
+  sessions: 400,
+  streams: 128,
+  /** So many of each an organization keeps whatever others have: one stream for pages and one for alerts. */
+  keptPerOrganization: 2,
   sessionsPerConnection: 4,
   streamsPerSession: 8,
+  /**
+   * When all streams are taken, one without a command gives way, the one that was idle for longest first.
+   * The next request opens it again. The time is for requests that send several commands.
+   */
+  idleMs: 500,
+  /** So does one whose command got no data for this long. */
+  stuckMs: 10_000,
+  /** How long a socket may take to answer a ping when the same connector asks for a new one. */
+  probeMs: 3_000,
   frameBytes: FRAME_HEADER_BYTES + MAX_PAYLOAD_BYTES,
   /** Commands waiting for credit; in total also what WebSockets have not sent yet. */
   unsentPerStream: 8 * MiB,
@@ -21,6 +34,11 @@ export const CONNECTOR_LIMITS = {
    * half a CPU cannot collect it as fast as a fast connector can send.
    */
   replyRate: { capacity: 16 * MiB, refillPerSecond: 32 * MiB },
+  /**
+   * After so much of it the engine is told to collect. By itself it waits until there is as much garbage as
+   * the application has live data, which does not fit.
+   */
+  collectAfter: 16 * MiB,
   /**
    * Replies above these sizes take turns, one at a time in the process, so that they cannot add up to
    * more than there is. Every stream may hold the first, as much as its window. Only what it holds beyond

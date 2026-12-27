@@ -32,6 +32,7 @@ function setup(
       return socket.result
     },
     getBufferedAmount: () => socket.buffered,
+    ping: () => 1,
     close: (code?: number) => void closes.push(code ?? 0),
     terminate: () => void closes.push(-1),
   }
@@ -529,6 +530,167 @@ describe('a hostile or broken Redis', () => {
     await tick()
     expect(waiting.errors[0]?.message).toContain('did not answer')
     expect(idle.stream.destroyed).toBe(false)
+  })
+})
+
+describe('when all streams are taken', () => {
+  /** Opens streams the way the hub does. */
+  function room(streams: number) {
+    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, streams })
+    const open = (organization: string) =>
+      budget.makeRoomForStream(organization) ? setup({}, budget, organization) : null
+    const take = (organization: string, count: number) =>
+      Array.from({ length: count }, () => {
+        const opened = open(organization)?.open()
+        if (!opened) throw new Error('No room')
+        opened.stream.write(PING)
+        return opened.stream
+      })
+    const ended = (all: TunnelStream[]) => all.filter(({ destroyed }) => destroyed).length
+    return { budget, open, take, ended }
+  }
+
+  /** Runs with the clock stopped, `ms` from now. */
+  function later(ms: number, run: () => void) {
+    const clock = Date.now
+    const now = clock() + ms
+    Date.now = () => now
+    try {
+      run()
+    } finally {
+      Date.now = clock
+    }
+  }
+
+  test('the organization with the most gives way, until both have the same', () => {
+    const { budget, open, take, ended } = room(10)
+    const small = take('small', 2)
+    const large = take('large', 8)
+    const newcomer = take('newcomer', 4)
+    expect(ended(large)).toBe(4)
+    expect(ended([...small, ...newcomer])).toBe(0)
+    // From here on they would only push each other out in turn.
+    expect(open('newcomer')).toBeNull()
+    expect(open('large')).toBeNull()
+    expect(budget.streams.size).toBe(10)
+  })
+
+  test('two working streams are never taken, whoever asks', () => {
+    const { open, take, ended } = room(10)
+    const all = Array.from({ length: 5 }, (_, i) => take(`organization ${i}`, 2)).flat()
+    expect(open('newcomer')).toBeNull()
+    expect(open('organization 0')).toBeNull()
+    expect(ended(all)).toBe(0)
+  })
+
+  /** Answers the command of `take`, so that the stream is idle. */
+  const answer = (stream: TunnelStream) => {
+    stream.resume()
+    stream.receive(Buffer.from('+PONG\r\n'))
+  }
+
+  test('one without a command gives way, the one idle for longest first', () => {
+    const { open, take, ended } = room(3)
+    const [first, second, third] = ['a', 'b', 'c'].flatMap((name) => take(name, 1)) as [
+      TunnelStream,
+      TunnelStream,
+      TunnelStream,
+    ]
+    later(1, () => answer(second))
+    later(2, () => answer(first))
+    later(CONNECTOR_LIMITS.idleMs, () => expect(open('newcomer')).toBeNull())
+    later(CONNECTOR_LIMITS.idleMs + 100, () => {
+      take('newcomer', 1)
+      expect(second.destroyed).toBe(true)
+      take('another', 1)
+      expect(first.destroyed).toBe(true)
+      expect(open('one more')).toBeNull()
+      expect(ended([third])).toBe(0)
+    })
+  })
+
+  test('and one that gets no answer for long, but the idle ones first', () => {
+    const { open, take } = room(2)
+    const [stuck, idle] = [take('stuck', 1)[0], take('idle', 1)[0]] as [TunnelStream, TunnelStream]
+    later(CONNECTOR_LIMITS.stuckMs - 1_000, () => answer(idle))
+    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
+      take('newcomer', 1)
+      expect(idle.destroyed).toBe(true)
+      expect(stuck.destroyed).toBe(false)
+      take('another', 1)
+      expect(stuck.destroyed).toBe(true)
+      expect(open('one more')).toBeNull()
+    })
+  })
+
+  test('but not for an organization that already has more', () => {
+    const { open, take, ended } = room(4)
+    const small = take('small', 1)
+    const large = take('large', 3)
+    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
+      expect(open('large')).not.toBeNull()
+      expect(ended(small)).toBe(0)
+      expect(ended(large)).toBe(1)
+    })
+  })
+
+  test('nor one whose data waits for this side', () => {
+    const budget = new TunnelBudget({
+      ...CONNECTOR_LIMITS,
+      streams: 1,
+      replyRate: { capacity: 1, refillPerSecond: 0 },
+    })
+    const { open, data } = setup({}, budget, 'waits')
+    const { stream } = open()
+    stream.resume()
+    stream.write(PING)
+    data(stream, `$60000\r\n${'x'.repeat(30_000)}`)
+    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
+      expect(budget.makeRoomForStream('newcomer')).toBe(false)
+      expect(stream.destroyed).toBe(false)
+    })
+    stream.destroy()
+  })
+})
+
+describe('garbage', () => {
+  function counting(collectAfter: number, more: Partial<ConnectorLimits> = {}) {
+    let collected = 0
+    const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, collectAfter, ...more }, () => {
+      collected += 1
+    })
+    return { ...setup({}, budget), collected: () => collected }
+  }
+
+  test('is collected after so much was delivered, and not for every page', async () => {
+    const { open, data, collected } = counting(100_000)
+    const { stream } = open()
+    stream.resume()
+    const load = async () => {
+      stream.write(PING)
+      data(stream, `$30000\r\n${'x'.repeat(30_000)}\r\n`)
+      await tick()
+    }
+    // One page is about 47,000: the string, and the smaller buffer it began in.
+    for (let i = 0; i < 2; i += 1) await load()
+    expect(collected()).toBe(0)
+    for (let i = 0; i < 4; i += 1) await load()
+    expect(collected()).toBe(2)
+  })
+
+  test('counts what is thrown away before anybody read it', async () => {
+    // Nothing is passed on, so only the end of the stream can count it.
+    const { open, data, collected } = counting(100_000, {
+      replyRate: { capacity: 0, refillPerSecond: 0 },
+    })
+    const { stream } = open()
+    stream.write(PING)
+    for (let i = 0; i < 4; i += 1) data(stream, 'x'.repeat(30_000))
+    await tick()
+    expect(collected()).toBe(0)
+    stream.destroy()
+    await tick()
+    expect(collected()).toBe(1)
   })
 })
 

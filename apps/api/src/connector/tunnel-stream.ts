@@ -42,6 +42,20 @@ export function busyError(): ConnectorError {
   )
 }
 
+export function fullError(): ConnectorError {
+  return new ConnectorError(
+    'connector_busy',
+    'Durabull has no room for another connection through a private Redis connector right now. Try again in a moment.'
+  )
+}
+
+function gaveWay(): ConnectorError {
+  return new ConnectorError(
+    'connector_busy',
+    'A connection through the private Redis connector was closed to make room for another one. Try again.'
+  )
+}
+
 export function pausedError(): ConnectorError {
   return new ConnectorError(
     'connector_limit',
@@ -99,6 +113,24 @@ function heaviest<T extends BudgetUser>(users: Iterable<T>, cost: (user: T) => n
   return most?.largest ?? null
 }
 
+/**
+ * Whose place a newcomer may take when a limit for the process is reached: that of the organizations with
+ * the most, as long as they still have more than the newcomer's afterwards. So nobody with few loses
+ * anything to somebody with more, and two that have the same do not push each other out in turn.
+ */
+export function fairShare(users: Iterable<{ owner: string }>, newcomer: string, kept: number) {
+  const counts = new Map<string, number>()
+  for (const { owner } of users) counts.set(owner, (counts.get(owner) ?? 0) + 1)
+  const own = counts.get(newcomer) ?? 0
+  const most = Math.max(0, ...counts.values())
+  const givesWay = most > Math.max(kept, own + 1)
+  const count = (user: { owner: string }) => counts.get(user.owner) ?? 0
+  return {
+    mayTakeFrom: (user: { owner: string }) => givesWay && count(user) === most,
+    hasAtLeastAsMany: (user: { owner: string }) => count(user) >= own,
+  }
+}
+
 interface Bucket {
   tokens: number
   at: number
@@ -147,8 +179,38 @@ export class TunnelBudget {
   private readonly servedAt = new Map<string, number>()
   private readonly turnAt = new Map<string, number>()
 
-  constructor(readonly limits: ConnectorLimits) {
+  private garbage = 0
+  private collecting = false
+
+  constructor(
+    readonly limits: ConnectorLimits,
+    private readonly collect: () => void = () => Bun.gc(true)
+  ) {
     this.delivery = { tokens: limits.replyRate.capacity, at: Date.now() }
+  }
+
+  /** Closes a stream if there is no place for one more. False when nobody has to give way. */
+  makeRoomForStream(owner: string): boolean {
+    if (this.streams.size < this.limits.streams) return true
+    const now = Date.now()
+    const { streams, limits } = this
+    const share = fairShare(streams, owner, limits.keptPerOrganization)
+    const tiers: Array<(stream: TunnelStream) => boolean> = [
+      (stream) => share.mayTakeFrom(stream) && stream.isIdle,
+      (stream) => share.mayTakeFrom(stream),
+      (stream) =>
+        share.hasAtLeastAsMany(stream) && stream.isIdle && stream.restsFor(limits.idleMs, now),
+      (stream) => share.hasAtLeastAsMany(stream) && stream.restsFor(limits.stuckMs, now),
+    ]
+    let victim: TunnelStream | undefined
+    for (const mayGo of tiers) {
+      for (const stream of streams) {
+        if (mayGo(stream) && (!victim || stream.lastProgress < victim.lastProgress)) victim = stream
+      }
+      if (victim) break
+    }
+    victim?.destroy(gaveWay())
+    return victim !== undefined
   }
 
   /** Whether a stream may pass on its next piece. If not, it is called again. */
@@ -169,6 +231,20 @@ export class TunnelBudget {
   /** Can go below zero, and the next one waits for longer. */
   spendDelivery(cost: number): void {
     this.delivery.tokens -= cost
+    this.discard(cost)
+  }
+
+  /** Memory that is garbage now or soon. */
+  discard(bytes: number): void {
+    this.garbage += bytes
+    if (this.collecting || this.garbage < this.limits.collectAfter) return
+    this.collecting = true
+    // Not here, where the last pieces are still in use.
+    setImmediate(() => {
+      this.collecting = false
+      this.garbage = 0
+      this.collect()
+    })
   }
 
   /** Serves waiting streams, the organization served longest ago first. */
@@ -408,7 +484,7 @@ export class TunnelStream extends Duplex {
   private pendingWrites = 0
   private remoteClosed = false
   private timer: ReturnType<typeof setTimeout> | null = null
-  private lastProgress = Date.now()
+  lastProgress = Date.now()
 
   private readonly commands: RespScanner
   private readonly replies: RespScanner
@@ -506,6 +582,16 @@ export class TunnelStream extends Duplex {
   /** Whether the reply arrives too slowly, and not because of this side. */
   isBehind(now: number): boolean {
     return this.queue.length === 0 && this.outstanding > 0 && now > this.dueAt
+  }
+
+  /** Whether no command is on its way or unanswered. */
+  get isIdle(): boolean {
+    return !this.connecting && this.outstanding === 0 && this.pendingWrites === 0
+  }
+
+  /** Whether nothing has moved for so long, and not because of this side. */
+  restsFor(ms: number, now: number): boolean {
+    return !this.connecting && this.queue.length === 0 && now - this.lastProgress >= ms
   }
 
   /** True when the data completed an answer to a command at once. */
@@ -751,6 +837,7 @@ export class TunnelStream extends Duplex {
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
     this.connecting = false
     const { lostCommands } = this
+    this.budget.discard(this.heldCost)
     this.partial = null
     this.queue = []
     if (error instanceof StreamAbortError) {

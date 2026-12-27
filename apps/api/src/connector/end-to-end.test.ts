@@ -24,7 +24,7 @@ import { createApiApp } from '../app'
 import { __alertMonitorTestUtils } from '../lib/alert-monitor'
 import { resetAuthlessStateForTests } from '../lib/authless'
 import { waitForQueueDiscovery } from '../lib/queue-discovery'
-import { getQueue } from '../lib/redis'
+import { getQueue, getRedis } from '../lib/redis'
 import { connectorHub } from './hub'
 import { ConnectorSession } from './session'
 import {
@@ -191,11 +191,41 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
     await queue.resume()
   })
 
+  it('is there again seconds after Durabull has room, however often it had none', async () => {
+    const { limits } = connectorHub.budget
+    const { streams, idleMs, stuckMs } = limits
+    const clock = Date.now
+    let ahead = 0
+    Date.now = () => clock() + ahead
+    const connect = () => getRedis(id, CONNECTOR_REDIS_URL, undefined, undefined, { cache: false })
+    try {
+      const never = Number.POSITIVE_INFINITY
+      Object.assign(limits, { streams: 0, idleMs: never, stuckMs: never })
+      for (let i = 0; i < 4; i += 1) {
+        await expect(connect()).rejects.toMatchObject({ problem: 'connector_busy' })
+        ahead += 5_001
+      }
+      Object.assign(limits, { streams, idleMs, stuckMs })
+      const redis = await connect()
+      expect(await redis.ping()).toBe('PONG')
+      redis.disconnect()
+    } finally {
+      Object.assign(limits, { streams, idleMs, stuckMs })
+      Date.now = clock
+    }
+  }, 15_000)
+
   it('checks alert rules while a large page of the same connection waits for its turn', async () => {
     const { budget } = connectorHub
     const { patienceMs } = budget.limits
     budget.limits.patienceMs = 60_000
-    const socket = { sendBinary: () => 1, getBufferedAmount: () => 0, close() {}, terminate() {} }
+    const socket = {
+      sendBinary: () => 1,
+      getBufferedAmount: () => 0,
+      ping: () => 1,
+      close() {},
+      terminate() {},
+    }
     const other = new ConnectorSession('other', 'hash', '1.0.0', socket, budget, 'other')
     await queue.pause()
     const jobs = await queue.addBulk(
