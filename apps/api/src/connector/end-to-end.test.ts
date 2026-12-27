@@ -8,16 +8,25 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { closeDb, redisConnectorRepository } from '@durabull/dal'
+import {
+  alertCheckCursorRepository,
+  alertRuleRepository,
+  closeDb,
+  redisConnectionRepository,
+  redisConnectorRepository,
+} from '@durabull/dal'
 import { env } from '@durabull/env'
+import { encodeFrame, FrameType } from '@durabull/redis-connector/protocol'
 import { CONNECTOR_REDIS_URL } from '@durabull/utils/connector-url'
 import { Queue, QueueEvents, Worker } from 'bullmq'
 import { Redis } from 'ioredis'
 import { createApiApp } from '../app'
+import { __alertMonitorTestUtils } from '../lib/alert-monitor'
 import { resetAuthlessStateForTests } from '../lib/authless'
 import { waitForQueueDiscovery } from '../lib/queue-discovery'
 import { getQueue } from '../lib/redis'
 import { connectorHub } from './hub'
+import { ConnectorSession } from './session'
 import {
   type RunningConnector,
   type RunningGateway,
@@ -181,6 +190,67 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
     await job.remove()
     await queue.resume()
   })
+
+  it('checks alert rules while a large page of the same connection waits for its turn', async () => {
+    const { budget } = connectorHub
+    const { patienceMs } = budget.limits
+    budget.limits.patienceMs = 60_000
+    const socket = { sendBinary: () => 1, getBufferedAmount: () => 0, close() {}, terminate() {} }
+    const other = new ConnectorSession('other', 'hash', '1.0.0', socket, budget, 'other')
+    await queue.pause()
+    const jobs = await queue.addBulk(
+      Array.from({ length: 6 }, () => ({ name: 'large', data: { text: 'x'.repeat(500_000) } }))
+    )
+    try {
+      // Another organization has the turn and does not finish.
+      const stalled = other.openStream()
+      stalled.on('error', () => {})
+      stalled.resume()
+      other.receive(encodeFrame(FrameType.Opened, stalled.id))
+      stalled.write('*1\r\n$4\r\nPING\r\n')
+      other.receive(encodeFrame(FrameType.Data, stalled.id, Buffer.from('$9000000\r\n')))
+      for (let i = 0; i < 16; i += 1) {
+        other.receive(encodeFrame(FrameType.Data, stalled.id, Buffer.alloc(30_000, 'x')))
+        await Bun.sleep(1)
+      }
+      await until(() => budget.hasTurn(stalled), 'the turn of the other')
+
+      let shown = false
+      const page = call('GET', `/c/${id}/queues/${QUEUE}/jobs?status=paused`).then((result) => {
+        shown = true
+        return result
+      })
+      const waits = () =>
+        [...budget.streams].some((stream) => stream !== stalled && stream.repliesCost > 1_000_000)
+      await until(waits, 'the page to wait')
+
+      const connection = await redisConnectionRepository.findByIdUnsafe(id)
+      const rule = await alertRuleRepository.create({
+        organizationId: connection?.organizationId as string,
+        connectionId: id,
+        queueName: QUEUE,
+        name: 'Failures',
+        type: 'failure_threshold',
+        config: { count: 5, windowMinutes: 5 },
+        cooldownMinutes: 30,
+      })
+      const started = Date.now()
+      await __alertMonitorTestUtils.processConnection(id, [rule], { collectRedisHealth: true })
+      expect(Date.now() - started).toBeLessThan(5_000)
+      const checked = await alertCheckCursorRepository.findByConnection(id)
+      expect(checked.map(({ queueName }) => queueName)).toContain(QUEUE)
+      expect(checked).toHaveLength(2)
+      expect(shown).toBe(false)
+
+      stalled.destroy()
+      expect((await page).jobs.length).toBeGreaterThanOrEqual(jobs.length)
+    } finally {
+      budget.limits.patienceMs = patienceMs
+      other.close(1000)
+      for (const job of jobs) await job.remove()
+      await queue.resume()
+    }
+  }, 40_000)
 
   it.each([
     'tunnel',

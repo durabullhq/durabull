@@ -36,7 +36,7 @@ import {
   syncLinearIssuesForResolvedEvents,
 } from './alert-resolution'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
-import { toRedisConnectionOptions } from './connection-options'
+import { type RedisConnectionOptions, toRedisConnectionOptions } from './connection-options'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
 import {
   buildRedisHealthSnapshot,
@@ -286,6 +286,10 @@ async function loadDiscoveredQueueNames(connectionId: string): Promise<string[]>
 /** Unreachable tenant Redis is expected; its message names the cause without a stack trace. */
 function describeMonitorError(error: unknown): unknown {
   return error instanceof RedisUnavailableError ? error.message : error
+}
+
+function alertRedisOptions(connection: RedisConnection): RedisConnectionOptions {
+  return { ...toRedisConnectionOptions(connection.allowSelfSignedCerts), background: true }
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -648,7 +652,7 @@ async function processConnection(
         connection.url,
         queueName,
         connection.prefix,
-        toRedisConnectionOptions(connection.allowSelfSignedCerts)
+        alertRedisOptions(connection)
       )
 
       let cursorRow = cursorMap.get(queueName) as MonitorCursorRow | undefined
@@ -898,7 +902,7 @@ async function processRedisHealthRules(
       connection.id,
       connection.url,
       connection.name,
-      toRedisConnectionOptions(connection.allowSelfSignedCerts),
+      alertRedisOptions(connection),
       { cache: options.shareClient === true }
     )
     const observationToken = randomUUID()
@@ -1421,7 +1425,7 @@ async function autoResolveCompletedJobEvents(
       connection.url,
       event.queueName,
       connection.prefix,
-      toRedisConnectionOptions(connection.allowSelfSignedCerts)
+      alertRedisOptions(connection)
     )
 
     const state = await queue.getJobState(jobId)

@@ -325,13 +325,15 @@ connectorHub.onOnline((connectionId) => {
   }
 })
 
-/** Backoff key shared by every client and queue for one connection. */
+/** Key of the shared client, and of the backoff of every client and queue for one connection. */
 function redisFailureKey(
   connectionId: string,
   connectionUrl: string,
   options?: RedisConnectionOptions
 ): string {
-  return JSON.stringify([connectionId, connectionUrl, options?.allowSelfSignedCerts ?? false])
+  const key = [connectionId, connectionUrl, options?.allowSelfSignedCerts ?? false]
+  const separate = options?.background && isConnectorRedisUrl(connectionUrl)
+  return JSON.stringify(separate ? [...key, 'background'] : key)
 }
 
 function assertNotBackingOff(
@@ -636,16 +638,10 @@ export async function getQueue(
   prefix = 'bull',
   options?: RedisConnectionOptions
 ): Promise<Queue> {
-  const cacheKey = JSON.stringify([
-    connectionId,
-    connectionUrl,
-    prefix,
-    name,
-    options?.allowSelfSignedCerts ?? false,
-  ])
+  const connectionKey = redisFailureKey(connectionId, connectionUrl, options)
+  const cacheKey = JSON.stringify([connectionKey, prefix, name])
 
   if (isConnectorRedisUrl(connectionUrl)) await assertConnectorOnline(connectionId, undefined)
-  const connectionKey = redisFailureKey(connectionId, connectionUrl, options)
   const client = redisConnections.get(connectionKey)
   if (client?.redis.status === 'end') handleRedisClientEnd(connectionKey, client.redis)
 
