@@ -39,6 +39,7 @@ import {
   areSuggestedAlertsDismissed,
   buildSuggestedAlerts,
   type SuggestedAlert,
+  type SuggestedAlertFacts,
   setSuggestedAlertsDismissed,
 } from '@/lib/suggested-alerts'
 import { cn } from '@/lib/utils'
@@ -77,7 +78,7 @@ export function SuggestedAlerts({
   const [wasReady, setWasReady] = useState(ready)
   // Once the user has started, the offer stays although the first created rule ends "no rules".
   const [engaged, setEngaged] = useState(false)
-  const [isRunning, setIsRunning] = useState(false)
+  const isRunning = useRef(false)
   // Not offered again before the reloaded rule list shows what was just created.
   const [finished, setFinished] = useState(false)
   const titleId = useId()
@@ -172,7 +173,7 @@ export function SuggestedAlerts({
       placement={placement}
       onRunningChange={(running) => {
         if (running) setEngaged(true)
-        setIsRunning(running)
+        isRunning.current = running
       }}
       onNotNow={dismiss}
       onFinished={finish}
@@ -208,7 +209,7 @@ export function SuggestedAlerts({
         open={engaged}
         onOpenChange={(open) => {
           // Closing half way would hide which alerts were turned on.
-          if (open || isRunning) return
+          if (open || isRunning.current) return
           // Some were turned on: the offer is over. Otherwise it waits on the page.
           if (hasNoRules) setEngaged(false)
           else finish()
@@ -414,6 +415,24 @@ function describeResult(suggestions: SuggestedAlert[], outcomes: ReadonlyMap<str
   return { on: recipients.length, description: messages.join(' ') }
 }
 
+function WhatWasNotChecked({ facts }: { facts: SuggestedAlertFacts }) {
+  return (
+    <>
+      {facts.problem ? (
+        <p className="text-[13px] leading-5">
+          Not everything could be checked. {facts.problem} Rules may need it as well.
+        </p>
+      ) : null}
+      {facts.hasSchedules === null ? (
+        <p className="text-xs leading-5 text-muted-foreground">
+          Whether this connection has scheduled jobs could not be checked. If it has, add a rule for
+          missed schedules on the Rules page.
+        </p>
+      ) : null}
+    </>
+  )
+}
+
 function SuggestedAlertsForm({
   orgSlug,
   connectionId,
@@ -452,7 +471,7 @@ function SuggestedAlertsForm({
     )
   }
 
-  const facts = factsQuery.data ?? {
+  const facts: SuggestedAlertFacts = factsQuery.data ?? {
     hasSchedules: null,
     mostWaiting: null,
     mostFailuresLastHour: null,
@@ -625,17 +644,7 @@ function SuggestedAlertsForm({
           )
         })}
       </fieldset>
-      {facts.problem ? (
-        <p className="text-[13px] leading-5">
-          Not everything could be checked. {facts.problem} Rules may need it as well.
-        </p>
-      ) : null}
-      {facts.hasSchedules === null ? (
-        <p className="text-xs leading-5 text-muted-foreground">
-          Whether this connection has scheduled jobs could not be checked. If it has, add a rule for
-          missed schedules on the Rules page.
-        </p>
-      ) : null}
+      <WhatWasNotChecked facts={facts} />
 
       <div className="space-y-1.5" hidden={room === 0}>
         {recipients.length > 1 ? (

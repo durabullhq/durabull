@@ -28,6 +28,8 @@ export interface SuggestedAlertFacts {
   mostFailuresLastHour: number | null
   /** Projected from the failed jobs that Redis still has. */
   failuresEstimated: boolean
+  /** The permission that Redis refused, for users to read. */
+  problem?: string | null
 }
 
 // What the server accepts.
