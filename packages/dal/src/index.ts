@@ -175,6 +175,8 @@ export type {
   NewOrganization,
   Organization,
 } from './db/schemas/organization/types'
+export { queueHistory } from './db/schemas/queue-history/schema'
+export type { NewQueueHistoryRow, QueueHistoryRow } from './db/schemas/queue-history/types'
 export {
   type ConnectionEnvironment,
   connectionEnvironments,
@@ -220,6 +222,7 @@ export * as userSchema from './db/schemas/user/schema'
 // User schema exports
 export { user } from './db/schemas/user/schema'
 export type { NewUser, User } from './db/schemas/user/types'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './db/schemas/weekly-email/schema'
 export {
   assertSecretEncryptionKeyConfigured,
   decryptSecret,
@@ -263,6 +266,19 @@ export { linearJobIssueRepository } from './repositories/linear-job-issue'
 export { linearOauthStateRepository } from './repositories/linear-oauth-state'
 export { mcpPolicyRepository } from './repositories/mcp-policy'
 export { pendingWorkRepository } from './repositories/pending-work'
+export {
+  decodeQueueHistoryEntry,
+  encodeQueueHistoryEntry,
+  QUEUE_HISTORY_ROLLUP_MINUTES,
+  QUEUE_HISTORY_SAMPLE_MINUTES,
+  type QueueHistoryEntry,
+  type QueueHistoryGap,
+  type QueueHistoryPointRow,
+  type QueueHistoryTotalsRow,
+  queueHistoryKey,
+  queueHistoryRepository,
+  queueHistorySource,
+} from './repositories/queue-history'
 // Repositories
 export { redisConnectionRepository } from './repositories/redis-connection'
 export { redisDiscoveredQueueRepository } from './repositories/redis-discovered-queue'
@@ -292,3 +308,9 @@ export {
 export { hashSlackOauthState, slackOauthStateRepository } from './repositories/slack-oauth-state'
 export { telemetryInstallationRepository } from './repositories/telemetry-installation'
 export { userSettingsRepository } from './repositories/user-settings'
+export {
+  type WeeklyConnectionPeriod,
+  type WeeklyConnectionStats,
+  type WeeklyEmailOrganization,
+  weeklyEmailRepository,
+} from './repositories/weekly-email'

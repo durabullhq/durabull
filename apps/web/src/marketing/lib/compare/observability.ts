@@ -118,7 +118,7 @@ export const observabilityCompetitors: Competitor[] = [
     rows: [
       {
         feature: 'Charts',
-        durabull: 'Throughput charts (need worker metrics enabled)',
+        durabull: 'Recorded backlog and throughput history; per-minute charts need worker metrics',
         competitor: 'PromQL dashboards',
       },
       {

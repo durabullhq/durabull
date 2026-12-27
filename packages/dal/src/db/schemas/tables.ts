@@ -37,6 +37,7 @@ export {
 export { oauthAccessToken, oauthApplication, oauthConsent } from './oauth-mcp/schema'
 // Organization schema tables
 export { invitation, member, organization } from './organization/schema'
+export { queueHistory } from './queue-history/schema'
 // Redis Connection schema tables
 export { connectionEnvironments, redisConnection } from './redis-connection/schema'
 export { redisDiscoveredQueue } from './redis-discovered-queue/schema'
@@ -50,3 +51,4 @@ export { telemetryInstallation } from './telemetry-installation/schema'
 export { user } from './user/schema'
 // User settings schema tables
 export { userSettings } from './user-settings/schema'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './weekly-email/schema'

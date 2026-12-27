@@ -223,6 +223,8 @@ interface LegendEntry {
   value?: string
   /** Recharts legend type; `none` marks a series that opted out of the legend. */
   type?: string
+  /** Props of the series. */
+  payload?: { strokeDasharray?: string | number }
 }
 
 interface ChartLegendContentProps extends React.ComponentProps<'div'> {
@@ -248,16 +250,29 @@ const ChartLegendContent = React.forwardRef<HTMLDivElement, ChartLegendContentPr
         {items.map((item) => {
           const configKey = item.dataKey ?? item.value ?? ''
           const itemConfig = config[configKey]
+          const color = item.color ?? `var(--color-${configKey})`
+          const dashes = item.payload?.strokeDasharray
 
           return (
             <div
               key={configKey}
               className="flex items-center gap-1.5 text-[11px] leading-4 text-muted-foreground"
             >
-              {hideIcon ? null : (
+              {hideIcon ? null : dashes ? (
+                <svg width={18} height={8} className="shrink-0" aria-hidden="true">
+                  <line
+                    x2={18}
+                    y1={4}
+                    y2={4}
+                    stroke={color}
+                    strokeWidth={2}
+                    strokeDasharray={dashes}
+                  />
+                </svg>
+              ) : (
                 <span
                   className="h-2 w-2 shrink-0 rounded-[2px]"
-                  style={{ backgroundColor: item.color ?? `var(--color-${configKey})` }}
+                  style={{ backgroundColor: color }}
                   aria-hidden
                 />
               )}

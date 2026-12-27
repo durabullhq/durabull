@@ -26,7 +26,7 @@ import {
   getValidLinearAccessToken,
 } from '../lib/linear-oauth'
 import { queueSlackMessageSync } from '../lib/slack/alerts'
-import { requireOrganization } from '../middleware/auth'
+import { requireOrganization, resolveActiveOrganization } from '../middleware/auth'
 import { isOrgAdmin, isUserOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 
 const linearDefaultsSchema = z.object({
@@ -271,6 +271,13 @@ const app = new Hono()
       if (!oauthState) {
         return c.json({ error: 'Linear OAuth state is invalid or expired.' }, 400)
       }
+      // Whoever started this can have been removed since.
+      const { refusal } = await resolveActiveOrganization(
+        c,
+        oauthState.userId,
+        oauthState.organizationId
+      )
+      if (refusal) return redirectToSettings(c, { linear: 'error', message: refusal.message })
       // Roles can change while the Linear consent screen is open.
       if (!(await isUserOrgAdmin(oauthState.organizationId, oauthState.userId))) {
         return redirectToSettings(c, { linear: 'error', message: LINEAR_ADMIN_ONLY_MESSAGE })
