@@ -1,4 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +23,8 @@ import {
   eq,
   getDb,
   invitation,
+  linearIntegrationRepository,
+  linearOauthStateRepository,
   mcpAuditEvent,
   mcpPolicyRepository,
   member,
@@ -237,6 +249,7 @@ describe('what is recorded', () => {
       'ALL /mcp',
       'POST /api/telemetry/collect',
       'POST /api/telemetry/events',
+      'POST /api/email/unsubscribe',
       'POST /api/billing/webhook',
       'POST /api/slack/events',
       'POST /api/slack/commands',
@@ -507,6 +520,62 @@ describe('what is recorded', () => {
     ])
   })
 
+  describe('when Linear sends the browser back', () => {
+    const realFetch = globalThis.fetch
+    beforeEach(async () => {
+      mutableEnv.LINEAR_OAUTH_CLIENT_ID = 'client'
+      mutableEnv.LINEAR_OAUTH_CLIENT_SECRET = 'secret'
+      globalThis.fetch = (async (input: string | URL | Request) =>
+        Response.json(
+          String(input).includes('/oauth/')
+            ? {
+                access_token: 'lin-token',
+                refresh_token: 'lin-refresh',
+                token_type: 'Bearer',
+                expires_in: 3600,
+                scope: 'read',
+              }
+            : {
+                data: {
+                  viewer: { id: 'v', name: 'V' },
+                  organization: { id: 'o', name: 'Acme Linear' },
+                },
+              }
+        )) as typeof fetch
+      await linearOauthStateRepository.create({
+        organizationId: ORG,
+        userId: userIds.owner,
+        state: 'linear-state',
+        redirectUri: 'https://app.example.com/callback',
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+    })
+    afterEach(async () => {
+      globalThis.fetch = realFetch
+      await linearIntegrationRepository.delete(ORG)
+    })
+    const finish = (as: string) =>
+      call(as, 'GET', '/api/alerts/integrations/linear/callback?code=c&state=linear-state')
+
+    it('names who started it, also without a session', async () => {
+      expect((await finish('nobody')).headers.get('location')).toContain('linear=connected')
+      expect(await stored()).toMatchObject([
+        {
+          action: 'integration.linear_connected',
+          actorId: userIds.owner,
+          actorName: 'owner',
+          targetName: 'Acme Linear',
+        },
+      ])
+    })
+
+    it('neither connects nor blames somebody else who is signed in', async () => {
+      expect((await finish('viewer')).headers.get('location')).toContain('linear=error')
+      expect(await linearIntegrationRepository.findByOrganization(ORG)).toBeNull()
+      expect(await stored()).toEqual([])
+    })
+  })
+
   it('covers service accounts without their token', async () => {
     const created = await call('owner', 'POST', '/api/service-accounts', {
       name: 'CI bot',
@@ -553,6 +622,67 @@ describe('what is recorded', () => {
     ])
     expect(rows[1].detail).toEqual({ changed: ['config'] })
     expect(await alertRuleRepository.countByConnection(connectionId, ORG)).toBe(0)
+  })
+
+  it('records a suggested rule once, not the retry that finds it', async () => {
+    const rule = {
+      name: 'Workers are gone',
+      type: 'workers_missing',
+      queueFilterMode: 'exclude',
+      config: { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+      notificationChannels: [],
+      onlyIfMissing: true,
+    }
+    const statuses = []
+    for (const _ of [1, 2]) {
+      const path = `/api/c/${connectionId}/alerts/rules`
+      statuses.push((await call('member', 'POST', path, rule)).status)
+    }
+    expect(statuses).toEqual([201, 200])
+    expect(await stored()).toMatchObject([
+      { action: 'alert.rule_created', outcome: 'success', targetName: 'Workers are gone' },
+    ])
+  })
+
+  it('covers PagerDuty destinations without their integration key', async () => {
+    const destinations = '/api/alerts/destinations'
+    const rules = `/api/c/${connectionId}/alerts/rules`
+    const [first, second] = ['a1B2'.repeat(8), 'c3D4'.repeat(8)]
+    const created = await call('owner', 'POST', destinations, {
+      type: 'pagerduty',
+      name: 'On call',
+      routingKey: first,
+      config: { region: 'eu' },
+    })
+    expect(created.status).toBe(201)
+    const destinationId = created.body.destination.id
+    const change = { name: 'On call', routingKey: second, config: { region: 'eu' } }
+    const path = `${destinations}/${destinationId}`
+    expect((await call('owner', 'PATCH', path, change)).status).toBe(200)
+    expect((await call('member', 'PATCH', path, { routingKey: first })).status).toBe(403)
+
+    const rule = {
+      name: 'Workers',
+      type: 'workers_missing',
+      config: { onlyWhenWaiting: true, missingMinutes: 5, minWorkers: 1 },
+    }
+    const { id } = (await call('member', 'POST', rules, { ...rule, notificationChannels: [] })).body
+      .rule
+    const routed = { ...rule, notificationChannels: [{ type: 'destination', destinationId }] }
+    // The second time nothing changes, although the server notes when the channel was added.
+    for (const _ of [1, 2]) {
+      expect((await call('member', 'PATCH', `${rules}/${id}`, routed)).status).toBe(200)
+    }
+    const rows = await stored()
+    expect(rows.map(({ action, outcome, detail }) => [action, outcome, detail])).toEqual([
+      ['alert.destination_created', 'success', null],
+      ['alert.destination_updated', 'success', { changed: ['routingKey'] }],
+      ['alert.destination_updated', 'refused', null],
+      ['alert.rule_created', 'success', null],
+      ['alert.rule_updated', 'success', { changed: ['notificationChannels'] }],
+      ['alert.rule_updated', 'success', null],
+    ])
+    for (const key of [first, second]) expect(JSON.stringify(rows)).not.toContain(key.slice(-4))
   })
 
   it('names no setting when a rule is saved without a change', async () => {
@@ -1231,7 +1361,7 @@ describe('the recorder under load', () => {
         queueName: long,
         targetId: long,
         targetName: long,
-        detail: { from: long, to: long, changed: many, statuses: many, failed: 3 },
+        detail: { from: long, to: long, changed: many, statuses: many, failed: 3, unfinished: 4 },
       })
     )
     mcpCall({
@@ -1244,7 +1374,7 @@ describe('the recorder under load', () => {
     })
     await drainBackgroundTasks()
     const [row] = await stored()
-    expect(row.detail).toMatchObject({ failed: 3 })
+    expect(row.detail).toMatchObject({ failed: 3, unfinished: 4 })
     expect(Buffer.byteLength(JSON.stringify(row))).toBeLessThan(4_500)
     const [audit] = await (await getDb()).select().from(mcpAuditEvent)
     expect(Buffer.byteLength(JSON.stringify(audit))).toBeLessThan(4_500)

@@ -25,6 +25,7 @@ export interface CloudPlan {
     mcpWrites: boolean
     webhookAlerts: boolean
     linearAlerts: boolean
+    pagerDutyAlerts: boolean
     slackApp: boolean
     viewerRole: boolean
     activityLog: boolean
@@ -54,6 +55,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: false,
       webhookAlerts: false,
       linearAlerts: false,
+      pagerDutyAlerts: false,
       slackApp: false,
       viewerRole: false,
       activityLog: false,
@@ -80,6 +82,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: true,
       webhookAlerts: true,
       linearAlerts: true,
+      pagerDutyAlerts: true,
       slackApp: true,
       viewerRole: false,
       activityLog: false,
@@ -107,6 +110,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: true,
       webhookAlerts: true,
       linearAlerts: true,
+      pagerDutyAlerts: true,
       slackApp: true,
       viewerRole: true,
       activityLog: true,
@@ -133,6 +137,7 @@ export const CLOUD_PLANS: CloudPlan[] = [
       mcpWrites: true,
       webhookAlerts: true,
       linearAlerts: true,
+      pagerDutyAlerts: true,
       slackApp: true,
       viewerRole: true,
       activityLog: true,

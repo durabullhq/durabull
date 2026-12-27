@@ -127,6 +127,7 @@ function cleanDetail(
     to: text(detail?.to),
     statuses: list(detail?.statuses),
     failed: typeof detail?.failed === 'number' ? detail.failed : undefined,
+    unfinished: typeof detail?.unfinished === 'number' ? detail.unfinished : undefined,
   }
   const kept = Object.entries(cleaned).filter(([, value]) => value !== undefined)
   return kept.length > 0 ? (Object.fromEntries(kept) as ActivityDetail) : null

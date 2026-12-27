@@ -33,7 +33,8 @@ and the item. A bulk action is one entry with the number of jobs.
 An action that was refused or failed is worded as an attempt, for example **Tried to pause queue**, on the
 page and in the export. **Refused** means that the person's role did not allow it. Over MCP it can also
 mean that the token or the plan did not; a plan limit in the app is not recorded. **Failed** means that at
-least part of it was tried and did not work.
+least part of it did not work or was not finished. Jobs counted as **not finished** were not tried in time,
+or Redis gave no answer about them, so some of those may have worked.
 
 Reading data is not recorded, except opening a connection together with its Redis URL: that is listed at
 most once every ten minutes per person and connection.

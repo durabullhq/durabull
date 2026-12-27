@@ -6,6 +6,7 @@ import { requireFeature } from '../billing/entitlements'
 import { buildQueueAddOptions, jobOptionsSchema } from '../lib/job-options'
 import { getQueueFromContext } from '../lib/queue-context'
 import type { getQueue } from '../lib/redis'
+import failedJobGroupRoutes from './failed-job-groups'
 import jobDependencyRoutes from './job-dependencies'
 import jobMutationRoutes from './job-mutations'
 
@@ -106,6 +107,7 @@ async function removeJobWithRetries(
 
 const app = new Hono()
   .route('/', jobDependencyRoutes)
+  .route('/', failedJobGroupRoutes)
   // List jobs in a queue
   .get('/:queueName/jobs', async (c) => {
     const queueName = c.req.param('queueName')

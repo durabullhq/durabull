@@ -20,6 +20,8 @@ export interface ActivityDetail {
   statuses?: string[]
   /** How many items of a bulk action did not work. */
   failed?: number
+  /** How many were not tried in time, or got no answer, so they may or may not have worked. */
+  unfinished?: number
 }
 
 /**

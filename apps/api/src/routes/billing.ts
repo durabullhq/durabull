@@ -16,10 +16,10 @@ import { recordBillingEvent } from '../billing/analytics'
 import {
   CheckoutRefusedError,
   cancelCheckoutAttempt,
+  canStartTrial,
   confirmCheckoutReturn,
   createPortalSession,
   listInvoices,
-  MAX_TRIALS_PER_USER,
   startCheckout,
 } from '../billing/checkout'
 import { getBillingConfig, isBillingEnabled, TRIAL_PERIOD_DAYS } from '../billing/config'
@@ -168,6 +168,15 @@ const app = new Hono()
       billingRepository.listSuspensions(organizationId),
       user ? billingRepository.findMembership(organizationId, user.id) : null,
     ])
+    const canManageBilling = isOwnerRole(membership?.role)
+    // Asked only for owners on Free, so other pages do not pay for the extra queries.
+    const trialOffered =
+      user !== null &&
+      user !== undefined &&
+      canManageBilling &&
+      entitlement.planCode === 'free' &&
+      !subscription &&
+      (await canStartTrial(organizationId, user))
     return c.json({
       enabled: true as const,
       enforced: entitlement.enforced,
@@ -191,7 +200,9 @@ const app = new Hono()
       subscription: serializeSubscription(subscription),
       graceExpiresAt: serializeDate(entitlement.graceExpiresAt),
       capacityAdjustmentExpiresAt: serializeDate(entitlement.capacityAdjustmentExpiresAt),
-      canManageBilling: isOwnerRole(membership?.role),
+      canManageBilling,
+      /** Length of the free trial this person can start now, or null. */
+      trialOfferDays: trialOffered ? TRIAL_PERIOD_DAYS : null,
     })
   })
 
@@ -318,13 +329,9 @@ const app = new Hono()
 
     const canManageBilling = isOwnerRole(membership?.role)
     const trialEligible =
-      config.trialsEnabled &&
-      !account?.trialConsumedAt &&
-      !subscription &&
-      // Checkout refuses trials for unverified emails, so do not offer one.
-      (user?.emailVerified
-        ? (await billingRepository.countTrialsStartedByUser(user.id)) < MAX_TRIALS_PER_USER
-        : false)
+      user && !subscription && !account?.trialConsumedAt
+        ? await canStartTrial(organizationId, user)
+        : false
 
     return c.json({
       enabled: true as const,

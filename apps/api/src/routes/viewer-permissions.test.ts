@@ -88,6 +88,7 @@ const REFUSED_TO_VIEWERS = [
   'POST /api/c/:connectionId/queues/:queueName/jobs/:jobId/data',
   'POST /api/c/:connectionId/queues/:queueName/jobs/:jobId/retry',
   'POST /api/c/:connectionId/queues/:queueName/jobs/retry',
+  'POST /api/c/:connectionId/queues/:queueName/failed-groups/retry',
   'POST /api/c/:connectionId/queues/:queueName/jobs/remove',
   'POST /api/c/:connectionId/queues/:queueName/jobs/invoke',
   'POST /api/c/:connectionId/queues/:queueName/jobs',
@@ -100,6 +101,7 @@ const REFUSED_TO_VIEWERS = [
 /** Open to viewers, see `OPEN_TO_VIEWERS` for why. */
 const OPEN = [
   'PUT /api/user-settings',
+  'PUT /api/user-settings/weekly-email',
   'POST /api/c/:connectionId/queues/discovery',
   'POST /api/billing/events/upgrade-prompt',
 ]
@@ -110,6 +112,8 @@ const OTHER_AUTHENTICATION = [
   'POST /api/telemetry/collect',
   'POST /api/telemetry/events',
   'ALL /ingest/*',
+  // Signed by Durabull: the link in a weekly summary email.
+  'POST /api/email/unsubscribe',
   // Signed by Stripe and Slack. Slack actions check the member's role themselves.
   'POST /api/billing/webhook',
   'POST /api/slack/events',
@@ -139,6 +143,7 @@ const MIDDLEWARE = [
   'ALL /api/billing/*',
   'ALL /api/c/:connectionId/*',
   'ALL /api/connections/*',
+  'ALL /api/email/unsubscribe',
   'ALL /api/integrations/*',
   'ALL /api/integrations/slack/*',
   'ALL /api/mcp/*',
@@ -314,6 +319,7 @@ describe('viewer role', () => {
       'GET /api/alerts/events',
       'GET /api/alerts/summary',
       'GET /api/c/:connectionId/alerts/rules',
+      'GET /api/c/:connectionId/alerts/suggestions',
       'GET /api/connections/:id',
     ]) {
       const asMember = await call('member', route)

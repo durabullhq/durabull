@@ -49,6 +49,7 @@ export interface BackgroundOwnershipDeps {
   startActivityCleanupJob: () => void
   startBillingLifecycle: () => void
   startTelemetryHeartbeat: () => void
+  startWeeklyEmail: () => void
   log?: (message: string) => void
 }
 
@@ -76,6 +77,7 @@ export async function startBackgroundOwnership(
   deps.startActivityCleanupJob()
   deps.startBillingLifecycle()
   deps.startTelemetryHeartbeat()
+  deps.startWeeklyEmail()
   return { started: true, relaxedEnforcement }
 }
 

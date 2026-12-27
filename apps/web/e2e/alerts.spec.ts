@@ -215,8 +215,8 @@ test.describe('Alerts', () => {
     const ruleName = uniqueName('Spike alert')
 
     await page.goto(`/${orgSlug}/c/${connectionId}/alerts/new?template=failure-spike`)
-    // Exclude-mode "all queues" template needs no queue selections to save.
-    await expect(page.getByTestId('sentence-token-queues')).toHaveText('all queues')
+    // Exclude-mode "any queue" template needs no queue selections to save.
+    await expect(page.getByTestId('sentence-token-queues')).toHaveText('any queue')
 
     await page.getByTestId('alert-rule-name-input').fill(ruleName)
     await page.getByRole('button', { name: 'Create rule' }).click()

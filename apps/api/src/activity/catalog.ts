@@ -267,6 +267,7 @@ export const RECORDED_ROUTES: Record<string, ActivityAction> = {
   'POST /api/c/:connectionId/queues/:queueName/jobs/:jobId/data': 'job.data_updated',
   'POST /api/c/:connectionId/queues/:queueName/jobs/:jobId/retry': 'job.retried',
   'POST /api/c/:connectionId/queues/:queueName/jobs/retry': 'job.retried',
+  'POST /api/c/:connectionId/queues/:queueName/failed-groups/retry': 'job.retried',
   'POST /api/c/:connectionId/queues/:queueName/jobs/remove': 'job.removed',
   'POST /api/c/:connectionId/queues/:queueName/jobs/invoke': 'job.promoted',
   'POST /api/c/:connectionId/queues/:queueName/jobs': 'job.added',
@@ -294,6 +295,7 @@ export const UNRECORDED_ROUTES: ReadonlySet<string> = new Set([
   'POST /api/billing/refresh',
   // Open to viewers, see `OPEN_TO_VIEWERS`.
   'PUT /api/user-settings',
+  'PUT /api/user-settings/weekly-email',
   'POST /api/c/:connectionId/queues/discovery',
   'POST /api/billing/events/upgrade-prompt',
 ])

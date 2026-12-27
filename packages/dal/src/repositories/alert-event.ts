@@ -3,6 +3,7 @@ import { uuidv7 } from '@durabull/utils/uuid'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { alertCheckCursor } from '../db/schemas/alert-check-cursor/schema'
+import { alertDelivery } from '../db/schemas/alert-delivery/schema'
 import {
   type AlertEventStatus,
   type AlertResolutionReason,
@@ -12,6 +13,7 @@ import type { AlertEvent, NewAlertEvent } from '../db/schemas/alert-event/types'
 import { alertRule } from '../db/schemas/alert-rule/schema'
 import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { user } from '../db/schemas/user/schema'
+import { type AlertDeliveryInput, lockAlertEvents, releaseAnnouncedWith } from './alert-delivery'
 
 export type AlertEventWithAckUser = AlertEvent & { acknowledgedByName: string | null }
 
@@ -222,6 +224,8 @@ export const alertEventRepository = {
    * Atomically establishes the single firing incident for a rule and scope.
    * The partial unique index is the cross-process arbiter; the read-after-
    * conflict returns the winner to callers running on another API replica.
+   * The index does not cover rule types added after it. For those, looking
+   * first is enough, because `expectedRule` keeps the rule's row locked.
    */
   async createOrGetActive(
     data: Omit<NewAlertEvent, 'id' | 'createdAt' | 'updatedAt' | 'status'>,
@@ -288,6 +292,27 @@ export const alertEventRepository = {
         }
       }
 
+      const findActive = async () => {
+        const [existing] = await tx
+          .select()
+          .from(alertEvent)
+          .where(
+            and(
+              eq(alertEvent.alertRuleId, data.alertRuleId),
+              eq(alertEvent.queueName, data.queueName),
+              eq(alertEvent.status, 'firing')
+            )
+          )
+          .orderBy(desc(alertEvent.firedAt))
+          .limit(1)
+          // Waits for someone who is resolving it right now: then it is no longer the active one.
+          .for('update')
+        return existing
+      }
+
+      const active = await findActive()
+      if (active) return { event: active, created: false, staleRule: false }
+
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const [inserted] = await tx
           .insert(alertEvent)
@@ -301,18 +326,7 @@ export const alertEventRepository = {
 
         if (inserted) return { event: inserted, created: true, staleRule: false }
 
-        const [existing] = await tx
-          .select()
-          .from(alertEvent)
-          .where(
-            and(
-              eq(alertEvent.alertRuleId, data.alertRuleId),
-              eq(alertEvent.queueName, data.queueName),
-              eq(alertEvent.status, 'firing')
-            )
-          )
-          .orderBy(desc(alertEvent.firedAt))
-          .limit(1)
+        const existing = await findActive()
         if (existing) return { event: existing, created: false, staleRule: false }
         // The conflicting incident may have resolved between INSERT and SELECT.
         // Retry once so a fresh incident can be established for this evaluation.
@@ -333,6 +347,25 @@ export const alertEventRepository = {
     return rows[0] ?? null
   },
 
+  /** What to call these incidents where others refer to them. */
+  async findNames(
+    ids: string[],
+    organizationId: string
+  ): Promise<Array<{ id: string; connectionId: string; queueName: string; ruleName: string }>> {
+    if (ids.length === 0) return []
+    const db = await getDb()
+    return db
+      .select({
+        id: alertEvent.id,
+        connectionId: alertEvent.connectionId,
+        queueName: alertEvent.queueName,
+        ruleName: alertRule.name,
+      })
+      .from(alertEvent)
+      .innerJoin(alertRule, eq(alertEvent.alertRuleId, alertRule.id))
+      .where(and(inArray(alertEvent.id, ids), eq(alertEvent.organizationId, organizationId)))
+  },
+
   async findActiveFiring(alertRuleId: string, queueName: string): Promise<AlertEvent | null> {
     const db = await getDb()
     const rows = await db
@@ -351,15 +384,120 @@ export const alertEventRepository = {
     return rows[0] ?? null
   },
 
-  /** Which of `alertRuleIds` have an open incident where, as `ruleId:queueName`. */
-  async findActiveFiringScopes(alertRuleIds: string[]): Promise<Set<string>> {
-    if (alertRuleIds.length === 0) return new Set()
+  /**
+   * Which of the rules have an open incident where, as `ruleId:queueName`. `channels` holds the
+   * delivery keys (`channelType:target`) of each rule's current channels. The value is true once
+   * evaluation has nothing left to announce: every channel has its delivery, and retries are up to
+   * the delivery sweep.
+   */
+  async findActiveFiringScopes(channels: Map<string, string[]>): Promise<Map<string, boolean>> {
+    if (channels.size === 0) return new Map()
     const db = await getDb()
     const rows = await db
-      .select({ ruleId: alertEvent.alertRuleId, queueName: alertEvent.queueName })
+      .select({
+        ruleId: alertEvent.alertRuleId,
+        queueName: alertEvent.queueName,
+        sentAt: alertEvent.notificationSentAt,
+        channelType: alertDelivery.channelType,
+        target: alertDelivery.target,
+      })
+      .from(alertEvent)
+      // Most incidents were announced everywhere, and need no list of deliveries.
+      .leftJoin(
+        alertDelivery,
+        and(eq(alertDelivery.alertEventId, alertEvent.id), isNull(alertEvent.notificationSentAt))
+      )
+      .where(
+        and(inArray(alertEvent.alertRuleId, [...channels.keys()]), eq(alertEvent.status, 'firing'))
+      )
+    const missing = new Map<string, Set<string>>()
+    for (const { ruleId, queueName, sentAt, channelType, target } of rows) {
+      const scope = `${ruleId}:${queueName}`
+      const left = missing.get(scope) ?? new Set(sentAt ? [] : channels.get(ruleId))
+      left.delete(`${channelType}:${target}`)
+      missing.set(scope, left)
+    }
+    return new Map([...missing].map(([scope, left]) => [scope, left.size === 0]))
+  },
+
+  /** What the open incidents of these rules have announced, as `ruleId:queueName`. */
+  async findActiveAnnouncements(alertRuleIds: string[]): Promise<Map<string, unknown>> {
+    if (alertRuleIds.length === 0) return new Map()
+    const db = await getDb()
+    const rows = await db
+      .select({
+        ruleId: alertEvent.alertRuleId,
+        queueName: alertEvent.queueName,
+        announcement: sql<unknown>`${alertEvent.context}->'announcement'`,
+      })
       .from(alertEvent)
       .where(and(inArray(alertEvent.alertRuleId, alertRuleIds), eq(alertEvent.status, 'firing')))
-    return new Set(rows.map((row) => `${row.ruleId}:${row.queueName}`))
+    return new Map(rows.map((row) => [`${row.ruleId}:${row.queueName}`, row.announcement]))
+  },
+
+  /**
+   * Lets the message of one incident announce others as well. All of it is stored at once, so a
+   * crash leaves either every incident unannounced or the message queued. Null if the incident is
+   * no longer open and unannounced, or already has deliveries: those would not be sent again, and
+   * the others would get lost. Then nothing has changed.
+   *
+   * The others keep the carrier's ID as `context.announcedWith`, also after they have resolved.
+   */
+  async announceTogether(
+    carrier: Pick<AlertEvent, 'id' | 'organizationId'>,
+    otherIds: string[],
+    content: { summary: string; context: Record<string, unknown> },
+    deliveries: AlertDeliveryInput[]
+  ): Promise<AlertEvent | null> {
+    const db = await getDb()
+    return db.transaction(async (tx) => {
+      const now = new Date()
+      const unannounced = and(
+        eq(alertEvent.organizationId, carrier.organizationId),
+        eq(alertEvent.status, 'firing'),
+        isNull(alertEvent.notificationSentAt)
+      )
+      // The lock also keeps others from adding deliveries in the meantime.
+      await lockAlertEvents(
+        tx,
+        and(
+          inArray(alertEvent.id, [carrier.id, ...otherIds]),
+          eq(alertEvent.organizationId, carrier.organizationId)
+        )
+      )
+      const [existing] = await tx
+        .select({ id: alertDelivery.id })
+        .from(alertDelivery)
+        .where(eq(alertDelivery.alertEventId, carrier.id))
+        .limit(1)
+      if (existing || deliveries.length === 0) return null
+      const [event] = await tx
+        .update(alertEvent)
+        .set({ ...content, updatedAt: now })
+        .where(and(eq(alertEvent.id, carrier.id), unannounced))
+        .returning()
+      if (!event) return null
+      if (otherIds.length > 0) {
+        await tx
+          .update(alertEvent)
+          .set({
+            notificationSentAt: now,
+            context: sql`coalesce(${alertEvent.context}, '{}'::jsonb) || ${JSON.stringify({ announcedWith: carrier.id })}::jsonb`,
+            updatedAt: now,
+          })
+          .where(and(inArray(alertEvent.id, otherIds), unannounced))
+      }
+      await tx.insert(alertDelivery).values(deliveries).onConflictDoNothing()
+      return event
+    })
+  },
+
+  /** Undoes `announceTogether` for the others once its message is sure to miss a channel. */
+  async releaseAnnouncedWith(carrierId: string): Promise<void> {
+    const db = await getDb()
+    await db.transaction(async (tx) => {
+      await releaseAnnouncedWith(tx, carrierId)
+    })
   },
 
   /**
@@ -420,7 +558,8 @@ export const alertEventRepository = {
       queueName: string
       capturedAt: Date
       observationToken: string
-    }
+    },
+    reason: AlertResolutionReason = 'auto_condition_cleared'
   ): Promise<{ event: AlertEvent | null; staleRule: boolean }> {
     const db = await getDb()
     return db.transaction(async (tx) => {
@@ -467,7 +606,7 @@ export const alertEventRepository = {
           linearResolutionSyncPending: true,
           linearResolutionSyncClaimToken: null,
           linearResolutionSyncClaimedAt: null,
-          linearResolutionReason: 'auto_condition_cleared',
+          linearResolutionReason: reason,
           linearResolutionRetryAt: now,
           linearResolutionAttempts: 0,
           linearResolutionFailedAt: null,
@@ -927,32 +1066,91 @@ export const alertEventRepository = {
     if (ids.length === 0) return []
     const db = await getDb()
     const now = new Date()
+    const open = and(
+      inArray(alertEvent.id, ids),
+      eq(alertEvent.organizationId, organizationId),
+      eq(alertEvent.status, 'firing'),
+      ...(options.connectionId ? [eq(alertEvent.connectionId, options.connectionId)] : [])
+    )
 
-    return db
-      .update(alertEvent)
-      .set({
-        status: 'resolved',
-        resolvedAt: now,
-        resolvedBy: options.resolvedBy ?? null,
-        updatedAt: now,
-        linearResolutionSyncPending: true,
-        linearResolutionSyncClaimToken: null,
-        linearResolutionSyncClaimedAt: null,
-        linearResolutionReason: options.reason ?? 'manual',
-        linearResolutionRetryAt: now,
-        linearResolutionAttempts: 0,
-        linearResolutionFailedAt: null,
-        linearResolutionLastError: null,
-      })
+    return db.transaction(async (tx) => {
+      await lockAlertEvents(tx, open)
+      return tx
+        .update(alertEvent)
+        .set({
+          status: 'resolved',
+          resolvedAt: now,
+          resolvedBy: options.resolvedBy ?? null,
+          updatedAt: now,
+          linearResolutionSyncPending: true,
+          linearResolutionSyncClaimToken: null,
+          linearResolutionSyncClaimedAt: null,
+          linearResolutionReason: options.reason ?? 'manual',
+          linearResolutionRetryAt: now,
+          linearResolutionAttempts: 0,
+          linearResolutionFailedAt: null,
+          linearResolutionLastError: null,
+        })
+        .where(open)
+        .returning()
+    })
+  },
+
+  /** Which of these alerts are still firing, in the given order. */
+  async findStillFiring(
+    ids: string[],
+    organizationId: string
+  ): Promise<Array<Pick<AlertEvent, 'id' | 'queueName' | 'summary'>>> {
+    if (ids.length === 0) return []
+    const db = await getDb()
+    const rows = await db
+      .select({ id: alertEvent.id, queueName: alertEvent.queueName, summary: alertEvent.summary })
+      .from(alertEvent)
       .where(
         and(
           inArray(alertEvent.id, ids),
           eq(alertEvent.organizationId, organizationId),
-          eq(alertEvent.status, 'firing'),
-          ...(options.connectionId ? [eq(alertEvent.connectionId, options.connectionId)] : [])
+          eq(alertEvent.status, 'firing')
         )
       )
-      .returning()
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    return ids.flatMap((id) => byId.get(id) ?? [])
+  },
+
+  /**
+   * Whether an incident that the page of `carrier` stands for is still firing. After
+   * `releaseAnnouncedWith` the link is on its delivery; a release that does not know PagerDuty
+   * leaves it there as `announcedWith`.
+   */
+  async isPageStillNeeded(
+    carrier: { id: string; alertRuleId: string; organizationId: string },
+    target: string
+  ): Promise<boolean> {
+    const db = await getDb()
+    const rows = await db
+      .select({ id: alertEvent.id })
+      .from(alertEvent)
+      .where(
+        and(
+          eq(alertEvent.alertRuleId, carrier.alertRuleId),
+          eq(alertEvent.organizationId, carrier.organizationId),
+          eq(alertEvent.status, 'firing'),
+          sql`(
+            ${alertEvent.context}->>'announcedWith' = ${carrier.id}
+            OR EXISTS (
+              SELECT 1 FROM alert_delivery AS delivery
+              WHERE delivery.alert_event_id = ${alertEvent.id}
+                AND delivery.target = ${target}
+                AND ${carrier.id} IN (
+                  delivery.provider_metadata->>'pagerDutySummaryEventId',
+                  delivery.provider_metadata->>'announcedWith'
+                )
+            )
+          )`
+        )
+      )
+      .limit(1)
+    return rows.length > 0
   },
 
   async markNotificationSent(id: string): Promise<void> {
@@ -972,23 +1170,27 @@ export const alertEventRepository = {
   ): Promise<AlertEvent[]> {
     const db = await getDb()
     const now = new Date()
-    return db
-      .update(alertEvent)
-      .set({
-        status: 'resolved',
-        resolvedAt: now,
-        updatedAt: now,
-        linearResolutionSyncPending: true,
-        linearResolutionSyncClaimToken: null,
-        linearResolutionSyncClaimedAt: null,
-        linearResolutionReason: reason,
-        linearResolutionRetryAt: now,
-        linearResolutionAttempts: 0,
-        linearResolutionFailedAt: null,
-        linearResolutionLastError: null,
-      })
-      .where(and(eq(alertEvent.alertRuleId, alertRuleId), eq(alertEvent.status, 'firing')))
-      .returning()
+    const open = and(eq(alertEvent.alertRuleId, alertRuleId), eq(alertEvent.status, 'firing'))
+    return db.transaction(async (tx) => {
+      await lockAlertEvents(tx, open)
+      return tx
+        .update(alertEvent)
+        .set({
+          status: 'resolved',
+          resolvedAt: now,
+          updatedAt: now,
+          linearResolutionSyncPending: true,
+          linearResolutionSyncClaimToken: null,
+          linearResolutionSyncClaimedAt: null,
+          linearResolutionReason: reason,
+          linearResolutionRetryAt: now,
+          linearResolutionAttempts: 0,
+          linearResolutionFailedAt: null,
+          linearResolutionLastError: null,
+        })
+        .where(open)
+        .returning()
+    })
   },
 
   async clearLinearResolutionSyncPending(ids: string[], claimToken: string): Promise<void> {
@@ -1174,6 +1376,12 @@ export const alertEventRepository = {
               NOT (
                 ${alertEvent.linearResolutionSyncPending} = true
                 OR ${legacyLinearResolutionSyncPending()}
+                -- The PagerDuty incident of a summary stays open for the other alerts in it.
+                OR EXISTS (
+                  SELECT 1 FROM alert_delivery AS delivery
+                  WHERE delivery.alert_event_id = ${alertEvent.id}
+                    AND delivery.provider_metadata->>'pagerDutyState' = 'open'
+                )
               )
               OR (
                 ${alertEvent.firedAt} < ${pendingSyncCutoff}

@@ -14,6 +14,10 @@ type ActivityNote = Pick<
   action?: ActivityAction
   /** For requests without an active organization, such as OAuth callbacks. */
   organizationId?: string
+  /** Who did it, when the request itself cannot tell: a callback may arrive without a session. */
+  actor?: { id: string; name: string | null }
+  /** The request succeeded without changing anything, so there is nothing to record. */
+  unchanged?: boolean
 }
 
 declare module 'hono' {
@@ -79,7 +83,8 @@ async function outcomeOf(c: Context, note: ActivityNote): Promise<ActivityInput[
   const { status } = c.res
   const done = note.count
   if (status >= 500) return 'failed'
-  if (status < 400) return note.detail?.failed ? 'failed' : 'success'
+  const incomplete = note.detail?.failed || note.detail?.unfinished
+  if (status < 400) return incomplete ? 'failed' : 'success'
   if (status === 403) {
     const body = (await c.res
       .clone()
@@ -88,7 +93,7 @@ async function outcomeOf(c: Context, note: ActivityNote): Promise<ActivityInput[
     return REFUSAL_CODES.has(body?.code ?? '') ? 'refused' : null
   }
   // Stopped after part of the work, for example a purge that met a locked job.
-  return done || note.detail?.failed ? 'failed' : null
+  return done || incomplete ? 'failed' : null
 }
 
 /**
@@ -114,9 +119,9 @@ async function recordRequest(c: Context): Promise<void> {
   const note = readNote?.() ?? {}
   if (isRead && !note.action) return
 
-  const user = c.get('user')
+  const actor = note.actor ?? c.get('user')
   const organizationId = note.organizationId ?? c.get('organizationId')
-  if (!user || !organizationId) return
+  if (!actor || !organizationId) return
 
   const params = pathParams(route, c.req.path)
   // Set once the connection proved to be the organization's. The path only holds a claim.
@@ -126,6 +131,7 @@ async function recordRequest(c: Context): Promise<void> {
 
   const known = Object.hasOwn(RECORDED_ROUTES, route)
   const action = note.action ?? (known ? RECORDED_ROUTES[route] : 'other.changed')
+  if (outcome === 'success' && note.unchanged) return
   // A retry that found nothing to retry.
   if (outcome === 'success' && note.count === 0 && isRoutine(action)) return
 
@@ -133,7 +139,7 @@ async function recordRequest(c: Context): Promise<void> {
   recordActivity({
     organizationId,
     source: 'app',
-    actor: { id: user.id, name: user.name },
+    actor: { id: actor.id, name: actor.name },
     action,
     outcome,
     connectionId:

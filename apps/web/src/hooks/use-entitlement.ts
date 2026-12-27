@@ -25,6 +25,8 @@ export interface Entitlement extends EntitlementAccess {
   plan: EnabledEntitlement | null
   /** Only the organization owner can change the plan. */
   canManageBilling: boolean
+  /** Length of the free Business trial this owner can start now; null when there is none. */
+  trialOfferDays: number | null
   /** Whether the plan currently pauses this resource. */
   isPaused: (kind: PausedResourceKind, id: string) => boolean
   /** The signed-in member's own seat is paused by the plan's member limit. */
@@ -78,6 +80,7 @@ export function useEntitlement(): Entitlement {
       isKnown,
       plan,
       canManageBilling: plan?.canManageBilling ?? false,
+      trialOfferDays: plan?.trialOfferDays ?? null,
       isPaused: (kind, id) => paused.has(`${kind}:${id}`),
       seatPaused: query.error instanceof ApiError && query.error.code === 'member_suspended',
     }

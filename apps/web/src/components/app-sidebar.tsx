@@ -34,6 +34,7 @@ import { useAppMode } from '@/hooks/use-app-mode'
 import { useIsElectronShell, useIsMacElectronShell } from '@/hooks/use-electron-shell'
 import { type UseQueuesOptions, useQueues } from '@/hooks/use-queues'
 import { APP_BUILD_INFO } from '@/lib/app-version'
+import { isDemo } from '@/lib/demo'
 import { isNavLinkActive } from '@/lib/nav-link-active'
 import { cn, formatCompactNumber } from '@/lib/utils'
 
@@ -114,7 +115,9 @@ export function AppSidebar({ orgSlug, user, onNavigate, variant = 'desktop' }: A
             {isAuthless ? (
               <span className="flex min-w-0 items-center gap-2">
                 <span className="truncate text-sm font-semibold tracking-tight">Durabull</span>
-                <span className="eyebrow rounded-[4px] border px-1 py-px">Local</span>
+                <span className="eyebrow rounded-[4px] border px-1 py-px">
+                  {isDemo() ? 'Demo' : 'Local'}
+                </span>
               </span>
             ) : (
               <div className="min-w-0 flex-1 app-region-no-drag">

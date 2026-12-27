@@ -4,6 +4,7 @@ import { AlertCircle, Loader2, type LucideIcon } from 'lucide-react'
 import { useMemo } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { connectionsQueryKey, useConnection } from '@/components/connection-provider'
+import { DemoLink } from '@/components/demo-link'
 import { PageTitle } from '@/components/page-title'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -97,30 +98,33 @@ export function NoConnectionConfigured({
       description={bodyCopy}
       className="min-h-[min(420px,60vh)]"
       actions={
-        askAdmin ? (
-          <Button asChild variant="outline">
-            <Link to="/$orgSlug/team" params={{ orgSlug }}>
-              View team
-            </Link>
-          </Button>
-        ) : (
-          <>
-            <Button asChild>
-              <Link
-                to="/$orgSlug/connections"
-                params={{ orgSlug }}
-                search={envConnections ? undefined : { create: 1 }}
-              >
-                {envConnections ? 'View connections' : 'Connect a Redis instance'}
-              </Link>
-            </Button>
+        <>
+          {askAdmin ? (
             <Button asChild variant="outline">
-              <Link to="/$orgSlug" params={{ orgSlug }} search={{ onboarding: 1 }}>
-                Setup guide
+              <Link to="/$orgSlug/team" params={{ orgSlug }}>
+                View team
               </Link>
             </Button>
-          </>
-        )
+          ) : (
+            <>
+              <Button asChild>
+                <Link
+                  to="/$orgSlug/connections"
+                  params={{ orgSlug }}
+                  search={envConnections ? undefined : { create: 1 }}
+                >
+                  {envConnections ? 'View connections' : 'Connect a Redis instance'}
+                </Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link to="/$orgSlug" params={{ orgSlug }} search={{ onboarding: 1 }}>
+                  Setup guide
+                </Link>
+              </Button>
+            </>
+          )}
+          <DemoLink orgSlug={orgSlug} surface="no_connection" />
+        </>
       }
     />
   )

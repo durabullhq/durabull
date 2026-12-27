@@ -33,6 +33,7 @@ import {
   isRedisHealthHistoryEnabled,
 } from './lib/redis-health-history'
 import { startTelemetryHeartbeat, stopTelemetryHeartbeat } from './lib/telemetry-heartbeat'
+import { startWeeklyEmail, stopWeeklyEmail } from './lib/weekly-email'
 import { unwrittenMcpAuditEvents } from './mcp/audit/mcp-audit'
 import { shutdownMcpAnalytics } from './mcp/observability/posthog-mcp'
 
@@ -53,6 +54,7 @@ function stopBackgroundLoops(): void {
   stopActivityCleanupJob()
   stopBillingLifecycle()
   stopTelemetryHeartbeat()
+  stopWeeklyEmail()
 }
 
 async function shutdown(reason: NodeJS.Signals): Promise<void> {
@@ -121,6 +123,7 @@ const startBackgroundLoops = () =>
     startActivityCleanupJob,
     startBillingLifecycle,
     startTelemetryHeartbeat,
+    startWeeklyEmail,
   })
 if (backgroundEnabled && env.DURABULL_BACKGROUND_LEASE && env.DATABASE_URL) {
   backgroundLease = keepBackgroundLease({

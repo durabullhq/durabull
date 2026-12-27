@@ -71,9 +71,11 @@ await Bun.write(
 )
 
 // A rollback runs the previous release against this database. Ship only migrations it can live
-// with; never edit historical SQL or mark a deferred migration as applied. The database applies
-// nothing dated before its latest migration, so new ones must stay below the deferred one.
-const ceiling = '20261120120000_audit_log'
+// with; never edit historical SQL or mark a deferred migration as applied. The ceiling goes by date,
+// so new ones must stay below the deferred one, and shipping one means reviewing it and raising the
+// ceiling. Those dated after 20261118120000 may be merged in any order among themselves:
+// packages/dal/src/db/late-migrations.ts applies what Drizzle skips.
+const ceiling = '20261121120000_weekly_email'
 const reviewedAndDeferred = new Set(['20261124120000_remove_beta_transition'])
 const migrations = resolve(root, 'packages/dal/src/db/migrations')
 const compatible = resolve(staging, 'migrations')

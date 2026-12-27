@@ -70,7 +70,7 @@ export const uiCompetitors: Competitor[] = [
       },
       {
         feature: 'Alerts',
-        durabull: 'Slack app, email, signed webhooks, Linear',
+        durabull: 'Slack app, PagerDuty, email, signed webhooks, Linear',
         competitor: 'Custom worker / QueueEvents integration',
       },
       {
@@ -169,7 +169,7 @@ export const uiCompetitors: Competitor[] = [
       },
       {
         feature: 'Alerts',
-        durabull: 'Slack app, email, signed webhooks, Linear',
+        durabull: 'Slack app, PagerDuty, email, signed webhooks, Linear',
         competitor: 'Not documented',
       },
       { feature: 'MCP', durabull: sharedRows.mcp, competitor: 'Not documented' },
@@ -205,7 +205,7 @@ export const uiCompetitors: Competitor[] = [
     alternativesPage: true,
     title: 'Durabull vs Taskforce.sh',
     description:
-      'Compare Taskforce.sh and Durabull on BullMQ discovery, alerts, MCP, self-hosting, and price. Both deliver alerts to Slack; Taskforce also has PagerDuty, while Durabull adds email, webhooks, Linear, and Slack actions.',
+      'Compare Taskforce.sh and Durabull on BullMQ discovery, alerts, MCP, self-hosting, and price. Both deliver alerts to Slack, PagerDuty, and email; Durabull adds signed webhooks, Linear, and Slack actions.',
     keywords: [
       'Taskforce.sh alternative',
       'Taskforce vs Durabull',
@@ -234,7 +234,7 @@ export const uiCompetitors: Competitor[] = [
     whenToChooseThem:
       'Choose Taskforce when you want the BullMQ authors’ dashboard, native Slack/PagerDuty monitors, Pro group views, or PostgreSQL-backed BullMQ support through its connector. Taskforce publishes a SOC 2 Type II report, available on request, for procurement review.',
     whenToChooseDurabull:
-      'Choose Durabull when you want the same Redis-scan model plus MCP, multiple Redis connections per org, Apache-2.0 source you can self-host, and a lower hosted price at the same connection counts (Team $9/mo for 5 connections and 10 members; Business $29/mo for 15 connections and 50 members). Taskforce includes unlimited users on every plan; Durabull caps members. Durabull alerts go to Slack (with acknowledge, resolve, snooze and retry buttons), email, signed webhooks, and Linear; PagerDuty is not built in.',
+      'Choose Durabull when you want the same Redis-scan model plus MCP, multiple Redis connections per org, Apache-2.0 source you can self-host, and a lower hosted price at the same connection counts (Team $9/mo for 5 connections and 10 members; Business $29/mo for 15 connections and 50 members). Taskforce includes unlimited users on every plan; Durabull caps members. Durabull alerts go to Slack (with acknowledge, resolve, snooze and retry buttons), PagerDuty, email, signed webhooks, and Linear.',
     rows: [
       {
         feature: 'See queues',
@@ -249,8 +249,7 @@ export const uiCompetitors: Competitor[] = [
       },
       {
         feature: 'Alerts',
-        durabull:
-          'Slack app with in-message actions, email, signed webhooks, Linear (no PagerDuty)',
+        durabull: 'Slack app with in-message actions, PagerDuty, email, signed webhooks, Linear',
         competitor: 'Email, Slack, PagerDuty',
       },
       {
@@ -278,7 +277,7 @@ export const uiCompetitors: Competitor[] = [
       {
         question: 'Does Durabull replace Taskforce.sh?',
         answer:
-          'For Redis auto-discovery, job inspection, and MCP, the two compare directly. Taskforce has native PagerDuty monitors (Durabull has a native Slack app but no PagerDuty), a SOC 2 Type II report, and first-party BullMQ Pro group views. Durabull is open source under Apache-2.0; its hosted Team plan is $9/month for five connections (Taskforce Growing is $49.95/month for five, with unlimited users).',
+          'For Redis auto-discovery, job inspection, and MCP, the two compare directly. Both alert through Slack, PagerDuty and email. Taskforce has a SOC 2 Type II report and first-party BullMQ Pro group views. Durabull is open source under Apache-2.0; its hosted Team plan is $9/month for five connections (Taskforce Growing is $49.95/month for five, with unlimited users).',
       },
     ],
     sources: [
@@ -353,7 +352,7 @@ export const uiCompetitors: Competitor[] = [
       },
       {
         feature: 'Alerts',
-        durabull: 'Slack app, email, signed webhooks, Linear',
+        durabull: 'Slack app, PagerDuty, email, signed webhooks, Linear',
         competitor: 'Slack, Discord, webhook',
       },
       {

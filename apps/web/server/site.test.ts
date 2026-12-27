@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { DEMO_PATH } from '../src/lib/demo'
 import { bunFiles } from './bun-files'
 import { createSiteHandler, isBackendPath } from './site'
 
@@ -161,6 +162,21 @@ describe('backend', () => {
       expect(response.headers.has('Cache-Control')).toBe(false)
       expect(forwarded.at(-1)).toBe(request)
     }
+  })
+})
+
+describe('the demo', () => {
+  test('uses the address the dashboard uses, which search engines should not list', async () => {
+    for (const path of [DEMO_PATH, `${DEMO_PATH}/acme/alerts`, `${DEMO_PATH}?org=acme`]) {
+      const response = await get(`https://app.durabull.io${path}`)
+      expect(await response.text(), path).toContain('dashboard')
+      expect(response.headers.get('X-Robots-Tag'), path).toBe('noindex, nofollow')
+    }
+    for (const path of ['/demo', '/~demos', '/acme/~demo']) {
+      const response = await get(`https://app.durabull.io${path}`)
+      expect(response.headers.has('X-Robots-Tag'), path).toBe(false)
+    }
+    expect((await get(`https://durabull.io${DEMO_PATH}`)).status).toBe(404)
   })
 })
 

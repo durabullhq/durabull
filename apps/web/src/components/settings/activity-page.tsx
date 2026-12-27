@@ -462,6 +462,7 @@ function facts({ action, count, detail, targetId }: ActivityEntry): string[] {
   return [
     showCount ? `${count.toLocaleString()} ${count === 1 ? one : many}` : null,
     detail?.failed ? `${detail.failed.toLocaleString()} failed` : null,
+    detail?.unfinished ? `${detail.unfinished.toLocaleString()} not finished` : null,
     detail?.from && detail.to ? `${detail.from} → ${detail.to}` : (detail?.to ?? detail?.from),
     detail?.statuses?.length ? `status ${detail.statuses.join(', ')}` : null,
     detail?.changed?.length ? `changed ${detail.changed.join(', ')}` : null,

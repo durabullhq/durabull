@@ -3,8 +3,11 @@ import {
   alertDeliveryRepository,
   alertEventRepository,
   decryptSecret,
+  eq,
+  getDb,
   linearIntegrationRepository,
   linearOauthStateRepository,
+  user,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { zValidator } from '@hono/zod-validator'
@@ -12,8 +15,9 @@ import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import { changedFields, describeActivity } from '../activity/middleware'
 import { requireDeliveryFeature } from '../billing/entitlements'
+import { withAnnouncers } from '../lib/alert-announcements'
 import { sanitizeAlertDeliveryForClient } from '../lib/alert-webhook-channels'
-import { withVisibleActor } from '../lib/authless'
+import { isAuthlessMode, withVisibleActor } from '../lib/authless'
 import {
   exchangeLinearOauthCode,
   fetchLinearMetadata,
@@ -27,7 +31,7 @@ import {
   getValidLinearAccessToken,
 } from '../lib/linear-oauth'
 import { queueSlackMessageSync } from '../lib/slack/alerts'
-import { requireOrganization } from '../middleware/auth'
+import { requireOrganization, resolveActiveOrganization } from '../middleware/auth'
 import { isOrgAdmin, isUserOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 
 const linearDefaultsSchema = z.object({
@@ -60,6 +64,14 @@ type LinearDefaultsInput = {
 const LINEAR_ADMIN_ONLY_MESSAGE =
   'Only organization owners and admins can change the Linear integration.'
 const linearAdminOnly = requireOrgAdmin(LINEAR_ADMIN_ONLY_MESSAGE)
+
+/** For the activity log. The work is done by then, so a failed lookup costs the name only. */
+async function findActor(userId: string): Promise<{ id: string; name: string | null }> {
+  const rows = await getDb()
+    .then((db) => db.select({ name: user.name }).from(user).where(eq(user.id, userId)).limit(1))
+    .catch(() => [])
+  return { id: userId, name: rows[0]?.name ?? null }
+}
 
 const app = new Hono()
   .use('*', async (c, next) => {
@@ -96,7 +108,9 @@ const app = new Hono()
         acknowledged: acknowledged === undefined ? undefined : acknowledged === 'true',
         connectionId,
       })
-      return c.json({ events: await attachDeliveries(events) })
+      return c.json({
+        events: await withAnnouncers(await attachDeliveries(events), organizationId),
+      })
     }
   )
   .get('/summary', async (c) => {
@@ -279,6 +293,23 @@ const app = new Hono()
       if (!oauthState) {
         return c.json({ error: 'Linear OAuth state is invalid or expired.' }, 400)
       }
+      // Signed in as somebody else: a link sent by another person must not connect the workspace
+      // of whoever opens it. No session at all is fine, the callback can be on another host.
+      const signedInUser = c.get('user')
+      if (!isAuthlessMode() && signedInUser && signedInUser.id !== oauthState.userId) {
+        return redirectToSettings(c, {
+          linear: 'error',
+          message:
+            'Finish connecting Linear while signed in to Durabull as the member who started it.',
+        })
+      }
+      // Whoever started this can have been removed since.
+      const { refusal } = await resolveActiveOrganization(
+        c,
+        oauthState.userId,
+        oauthState.organizationId
+      )
+      if (refusal) return redirectToSettings(c, { linear: 'error', message: refusal.message })
       // Roles can change while the Linear consent screen is open.
       if (!(await isUserOrgAdmin(oauthState.organizationId, oauthState.userId))) {
         return redirectToSettings(c, { linear: 'error', message: LINEAR_ADMIN_ONLY_MESSAGE })
@@ -313,6 +344,7 @@ const app = new Hono()
         describeActivity(c, {
           action: 'integration.linear_connected',
           organizationId: oauthState.organizationId,
+          actor: signedInUser ?? (await findActor(oauthState.userId)),
           targetName: validation.organizationName,
         })
 

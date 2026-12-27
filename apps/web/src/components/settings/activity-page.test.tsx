@@ -106,6 +106,7 @@ describe('ActivityPage', () => {
         entry({ id: '5', outcome: 'failed', count: null }),
         entry({ id: '6', source: 'slack', sourceLabel: 'Slack', actorName: null }),
         entry({ id: '7', action: 'activity.lost', outcome: 'failed', count: 8 }),
+        entry({ id: '8', outcome: 'failed', count: 0, detail: { unfinished: 300 } }),
       ])
     )
     render(<ActivityPage />)
@@ -117,6 +118,8 @@ describe('ActivityPage', () => {
     expect(rows[4]).toHaveTextContent('Failed')
     expect(rows[5]).toHaveTextContent('Someone in Slack')
     expect(rows[6]).not.toHaveTextContent('Partly')
+    expect(rows[7]).toHaveTextContent('300 not finished')
+    expect(rows[7]).not.toHaveTextContent('300 failed')
   })
 
   it('shows names as text', () => {

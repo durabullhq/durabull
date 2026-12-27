@@ -56,6 +56,7 @@ test('standby mode skips syncStoredEnforcement and all background timers', async
     startActivityCleanupJob: () => calls.push('activityCleanup'),
     startBillingLifecycle: () => calls.push('billingLifecycle'),
     startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
+    startWeeklyEmail: () => calls.push('weeklyEmail'),
     log: () => {},
   })
 
@@ -75,6 +76,7 @@ test('active background mode runs syncStoredEnforcement before starting timers',
     startActivityCleanupJob: () => calls.push('activityCleanup'),
     startBillingLifecycle: () => calls.push('billingLifecycle'),
     startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
+    startWeeklyEmail: () => calls.push('weeklyEmail'),
     log: () => {},
   })
 
@@ -86,6 +88,7 @@ test('active background mode runs syncStoredEnforcement before starting timers',
     'activityCleanup',
     'billingLifecycle',
     'telemetryHeartbeat',
+    'weeklyEmail',
   ])
 })
 

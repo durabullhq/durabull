@@ -22,6 +22,7 @@ import {
 } from '@/components/analytics/analytics-window-options'
 import { ChartEmptyState, ChartPanel } from '@/components/analytics/chart-panel'
 import { CHART_HEIGHT_CLASS, SERIES_COLOR } from '@/components/analytics/chart-series'
+import { QueueHistory } from '@/components/analytics/queue-history'
 import { RedisHealthObservability } from '@/components/analytics/redis-health-observability'
 import type { RedisHealthHistoryResponse } from '@/components/analytics/redis-health-types'
 import { useAppTopBar } from '@/components/app-top-bar'
@@ -506,6 +507,10 @@ function AnalyticsPage() {
     </div>
   )
 
+  const queueHistoryPanel = (
+    <QueueHistory connectionId={connectionId} windowMinutes={selectedWindow.minutes} />
+  )
+
   const redisHealthPanel = (
     <RedisHealthObservability
       data={redisHealthData}
@@ -538,6 +543,7 @@ function AnalyticsPage() {
             </Button>
           }
         />
+        {queueHistoryPanel}
         {redisHealthPanel}
       </div>
     )
@@ -1176,6 +1182,8 @@ function AnalyticsPage() {
           </ChartPanel>
         </div>
       </section>
+
+      <div className="pt-2">{queueHistoryPanel}</div>
 
       <div className="pt-2">{redisHealthPanel}</div>
 

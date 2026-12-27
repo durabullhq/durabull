@@ -27,6 +27,7 @@ export function describeDetail(detail: ActivityDetail | null): string {
     detail.changed?.length && `changed ${detail.changed.join(' ')}`,
     detail.statuses?.length && `statuses ${detail.statuses.join(' ')}`,
     detail.failed && `${detail.failed} failed`,
+    detail.unfinished && `${detail.unfinished} not finished`,
   ]
     .filter(Boolean)
     .join('; ')

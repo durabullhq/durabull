@@ -1,4 +1,6 @@
+import { Link } from '@tanstack/react-router'
 import { ArrowUpRight, Loader2, RefreshCw } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { formatActorSuffix, getSuppressedCount } from '@/components/alerts/alert-event-helpers'
 import {
@@ -21,12 +23,14 @@ import {
   type AlertEventRecord,
   useRetryAlertDelivery,
 } from '@/hooks/use-alerts'
+import { cn } from '@/lib/utils'
 
 const CHANNEL_LABELS: Record<AlertDeliveryRecord['channelType'], string> = {
   email: 'Email',
   linear: 'Linear',
   webhook: 'Webhook',
   slack: 'Slack',
+  pagerduty: 'PagerDuty',
   destination: 'Destination',
 }
 
@@ -54,6 +58,7 @@ function isRetryable(status: AlertDeliveryRecord['status']): boolean {
 }
 
 interface AlertEventDetailsDialogProps {
+  orgSlug: string
   event: AlertEventRecord | null
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -61,6 +66,7 @@ interface AlertEventDetailsDialogProps {
 }
 
 export function AlertEventDetailsDialog({
+  orgSlug,
   event,
   open,
   onOpenChange,
@@ -69,21 +75,32 @@ export function AlertEventDetailsDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        {event ? <AlertEventDetails event={event} canRetryDelivery={canRetryDelivery} /> : null}
+        {event ? (
+          <AlertEventDetails
+            orgSlug={orgSlug}
+            event={event}
+            canRetryDelivery={canRetryDelivery}
+            onLeave={() => onOpenChange(false)}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
 function AlertEventDetails({
+  orgSlug,
   event,
   canRetryDelivery,
+  onLeave,
 }: {
+  orgSlug: string
   event: AlertEventRecord
   canRetryDelivery: boolean
+  onLeave: () => void
 }) {
   const retryMutation = useRetryAlertDelivery()
-  const contextEntries = formatContextEntries(event.context)
+  const contextEntries = formatContextEntries(event)
   const displayStatus = getAlertEventDisplayStatus(event)
   const suppressedCount = getSuppressedCount(event)
 
@@ -136,7 +153,7 @@ function AlertEventDetails({
         ) : null}
       </DialogHeader>
 
-      {contextEntries.length > 0 ? (
+      {contextEntries.length > 0 || event.context?.announcedWith ? (
         <section className="space-y-2">
           <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Event context
@@ -145,9 +162,38 @@ function AlertEventDetails({
             {contextEntries.map(({ label, value }) => (
               <div key={label} className="contents">
                 <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-                <dd className="break-words font-mono text-xs">{value}</dd>
+                <dd
+                  className={cn(
+                    'min-w-0 break-words text-xs',
+                    typeof value === 'string' && 'font-mono'
+                  )}
+                >
+                  {value}
+                </dd>
               </div>
             ))}
+            {event.context?.announcedWith ? (
+              <div className="contents">
+                <dt className="text-xs font-medium text-muted-foreground">Announced With</dt>
+                <dd className="break-words text-xs">
+                  {event.announcedWith ? (
+                    <Link
+                      to="/$orgSlug/c/$connectionId/alerts"
+                      params={{ orgSlug, connectionId: event.announcedWith.connectionId }}
+                      search={{ status: 'all', queue: event.announcedWith.queueName }}
+                      onClick={onLeave}
+                      className="font-medium underline underline-offset-2 hover:no-underline"
+                    >
+                      {event.announcedWith.ruleName} · {event.announcedWith.queueName}
+                    </Link>
+                  ) : event.announcedWith === null ? (
+                    'An incident that no longer exists'
+                  ) : (
+                    'Another incident of the same rule'
+                  )}
+                </dd>
+              </div>
+            ) : null}
           </dl>
         </section>
       ) : null}
@@ -158,8 +204,11 @@ function AlertEventDetails({
         </h4>
         {event.deliveries.length === 0 ? (
           <p className="rounded-lg border border-dashed bg-muted/40 p-3 text-sm text-muted-foreground">
-            No notification channels were configured when this alert fired, so nothing was
-            delivered.
+            {event.context?.announcedWith
+              ? event.announcedWith === null
+                ? 'This incident was announced in the message of another incident, which no longer exists.'
+                : 'This incident was announced in the message of another incident of the same rule. The delivery attempts are listed there.'
+              : 'No notification channels were configured when this alert fired, so nothing was delivered.'}
           </p>
         ) : (
           <ul className="space-y-2">
@@ -197,6 +246,8 @@ function DeliveryRow({
       : typeof delivery.providerMetadata?.url === 'string'
         ? delivery.providerMetadata.url
         : delivery.target
+  // Left out on purpose, which is not an error.
+  const isLeftOut = delivery.providerMetadata?.pagerDutyState === 'left_out'
 
   return (
     <li className="rounded-lg border bg-card p-3">
@@ -204,8 +255,11 @@ function DeliveryRow({
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{CHANNEL_LABELS[delivery.channelType]}</span>
-            <Badge variant={DELIVERY_STATUS_VARIANT[delivery.status]} className="capitalize">
-              {delivery.status}
+            <Badge
+              variant={isLeftOut ? 'outline' : DELIVERY_STATUS_VARIANT[delivery.status]}
+              className="capitalize"
+            >
+              {isLeftOut ? 'not paged' : delivery.status}
             </Badge>
             {typeof delivery.attemptCount === 'number' && delivery.attemptCount > 0 ? (
               <span className="text-xs text-muted-foreground">
@@ -227,7 +281,7 @@ function DeliveryRow({
             ) : (
               <>
                 <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                Retry
+                {isLeftOut ? 'Page now' : 'Retry'}
               </>
             )}
           </Button>
@@ -246,11 +300,15 @@ function DeliveryRow({
         </a>
       ) : null}
 
+      <PagerDutyResolution metadata={delivery.providerMetadata} />
+
       {typeof httpStatus === 'number' ? (
         <p className="mt-2 text-xs text-muted-foreground">HTTP {httpStatus}</p>
       ) : null}
 
-      {delivery.lastError ? (
+      {isLeftOut && delivery.lastError ? (
+        <p className="mt-2 break-words text-xs text-muted-foreground">{delivery.lastError}</p>
+      ) : delivery.lastError ? (
         <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-status-danger/30 bg-status-danger/10 p-2 text-xs text-status-danger">
           {delivery.lastError}
         </pre>
@@ -265,16 +323,111 @@ function DeliveryRow({
   )
 }
 
-function formatContextEntries(
-  context: Record<string, unknown>
-): Array<{ label: string; value: string }> {
-  const entries: Array<{ label: string; value: string }> = []
+/** Whether the PagerDuty incident of a resolved alert was closed too. */
+function PagerDutyResolution({ metadata }: { metadata?: Record<string, unknown> }) {
+  if (metadata?.pagerDutyState === 'resolved') {
+    return <p className="mt-2 text-xs text-muted-foreground">Incident resolved in PagerDuty</p>
+  }
+  if (metadata?.pagerDutyState !== 'resolve_failed') return null
+  return (
+    <p className="mt-2 break-words text-xs text-status-danger">
+      An incident may still be open in PagerDuty: closing it failed. Check there and resolve it.
+      {typeof metadata.pagerDutyResolveError === 'string'
+        ? ` ${metadata.pagerDutyResolveError}`
+        : ''}
+    </p>
+  )
+}
+
+type ContextFormat = { label: string; format?: (value: unknown) => string }
+
+const duration: ContextFormat = { label: 'Duration', format: (value) => `${value} min` }
+
+/** Null for what only repeats the rule or the list of schedules. */
+const CONTEXT_FORMATS: Partial<
+  Record<AlertEventRecord['type'], Record<string, ContextFormat | null>>
+> = {
+  workers_missing: {
+    workers: { label: 'Connected workers' },
+    waiting: { label: 'Waiting jobs' },
+    minutes: duration,
+    minWorkers: null,
+    missingMinutes: null,
+    onlyWhenWaiting: null,
+  },
+  backlog: {
+    waiting: { label: 'Waiting jobs' },
+    minutes: duration,
+    minWaiting: null,
+    backlogMinutes: null,
+  },
+  schedule_missed: {
+    graceMinutes: null,
+    paused: null,
+    missedSchedules: null,
+    schedulerId: null,
+    dueAt: null,
+  },
+}
+
+const MAX_LISTED_SCHEDULES = 5
+const SCHEDULE_STATES: Record<string, string> = {
+  waiting: 'not started',
+  stopped: 'no next run planned',
+}
+
+/** Incidents name only the newest schedules, and count all of them. */
+function MissedSchedules({ schedules, total }: { schedules: unknown[]; total: unknown }) {
+  const listed = schedules
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .slice(0, MAX_LISTED_SCHEDULES)
+  const others = Math.max(schedules.length, Number(total) || 0) - listed.length
+  return (
+    <ul className="space-y-1.5">
+      {listed.map(({ id, dueAt, state }) => (
+        <li key={String(id)}>
+          <span className="font-mono">{String(id)}</span>
+          <span className="block text-muted-foreground">
+            Due {formatAlertDate(typeof dueAt === 'string' ? dueAt : null)}
+            {SCHEDULE_STATES[String(state)] ? ` · ${SCHEDULE_STATES[String(state)]}` : ''}
+          </span>
+        </li>
+      ))}
+      {others > 0 ? <li className="text-muted-foreground">and {others} more</li> : null}
+    </ul>
+  )
+}
+
+function formatContextEntries({
+  type,
+  context,
+}: AlertEventRecord): Array<{ label: string; value: ReactNode }> {
+  const entries: Array<{ label: string; value: ReactNode }> = []
   for (const [key, raw] of Object.entries(context ?? {})) {
     if (raw === null || raw === undefined || raw === '') continue
+    const known = CONTEXT_FORMATS[type]?.[key]
+    if (known === null) continue
+    if (known) {
+      entries.push({ label: known.label, value: known.format?.(raw) ?? String(raw) })
+      continue
+    }
+    if (type === 'schedule_missed' && key === 'schedules' && Array.isArray(raw)) {
+      entries.push({
+        label: 'Missed schedules',
+        value: <MissedSchedules schedules={raw} total={context.missedSchedules} />,
+      })
+      continue
+    }
+    // What the monitor remembers about the message; the summary says the same.
+    if (key === 'announcement') continue
+    // An ID says nothing to people. It is shown as a link instead.
+    if (key === 'announcedWith') continue
     const value =
       typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean'
         ? String(raw)
-        : JSON.stringify(raw)
+        : Array.isArray(raw) && raw.every((item) => typeof item === 'string')
+          ? raw.join(', ')
+          : JSON.stringify(raw)
     entries.push({ label: humanizeKey(key), value })
   }
   return entries

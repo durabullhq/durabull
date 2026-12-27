@@ -45,7 +45,8 @@ export function sanitizeAlertEventContext(
 
   const sanitized: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(context as Record<string, unknown>)) {
-    if (SENSITIVE_KEY.test(key)) {
+    // `announcement` is the monitor's own note about which schedules it has reported.
+    if (SENSITIVE_KEY.test(key) || key === 'announcement') {
       continue
     }
     const next = sanitizeAlertContextValue(value, depth + 1)

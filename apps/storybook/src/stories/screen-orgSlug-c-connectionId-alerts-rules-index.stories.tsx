@@ -15,3 +15,4 @@ export const Viewer: Story = { parameters: { viewer: true } }
 export const Empty: Story = { parameters: { fixtureState: 'empty' } }
 export const Loading: Story = { parameters: { fixtureState: 'loading' } }
 export const Unavailable: Story = { parameters: { fixtureState: 'error' } }
+export const NoRules: Story = { parameters: { fixtureState: 'no-alerts' } }

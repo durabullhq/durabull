@@ -109,7 +109,7 @@ export const alertEventSummarySchema = z.object({
   type: z
     .string()
     .describe(
-      'Alert rule type (failure_threshold, failure_rate, queue_stalled, job_failed, redis_health).'
+      'Alert rule type (failure_threshold, failure_rate, queue_stalled, job_failed, redis_health, workers_missing, backlog, schedule_missed).'
     ),
   status: z.string().describe('firing, resolved, or suppressed.'),
   summary: z.string(),

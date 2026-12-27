@@ -36,10 +36,12 @@ import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { z } from 'zod'
 import { AddJobDialog } from '@/components/add-job-dialog'
 import { SERIES_COLOR } from '@/components/analytics/chart-series'
+import { QueueHistory } from '@/components/analytics/queue-history'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PlanBadge } from '@/components/billing/plan-access'
 import { useConnection } from '@/components/connection-provider'
 import { DeleteQueueDialog } from '@/components/delete-queue-dialog'
+import { FailedJobGroups } from '@/components/failed-job-groups'
 import { JobRemoveButton } from '@/components/job-remove-button'
 import { PageTitle } from '@/components/page-title'
 import { PurgeQueueDialog } from '@/components/purge-queue-dialog'
@@ -93,6 +95,8 @@ const queueSearchSchema = z.object({
   section: z.enum(['jobs', 'observability']).catch('jobs'),
   tab: z.enum(['jobs', 'scheduled']).catch('jobs'),
   status: z.enum(['', 'waiting', 'active', 'delayed', 'completed', 'failed']).catch(''),
+  // How failed jobs are shown; other statuses only have the list.
+  view: z.enum(['list', 'errors']).catch('list'),
   jobId: z.string().catch(''),
   name: z.string().catch(''),
   data: z.string().catch(''),
@@ -144,6 +148,7 @@ function QueueDetailPage() {
     section,
     tab,
     status,
+    view = 'list',
     jobId,
     name = '',
     data: dataSearch = '',
@@ -190,6 +195,7 @@ function QueueDetailPage() {
     })
 
   const { data: queue, isLoading: queueLoading, error: queueError } = useQueue(queueName)
+  const showErrorGroups = status === 'failed' && view === 'errors'
   const {
     data: jobsData,
     isLoading: jobsLoading,
@@ -197,13 +203,18 @@ function QueueDetailPage() {
     isFetchingNextPage: jobsFetchingNextPage,
     hasNextPage: hasMoreJobs,
     fetchNextPage: fetchNextJobsPage,
-  } = useJobs(queueName, {
-    status: status || undefined,
-    jobId: jobId || undefined,
-    name: name || undefined,
-    data: dataSearch || undefined,
-    pageSize: 20,
-  })
+  } = useJobs(
+    queueName,
+    {
+      status: status || undefined,
+      jobId: jobId || undefined,
+      name: name || undefined,
+      data: dataSearch || undefined,
+      pageSize: 20,
+    },
+    // The list carries payloads, so it is not read behind the groups.
+    { enabled: !showErrorGroups }
+  )
   const {
     data: metrics,
     isLoading: metricsLoading,
@@ -433,7 +444,7 @@ function QueueDetailPage() {
 
   useEffect(() => {
     const container = jobsScrollRef.current
-    if (!container || section !== 'jobs' || tab !== 'jobs') {
+    if (!container || section !== 'jobs' || tab !== 'jobs' || showErrorGroups) {
       return
     }
 
@@ -447,7 +458,7 @@ function QueueDetailPage() {
 
     container.addEventListener('scroll', onScroll)
     return () => container.removeEventListener('scroll', onScroll)
-  }, [section, tab])
+  }, [section, tab, showErrorGroups])
 
   const updateSearch = useCallback(
     (patch: Partial<z.infer<typeof queueSearchSchema>>) =>
@@ -457,6 +468,7 @@ function QueueDetailPage() {
           section,
           tab,
           status,
+          view,
           jobId,
           name,
           data: dataSearch,
@@ -466,7 +478,7 @@ function QueueDetailPage() {
         },
         replace: true,
       }),
-    [navigate, section, tab, status, jobId, name, dataSearch, hideScheduled, page]
+    [navigate, section, tab, status, view, jobId, name, dataSearch, hideScheduled, page]
   )
 
   // Metric cells are the status filter: one click to filter, the same click again to clear.
@@ -476,7 +488,7 @@ function QueueDetailPage() {
         queue_name: queueName,
         filter_status: nextStatus || 'all',
       })
-      updateSearch({ section: 'jobs', tab: 'jobs', status: nextStatus, page: 1 })
+      updateSearch({ section: 'jobs', tab: 'jobs', status: nextStatus, view: 'list', page: 1 })
     },
     [queueName, updateSearch]
   )
@@ -498,6 +510,16 @@ function QueueDetailPage() {
     },
     [updateSearch]
   )
+
+  // Searches and selections belong to the list. The groups cover the queue's failed jobs.
+  const showFailedJobsAs = (nextView: typeof view) => {
+    if (nextView === view) return
+    setSelectedJobs(new Set())
+    setJobIdInput('')
+    setNameInput('')
+    setDataInput('')
+    updateSearch({ view: nextView, jobId: '', name: '', data: '', page: 1 })
+  }
 
   const handleTogglePause = useCallback(() => {
     if (queue?.isPaused) {
@@ -1136,6 +1158,13 @@ function QueueDetailPage() {
             </div>
           </Panel>
 
+          <QueueHistory
+            connectionId={connectionId}
+            queueName={queueName}
+            // Durabull keeps at most 30 days, so that is all there is to "ALL".
+            windowMinutes={metricsWindowMinutes ?? 43_200}
+          />
+
           <div className="grid items-start gap-4 lg:grid-cols-3">
             <div className="space-y-4">
               <FactPanel title={`Window detail · ${selectedWindowLabel}`}>
@@ -1400,7 +1429,23 @@ function QueueDetailPage() {
                 </TabsTrigger>
               </TabsList>
 
-              {tab === 'scheduled' ? (
+              {tab === 'jobs' && status === 'failed' ? (
+                <Tabs
+                  value={view}
+                  onValueChange={(nextView) => showFailedJobsAs(nextView as typeof view)}
+                >
+                  <TabsList role="group" aria-label="Show failed jobs" className="shrink-0">
+                    <TabsTrigger value="list" aria-pressed={view === 'list'}>
+                      List
+                    </TabsTrigger>
+                    <TabsTrigger value="errors" aria-pressed={view === 'errors'}>
+                      By error
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              ) : null}
+
+              {tab === 'jobs' && showErrorGroups ? null : tab === 'scheduled' ? (
                 canOperate ? (
                   <Button
                     variant="outline"
@@ -1515,7 +1560,16 @@ function QueueDetailPage() {
               )}
             </PanelHeader>
 
-            {tab === 'jobs' ? (
+            {tab === 'jobs' && showErrorGroups ? (
+              <FailedJobGroups
+                key={`${connectionId}:${queueName}`}
+                orgSlug={orgSlug}
+                connectionId={connectionId}
+                queueName={queueName}
+                isPaused={isPaused}
+                canRetry={canOperate === true}
+              />
+            ) : tab === 'jobs' ? (
               <>
                 <div
                   ref={jobsScrollRef}

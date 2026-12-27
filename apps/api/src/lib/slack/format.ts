@@ -70,6 +70,9 @@ export const RULE_TYPE_LABELS: Record<string, string> = {
   queue_stalled: 'Queue stalled',
   job_failed: 'Job failed',
   redis_health: 'Redis health',
+  workers_missing: 'Workers missing',
+  backlog: 'Backlog',
+  schedule_missed: 'Scheduled job missed',
 }
 
 export function ruleTypeLabel(type: string): string {

@@ -85,6 +85,10 @@ vi.mock('@/components/app-top-bar', () => ({
   },
 }))
 
+vi.mock('@/components/analytics/queue-history', () => ({
+  QueueHistory: () => null,
+}))
+
 vi.mock('@/components/add-job-dialog', () => ({
   AddJobDialog: () => null,
 }))

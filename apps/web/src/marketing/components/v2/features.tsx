@@ -162,8 +162,8 @@ const cells = [
   },
   {
     title: 'Alerts that find you',
-    body: 'Failure thresholds, failure rates, and stalled-queue rules run in a background monitor. Routes to Slack with one-click acknowledge, resolve and retry, plus email, signed webhooks, and Linear.',
-    meta: 'slack · email · webhooks (hmac) · linear',
+    body: 'Failure thresholds, failure rates, and stalled-queue rules run in a background monitor. Routes to Slack with one-click acknowledge, resolve and retry, plus PagerDuty, email, signed webhooks, and Linear.',
+    meta: 'slack · pagerduty · email · webhooks (hmac) · linear',
   },
   {
     title: 'Every environment, one org',
@@ -217,7 +217,7 @@ const beforeRows = [
 ]
 
 const afterRows = [
-  ['03:12', 'Failure-rate alert → signed webhook → PagerDuty middleware.'],
+  ['03:12', 'Failure-rate alert → PagerDuty pages the on-call.'],
   ['03:14', 'On-call opens the failed job: stack trace, payload, attempts.'],
   ['03:19', 'Root cause found in logs. Bulk retry from the same screen.'],
   ['03:21', 'Linear issue auto-filed. Backlog drains. Back to bed.'],
