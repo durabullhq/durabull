@@ -22,7 +22,7 @@ import { AUTHLESS_ORG_ID, getAuthlessContext, resetAuthlessStateForTests } from 
 import { __redisHealthCleanupTestUtils } from '../lib/redis-health-cleanup'
 import { evaluateMcpBillingPolicy } from '../mcp/policy/mcp-billing-guard'
 import { createBillingOrganizationPolicy } from './auth-policy'
-import { CheckoutRefusedError, startCheckout } from './checkout'
+import { CheckoutRefusedError, canStartTrial, startCheckout } from './checkout'
 import { type BillingConfig, setBillingConfigForTests } from './config'
 import {
   getEntitlement,
@@ -892,6 +892,34 @@ describe('Cloud billing', () => {
       enabled: false,
       planCode: 'self_hosted',
     })
+  })
+
+  it('offers the free trial only while Checkout would accept it', async () => {
+    const app = await createApp()
+    const offered = async () =>
+      (await json(await app.request('/api/billing/entitlement'))).trialOfferDays
+    expect(await offered()).toBe(14)
+    expect((await json(await app.request('/api/billing'))).trialEligible).toBe(true)
+
+    // The organization has had a subscription before, so it is no longer new.
+    await subscribe(AUTHLESS_ORG_ID)
+    expect(await offered()).toBeNull()
+    await subscribe(AUTHLESS_ORG_ID, { status: 'canceled', endedAt: new Date() })
+    invalidateEntitlementCache()
+    expect(await offered()).toBeNull()
+    expect((await json(await app.request('/api/billing'))).trialEligible).toBe(false)
+  })
+
+  it('offers no trial to an unverified email or while trials or purchases are off', async () => {
+    const owner = { id: 'authless-user', emailVerified: true }
+    expect(await canStartTrial(AUTHLESS_ORG_ID, owner)).toBe(true)
+    expect(await canStartTrial(AUTHLESS_ORG_ID, { ...owner, emailVerified: false })).toBe(false)
+    const { getBillingConfig } = await import('./config')
+    const config = getBillingConfig()
+    setBillingConfigForTests({ ...config, trialsEnabled: false })
+    expect(await canStartTrial(AUTHLESS_ORG_ID, owner)).toBe(false)
+    setBillingConfigForTests({ ...config, purchasesEnabled: false })
+    expect(await canStartTrial(AUTHLESS_ORG_ID, owner)).toBe(false)
   })
 
   it('lists the organization’s invoices for the owner and survives a Stripe failure', async () => {
