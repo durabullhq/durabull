@@ -167,9 +167,9 @@ export class Connector {
     if (this.isServed) this.log.info(`One of the connections to Durabull ended: ${why}`)
     else this.log.warn(`Disconnected from Durabull: ${why}`)
     if (code === SocketClose.TokenRevoked || code === SocketClose.ConnectionUnavailable) {
-      this.notBefore = Date.now() + jitter(this.timings.retryMaxMs)
+      this.waitAtLeast(jitter(this.timings.retryMaxMs))
     } else if (code === SocketClose.Replaced || code === SocketClose.Full) {
-      this.notBefore = Date.now() + this.timings.refusedRetryMs * (0.75 + Math.random() * 0.5)
+      this.waitAtLeast(this.refusedWait())
     }
     // The time of a retry that was planned before can be too early now.
     if (this.timer) clearTimeout(this.timer)
@@ -197,9 +197,19 @@ export class Connector {
     this.lastProblem = text
 
     if (rejected && [401, 403, 404, 426].includes(rejected.status)) {
-      return this.timings.refusedRetryMs * (0.75 + Math.random() * 0.5)
+      return this.waitAtLeast(this.refusedWait())
     }
-    return (rejected?.retryAfterMs ?? 0) + this.backoff()
+    return this.waitAtLeast(rejected?.retryAfterMs ?? 0) + this.backoff()
+  }
+
+  /** Holds for every retry from now on, also when another connection closes in the meantime. */
+  private waitAtLeast(ms: number): number {
+    this.notBefore = Math.max(this.notBefore, Date.now() + ms)
+    return ms
+  }
+
+  private refusedWait(): number {
+    return this.timings.refusedRetryMs * (0.75 + Math.random() * 0.5)
   }
 
   private backoff(): number {

@@ -52,8 +52,9 @@ export function ConnectorSetup({
       </pre>
       {replaces && runner === 'docker' ? (
         <p className="text-xs text-muted-foreground">
-          The old container has the same name. Note its Redis address, then remove it before you run
-          this: <code className="font-mono">docker rm -f {connectorContainer(connectionId)}</code>
+          The old container has the same name. Note its Redis address and other settings, then
+          remove it before you run this:{' '}
+          <code className="font-mono">docker rm -f {connectorContainer(connectionId)}</code>
         </p>
       ) : null}
       <p className="text-xs text-muted-foreground">

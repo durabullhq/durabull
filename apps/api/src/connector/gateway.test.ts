@@ -233,6 +233,7 @@ describe('login', () => {
     // The server asks for a minute, which is too long for a test.
     const waiting = second.connector as unknown as {
       timer: ReturnType<typeof setTimeout> | null
+      notBefore: number
       schedule(ms: number): void
     }
     first.connector.stop()
@@ -240,6 +241,8 @@ describe('login', () => {
     await until(() => waiting.timer !== null, 'the next attempt')
     clearTimeout(waiting.timer as ReturnType<typeof setTimeout>)
     waiting.timer = null
+    expect(waiting.notBefore).toBeGreaterThan(Date.now() + 30_000)
+    waiting.notBefore = 0
     waiting.schedule(0)
     await until(() => hub.isOnline(CONNECTION_B), 'second connector')
   })
@@ -336,6 +339,37 @@ describe('login', () => {
     await until(() => log.some((line) => line.includes('no room')), 'told to wait')
     await Bun.sleep(600)
     expect(sockets.length).toBe(1)
+  })
+
+  test('nor does it come back early when its other connection is lost meanwhile', async () => {
+    const token = new MemoryRepository().allow(CONNECTION_A)
+    const sockets: Bun.ServerWebSocket<undefined>[] = []
+    let logins = 0
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: (request, bun) => {
+        logins += 1
+        if (logins === 1 && bun.upgrade(request, { data: undefined })) return undefined
+        return Response.json({ code: 'busy' }, { status: 503, headers: { 'Retry-After': '30' } })
+      },
+      websocket: {
+        message() {},
+        open(ws) {
+          sockets.push(ws)
+          ws.sendBinary(encodeJson(FrameType.Welcome, { instance: 'one' }))
+          ws.sendBinary(encodeJson(FrameType.Peers, { instances: ['one', 'two'] }))
+        },
+      },
+    })
+    cleanup.push(() => server.stop(true))
+    const { log } = connect(`http://127.0.0.1:${server.port}`, token, 'redis://unused')
+    await until(() => log.some((line) => line.includes('Cannot connect')), 'refused')
+    sockets[0]?.terminate()
+    await until(() => log.some((line) => line.includes('Disconnected')), 'lost')
+    // Without the 30 seconds it would be back within 100 ms.
+    await Bun.sleep(400)
+    expect(logins).toBe(2)
   })
 
   test('a token that is replaced during the login does not stay connected', async () => {

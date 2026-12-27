@@ -88,7 +88,7 @@ ACL SETUSER durabull on >a-long-password ~bull:* +@all -@admin -@dangerous +info
 | **Connector offline** | It was connected before. Check that it still runs and that the network allows outgoing HTTPS. |
 | "The connector is online, but cannot reach Redis" | `REDIS_URL` is wrong for the place where the connector runs. In a container, `localhost` is the container itself. |
 | "Redis authentication failed" | Check the user name and password in `REDIS_URL`. |
-| "The connector token is not valid" in its log | The token was replaced or revoked. Start the connector with the new one. With Docker, remove the old container first, because it has the same name: `docker rm -f <name>`. |
+| "The connector token is not valid" in its log | The token was replaced or revoked. Start the connector with the new one. With Docker, the old container has the same name. First keep a copy of its `REDIS_URL` and any TLS or proxy settings in a safe place, then remove it with `docker rm -f <name>`. |
 | "This connector version is not supported" in its log | Install the current version. |
 
 While the connector is offline, pages of this connection say so and alert rules are not checked. No

@@ -105,14 +105,13 @@ export function hasAuthError(result: AuthResponse): boolean {
  */
 const appConfigSyncedFor = new WeakMap<
   QueryClient,
-  { userId: string; organizationId: string | null }
+  { userId: string | null; organizationId: string | null }
 >()
 
 /** What the config says about one organization must not be shown to the next one until it is fetched. */
 function forgetOrganizationConfig(queryClient: QueryClient) {
-  queryClient.setQueryData<AppConfigResponse>(
-    appConfigQueryKey,
-    (config) => config && { ...config, connectors: false }
+  queryClient.setQueryData<AppConfigResponse>(appConfigQueryKey, (config) =>
+    config?.connectorsByOrganization ? { ...config, connectors: false } : config
   )
 }
 
@@ -158,16 +157,15 @@ export function useAuth() {
   // The server updates user.lastSignInAt during this request.
   useEffect(() => {
     const synced = appConfigSyncedFor.get(queryClient)
-    if (user && synced?.userId === user.id && synced.organizationId === configOrganizationId) {
-      return
+    const userId = user?.id ?? null
+    if (!synced && !userId) return
+    if (synced?.userId === userId && synced.organizationId === configOrganizationId) return
+    // Also when somebody signs in after a sign-out: an answer for the user before can arrive in between.
+    if (synced && (synced.organizationId || synced.userId !== userId)) {
+      forgetOrganizationConfig(queryClient)
     }
-    if (synced?.organizationId) forgetOrganizationConfig(queryClient)
-    if (!user) {
-      appConfigSyncedFor.delete(queryClient)
-      return
-    }
-
-    appConfigSyncedFor.set(queryClient, { userId: user.id, organizationId: configOrganizationId })
+    appConfigSyncedFor.set(queryClient, { userId, organizationId: configOrganizationId })
+    if (!userId) return
     void queryClient.invalidateQueries({ queryKey: appConfigQueryKey })
   }, [queryClient, user, configOrganizationId])
 

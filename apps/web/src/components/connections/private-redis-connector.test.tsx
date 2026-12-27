@@ -50,6 +50,7 @@ vi.mock('@/hooks/use-connector', async () => {
         data,
         error: null,
         isPending,
+        reset: () => setData(undefined),
         mutate: (_: unknown, options?: { onSettled?: () => void }) => {
           rotate()
           setPending(true)
@@ -65,8 +66,9 @@ vi.mock('@/hooks/use-connector', async () => {
     useRevokeConnectorToken: () => ({
       error: null,
       isPending: false,
-      mutate: (_: unknown, options?: { onSettled?: () => void }) => {
+      mutate: (_: unknown, options?: { onSettled?: () => void; onSuccess?: () => void }) => {
         revoke()
+        options?.onSuccess?.()
         options?.onSettled?.()
       },
     }),
@@ -193,6 +195,19 @@ describe('ConnectorDialog', () => {
     expect(screen.getByTestId('connector-command')).toHaveTextContent('dbrc_new')
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a new token although the state could not be read again, until it is revoked', () => {
+    status.value = connector('revoked')
+    const view = render(<ConnectorDialog {...props} canManage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Create token' }))
+    expect(screen.getByTestId('connector-command')).toHaveTextContent('dbrc_new')
+
+    status.value = connector('waiting')
+    view.rerender(<ConnectorDialog {...props} canManage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }))
+    expect(screen.queryByTestId('connector-command')).not.toBeInTheDocument()
   })
 
   it('asks before revoking', () => {

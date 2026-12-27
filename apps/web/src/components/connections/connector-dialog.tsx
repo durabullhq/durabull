@@ -51,7 +51,7 @@ export function ConnectorDialog({
               A program in your network that connects this Redis to Durabull.
             </DialogDescription>
           </DialogHeader>
-          {token && !revoked ? (
+          {token ? (
             <ConnectorSetup connectionId={connection.id} token={token} replaces />
           ) : (
             <div className="space-y-3">
@@ -111,7 +111,9 @@ export function ConnectorDialog({
         isConfirming={rotate.isPending || revoke.isPending}
         onConfirm={() => {
           const done = { onSettled: () => setConfirming(null) }
-          if (confirming === 'revoke') revoke.mutate(undefined, done)
+          // The new token is shown whatever the last known state says, until it is revoked here.
+          if (confirming === 'revoke')
+            revoke.mutate(undefined, { ...done, onSuccess: rotate.reset })
           else rotate.mutate(undefined, done)
         }}
       />

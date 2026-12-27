@@ -224,6 +224,30 @@ describe('useAuth app config sync', () => {
     expect(await view.findByText('not offered')).toBeInTheDocument()
   })
 
+  it('nor when the answer for the user before arrives after the sign-out', async () => {
+    const config = { authless: false, connectorsByOrganization: true, connectors: true }
+    configGetMock.mockImplementation(async () => ({ ok: true, json: async () => config }))
+    function Option() {
+      const { connectors: offered } = useAppMode()
+      return <p>{offered ? 'offered' : 'not offered'}</p>
+    }
+    const queryClient = createQueryClient()
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <AuthConsumer />
+        <Option />
+      </QueryClientProvider>
+    )
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    await setSession(SIGNED_OUT)
+    // What a request that was on its way leaves behind.
+    await act(async () => queryClient.setQueryData(appConfigQueryKey, config))
+    configGetMock.mockImplementation(() => new Promise(() => {}))
+    await setSession(signedIn('user-2', 'org-2'))
+    expect(await view.findByText('not offered')).toBeInTheDocument()
+  })
+
   it('syncs each query client on its own', async () => {
     const first = createQueryClient()
     const second = createQueryClient()
