@@ -33,11 +33,8 @@ vi.mock('@tanstack/react-router', () => ({
     onClick: () => void
   }) => (
     <a
-      href={`/${params.orgSlug}/c/${params.connectionId}/alerts?${new URLSearchParams(search)}`}
-      onClick={(event) => {
-        event.preventDefault()
-        onClick()
-      }}
+      href={`#/${params.orgSlug}/c/${params.connectionId}/alerts?${new URLSearchParams(search)}`}
+      onClick={onClick}
     >
       {children}
     </a>
@@ -129,7 +126,7 @@ describe('AlertEventDetailsDialog', () => {
     expect(screen.queryByText(/raw-id/)).not.toBeInTheDocument()
     expect(screen.getByText('a, b')).toBeInTheDocument()
     const link = screen.getByRole('link', { name: 'Stalled · email:receipts' })
-    expect(link).toHaveAttribute('href', '/acme/c/conn-1/alerts?status=all&queue=email%3Areceipts')
+    expect(link).toHaveAttribute('href', '#/acme/c/conn-1/alerts?status=all&queue=email%3Areceipts')
     await user.click(link)
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
