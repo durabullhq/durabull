@@ -570,6 +570,47 @@ describe('alert evaluator', () => {
     expect(rate(queue(true, metrics([1, 1], at), failures)).summary).toContain(
       'set metrics.maxDataPoints to at least 15'
     )
+    // Only the last hour of metrics is read, so keeping more of them would not help.
+    const { summary } = evaluateFailureRate(
+      { rate: 0.2, windowMinutes: 240, minSample: 5 },
+      queue(false, metrics(Array(61).fill(1), at), [
+        { at: at - MINUTE, failed: 100, completed: 0 },
+      ]),
+      null,
+      now
+    )
+    expect(summary).toContain('once it has watched the queue for 240 minutes')
+    expect(summary).not.toContain('maxDataPoints')
+  })
+
+  it('says why the events could not be read', () => {
+    const now = new Date('2026-03-02T08:00:00.000Z')
+    const at = now.getTime()
+    const eventsError = 'The Redis user is not allowed to run XREVRANGE.'
+    const snapshot = createSnapshot({
+      jobCounts: { failed: 42, waiting: 8, active: 2, completed: 0 },
+      eventsError,
+      history: {
+        failuresFrom: at - 60 * MINUTE,
+        completionsFrom: null,
+        buckets: [{ at: at - MINUTE, failed: 10, completed: 0 }],
+        gap: { from: at - 30 * MINUTE, to: at - 5 * MINUTE, failed: 0, completed: 0, lossy: true },
+        metricCounts: { failed: 0, completed: 0 },
+        newestFailure: null,
+        work: { since: at - 20 * MINUTE, known: true },
+        scan: null,
+      },
+    })
+    for (const evaluation of [
+      evaluateQueueStalled({ stalledMinutes: 10 }, snapshot, null, now),
+      evaluateFailureRate({ rate: 0.2, windowMinutes: 15, minSample: 5 }, snapshot, null, now),
+      evaluateFailureThreshold({ count: 20, windowMinutes: 15 }, snapshot, null, now),
+    ]) {
+      expect(evaluation).toMatchObject({ triggered: false, available: false })
+      expect(evaluation.summary).toContain(
+        `could not be read, so nobody can be sure. ${eventsError}`
+      )
+    }
   })
 
   it('does not take the first look at a queue for a stall', () => {

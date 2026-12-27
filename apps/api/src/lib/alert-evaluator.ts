@@ -38,6 +38,8 @@ export interface QueueSnapshot {
   redisReadAt?: number
   /** Failed jobs newer than any the last poll saw, and when the newest one finished. */
   newFailures?: { count: number; newest: number }
+  /** Why the events could not be read, if a rule needed them. */
+  eventsError?: string
   /** What earlier polls add to this one. Without it, only the cursor's totals are known. */
   history?: QueueHistory
 }
@@ -198,6 +200,9 @@ export function evaluateRedisHealthRule(
   }
   return evaluateRedisHealth(parsed.data, snapshot)
 }
+
+/** How far back the points go that are read in every poll, whatever the workers keep. */
+export const METRICS_READ_MINUTES = 60
 
 /** Older metrics may be left from workers that no longer collect them. */
 const METRICS_IN_USE_MS = 24 * 60 * MINUTE_MS
@@ -360,9 +365,7 @@ export function evaluateFailureThreshold(
       ? `${window.failed} jobs failed in ${snapshot.queueName} (last ${config.windowMinutes} min, threshold: ${config.count})`
       : available
         ? ''
-        : window.watched
-          ? FAILURES_UNKNOWN
-          : NOT_WATCHED_YET,
+        : (describeUnread(snapshot) ?? (window.watched ? FAILURES_UNKNOWN : NOT_WATCHED_YET)),
     context: {
       // Webhook receivers know both names.
       delta: window.failed,
@@ -402,13 +405,14 @@ export function evaluateFailureRate(
       ? `${(rate * 100).toFixed(1)}% failure rate in ${snapshot.queueName} (${window.failed}/${totalProcessed} jobs, threshold: ${(config.rate * 100).toFixed(0)}%)`
       : available
         ? ''
-        : uncounted
-          ? needsSetup
-            ? `The queue keeps no events and its workers collect no metrics, so completed jobs cannot be counted and the failure rate is unknown. ${TURN_ON_METRICS}`
-            : describeUncounted(snapshot, capturedAt.getTime(), config.windowMinutes)
-          : window.watched
-            ? FAILURES_UNKNOWN
-            : NOT_WATCHED_YET,
+        : (describeUnread(snapshot) ??
+          (uncounted
+            ? needsSetup
+              ? `The queue keeps no events and its workers collect no metrics, so completed jobs cannot be counted and the failure rate is unknown. ${TURN_ON_METRICS}`
+              : describeUncounted(snapshot, capturedAt.getTime(), config.windowMinutes)
+            : window.watched
+              ? FAILURES_UNKNOWN
+              : NOT_WATCHED_YET)),
     ...(needsSetup ? { needsSetup } : {}),
     context: {
       rate,
@@ -424,10 +428,16 @@ export function evaluateFailureRate(
 
 function describeUncounted(snapshot: QueueSnapshot, now: number, windowMinutes: number): string {
   const { active, covered } = countMetrics(snapshot.completedMetrics, now, windowMinutes)
-  return active && !covered
-    ? `The metrics of this queue do not reach back over the whole window yet, and its events do not either, so the failure rate is unknown. If this stays so, set metrics.maxDataPoints to at least ${windowMinutes} on every worker.`
-    : 'The completed jobs of this window cannot be counted yet, so the failure rate is unknown.'
+  if (!active || covered) {
+    return 'The completed jobs of this window cannot be counted yet, so the failure rate is unknown.'
+  }
+  return windowMinutes > METRICS_READ_MINUTES
+    ? `Durabull reads the metrics of the last ${METRICS_READ_MINUTES} minutes only, and the events of this queue do not cover the whole window either, so the failure rate is unknown. Durabull can tell once it has watched the queue for ${windowMinutes} minutes, if every worker collects metrics. A shorter window or a longer event stream (streams.events.maxLen) can be decided sooner.`
+    : `The metrics of this queue do not reach back over the whole window yet, and its events do not either, so the failure rate is unknown. If this stays so, set metrics.maxDataPoints to at least ${windowMinutes} on every worker.`
 }
+
+const describeUnread = ({ eventsError }: QueueSnapshot) =>
+  eventsError && `The events of this queue could not be read, so nobody can be sure. ${eventsError}`
 
 type RateWindow = Omit<ReturnType<typeof measureWindow>, 'watched'>
 
@@ -489,7 +499,8 @@ export function evaluateQueueStalled(
         : overdue
           ? needsSetup
             ? `The queue looks stalled, but it keeps no events and its workers collect no metrics, so finished jobs could have been missed. ${TURN_ON_METRICS}`
-            : 'The queue looks stalled, but its event stream does not reach back far enough to be sure.'
+            : (describeUnread(snapshot) ??
+              'The queue looks stalled, but its event stream does not reach back far enough to be sure.')
           : NOT_WATCHED_YET,
     ...(needsSetup ? { needsSetup } : {}),
     context: {
