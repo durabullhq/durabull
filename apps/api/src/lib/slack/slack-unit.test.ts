@@ -171,6 +171,16 @@ describe('Slack alert messages', () => {
       'Resolved automatically: the job completed after 42m'
     )
 
+    const gone = buildAlertMessage({
+      ...view,
+      state: 'resolved',
+      resolvedAt: new Date('2026-11-12T10:42:00Z'),
+      resolutionReason: 'queue_not_found',
+    })
+    expect(JSON.stringify(gone)).toContain(
+      'Resolved automatically: the queue is no longer found in Redis under this connection’s prefix after 42m'
+    )
+
     const disabled = buildAlertMessage({ ...view, actionsEnabled: false })
     expect(actionIds(disabled)).toEqual([`${SLACK_ACTIONS.openLink}.incident`])
     expect(JSON.stringify(disabled)).toContain('Actions from Slack are turned off')

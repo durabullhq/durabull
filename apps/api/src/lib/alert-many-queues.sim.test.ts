@@ -90,6 +90,10 @@ async function setUp(
   mock.module('./redis', () => ({
     ...realRedis,
     getQueue: async (_id: string, _url: string, name: string) => queues.get(name),
+    getRedis: async () => ({
+      exists: async (key: string) =>
+        queues.has(key.slice('bull:'.length, -':meta'.length)) ? 1 : 0,
+    }),
   }))
   const rule = await alertRuleRepository.create({
     organizationId: ORG,
@@ -211,8 +215,7 @@ describe('one rule for many queues', () => {
 
     it('ends its incident if it was deleted', async () => {
       const { poll, events } = await openIncidents()
-      const [gone] = queues.values()
-      if (gone) gone.deleted = true
+      queues.delete('queue-000')
       await forget('queue-000')
       await poll()
       const all = await events()
@@ -221,7 +224,28 @@ describe('one rule for many queues', () => {
           .map((event) => event.queueName)
           .sort()
       ).toEqual(['queue-001', 'queue-002'])
-      expect(all.find((event) => event.queueName === 'queue-000')?.status).toBe('resolved')
+      expect(all.find((event) => event.queueName === 'queue-000')).toMatchObject({
+        status: 'resolved',
+        linearResolutionReason: 'queue_not_found',
+      })
+    })
+
+    it('keeps its incident if Redis does not say whether it exists', async () => {
+      const { poll, events } = await openIncidents()
+      const getRedis = mock(async () => ({
+        exists: async () => {
+          throw new Error('Connection is closed.')
+        },
+      }))
+      mock.module('./redis', () => ({
+        ...realRedis,
+        getQueue: async (_id: string, _url: string, name: string) => queues.get(name),
+        getRedis,
+      }))
+      await forget('queue-000')
+      await poll()
+      expect(getRedis).toHaveBeenCalled()
+      expect(open(await events())).toHaveLength(3)
     })
 
     it('goes on checking it while it exists', async () => {
@@ -267,6 +291,40 @@ describe('one rule for many queues', () => {
       expect(JSON.stringify(row)).toContain('EVALSHA')
       expect(JSON.stringify(row)).not.toContain('secret-name')
       queue.getJobCounts = getJobCounts
+      await poll()
+      expect(await reasons(rule)).toEqual([])
+    })
+
+    it('keeps the reason while a queue fails for another reason', async () => {
+      const { rule, poll } = await setUp(3)
+      const [first, second] = [queues.get('queue-000'), queues.get('queue-001')]
+      if (!first || !second) throw new Error('No queue')
+      const { getJobCounts } = first
+      const fail = (queue: SimulatedQueue, error: Error) => {
+        queue.getJobCounts = async () => {
+          throw error
+        }
+      }
+      const isMarked = async (queueName: string) =>
+        (await reasons({ ...rule, queueName })).length > 0
+      fail(first, denied('evalsha'))
+      await poll()
+      expect(await isMarked('queue-000')).toBe(true)
+      // Nobody read it, so nothing shows that it is allowed again.
+      fail(first, new Error('Connection is closed.'))
+      await poll()
+      expect(await isMarked('queue-000')).toBe(true)
+      // Nor does a refusal elsewhere, which says nothing about the third queue either.
+      fail(second, denied('evalsha'))
+      await poll()
+      expect(await isMarked('queue-000')).toBe(true)
+      expect(await isMarked('queue-001')).toBe(true)
+      expect(await isMarked('queue-002')).toBe(false)
+      first.getJobCounts = getJobCounts
+      await poll()
+      expect(await isMarked('queue-000')).toBe(false)
+      expect(await isMarked('queue-001')).toBe(true)
+      second.getJobCounts = getJobCounts
       await poll()
       expect(await reasons(rule)).toEqual([])
     })

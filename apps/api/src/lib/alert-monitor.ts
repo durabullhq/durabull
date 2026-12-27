@@ -47,12 +47,7 @@ import {
   describeRefusal,
   readQueueSnapshot,
 } from './alert-queue-sample'
-import {
-  isRuleApplicableToQueue,
-  REFUSALS_CURSOR_SCOPE,
-  RefusalLog,
-  restoreRefusals,
-} from './alert-refusals'
+import { isRuleApplicableToQueue, REFUSALS_CURSOR_SCOPE, RefusalLog } from './alert-refusals'
 import {
   finalizePendingAlertRuleDeletion,
   syncLinearIssuesForResolvedEvents,
@@ -275,14 +270,28 @@ function getUniqueQueueNames(rules: AlertRule[], discoveredQueueNames: string[])
 const QUEUE_IS_GONE: AlertEvaluation = {
   triggered: false,
   available: true,
-  summary: 'The queue no longer exists.',
+  summary: '',
   context: {},
 }
 
-/** BullMQ keeps this key as long as the queue is there, also when it is empty. */
-async function queueExists(queue: Queue): Promise<boolean> {
-  const client = await queue.client
-  return (await client.exists(queue.keys.meta ?? '')) > 0
+/**
+ * BullMQ keeps the `meta` key as long as the queue is there, also when it is empty. Ask before
+ * `getQueue`, which writes that key and so brings a deleted queue back.
+ */
+async function queueExists(connection: RedisConnection, queueName: string): Promise<boolean> {
+  const redis = await getRedis(
+    connection.id,
+    connection.url,
+    undefined,
+    toRedisConnectionOptions(connection.allowSelfSignedCerts)
+  )
+  try {
+    return (await redis.exists(`${connection.prefix}:${queueName}:meta`)) > 0
+  } catch (error) {
+    // Not allowed to ask, so go on as if it were there.
+    if (describeRefusal(error)) return true
+    throw error
+  }
 }
 
 async function loadDiscoveredQueueNames(connectionId: string): Promise<string[]> {
@@ -705,10 +714,18 @@ async function processConnection(
     const workerNames = createWorkerNames()
     const announcements = new AnnouncementLimit()
     const refusals = new RefusalLog()
-    let tried = 0
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
-      tried += 1
+      refusals.start(queueName)
+      if (undiscovered.has(queueName) && !(await queueExists(connection, queueName))) {
+        for (const rule of queueRules) {
+          if (!activeScopes.has(`${rule.id}:${queueName}`)) continue
+          await processAlertEvaluation(rule, queueName, QUEUE_IS_GONE, connection)
+        }
+        refusals.clear(queueName)
+        return
+      }
+
       const queue = await getQueue(
         connectionId,
         connection.url,
@@ -716,14 +733,6 @@ async function processConnection(
         connection.prefix,
         toRedisConnectionOptions(connection.allowSelfSignedCerts)
       )
-
-      if (undiscovered.has(queueName) && !(await queueExists(queue))) {
-        for (const rule of queueRules) {
-          if (!activeScopes.has(`${rule.id}:${queueName}`)) continue
-          await processAlertEvaluation(rule, queueName, QUEUE_IS_GONE, connection)
-        }
-        return
-      }
 
       let cursorRow = cursorMap.get(queueName) as MonitorCursorRow | undefined
       let cursor: CursorState | null = cursorRow
@@ -812,6 +821,7 @@ async function processConnection(
         }
         sampled = { ...sampled, ...read }
       }
+      if (!sampled.signalsError) refusals.clear(queueName)
       // Counter deltas must use the time the values were actually observed,
       // not the start of a potentially slow Redis round trip.
       const capturedAt = new Date()
@@ -932,8 +942,11 @@ async function processConnection(
       await processWithConcurrency(queueNames, MAX_CONCURRENT_QUEUES, processQueue)
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
-      const stored = restoreRefusals(cursorMap.get(REFUSALS_CURSOR_SCOPE)?.lastMetricsSnapshot)
-      await refusals.store(connectionId, tried === queueNames.length, stored.refusals.length > 0)
+      await refusals.store(
+        connectionId,
+        queueNames,
+        cursorMap.get(REFUSALS_CURSOR_SCOPE)?.lastMetricsSnapshot
+      )
       if (mayContinueBackgroundWork()) {
         await announcements.sendSummaries(connection, markLegacyNotificationSentIfComplete)
       }
@@ -1190,7 +1203,8 @@ async function processAlertEvaluation(
         activeEvent.id,
         rule.organizationId,
         rule,
-        latestEvaluation
+        latestEvaluation,
+        evaluation === QUEUE_IS_GONE ? 'queue_not_found' : undefined
       )
       // Resolution atomically enqueues external cleanup. The bounded recovery
       // worker owns network I/O so polling cannot stall on provider outages.
@@ -1575,10 +1589,15 @@ async function autoResolveCompletedJobEvents(
   if (!connection) return []
 
   const resolved: AlertEvent[] = []
+  const existing = new Map<string, boolean>()
   for (const event of events) {
     if (!mayContinueBackgroundWork()) break
     const jobId = getEventJobId(event.context)
     if (!jobId) continue
+
+    const exists = existing.get(event.queueName) ?? (await queueExists(connection, event.queueName))
+    existing.set(event.queueName, exists)
+    if (!exists) continue
 
     const queue = await getQueue(
       connectionId,

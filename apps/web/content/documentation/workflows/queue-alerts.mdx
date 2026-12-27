@@ -167,8 +167,14 @@ resolves an open incident, and **Run live test** shows **Unavailable** with the 
   the list of rules shows **Cannot be checked** with the reason. All rules about queues need to run
   scripts (`EVALSHA` and `EVAL`).
 
-If a queue is deleted, its incidents from rules for all queues are resolved. A rule that names the queue
-keeps watching it, so a workers rule set to **Always** keeps its incident open.
+If a queue is deleted, or you change the prefix of the connection, incidents about queues that are no
+longer found are resolved for rules that watch all queues. Two cases are different, because checking a
+queue can create its entry in Redis again:
+
+- A rule that names the queue keeps watching it, so a workers rule set to **Always** keeps its incident
+  open. Change or delete the rule.
+- If Durabull restarts before it notices that a queue was deleted, the empty queue can return to your
+  list. Delete it again.
 
 The rules about workers, backlogs, and schedules start when they are created. Missing workers and
 backlogs need their full time from then on, unless another rule of the queue has already watched the same
