@@ -21,7 +21,7 @@ import { PausedBadge } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
-import { Badge } from '@/components/ui/badge'
+import { badgeVariants } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -474,9 +474,14 @@ function CannotCheckBadge({ reason }: { reason: string }) {
     <TooltipProvider delayDuration={200}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Badge variant="warning" aria-label={`Cannot be checked. ${reason}`}>
+          <button
+            type="button"
+            className={badgeVariants({ variant: 'warning' })}
+            aria-label={`Cannot be checked. ${reason}`}
+            onClick={(event) => event.stopPropagation()}
+          >
             Cannot be checked
-          </Badge>
+          </button>
         </TooltipTrigger>
         <TooltipContent className="max-w-64">{reason}</TooltipContent>
       </Tooltip>

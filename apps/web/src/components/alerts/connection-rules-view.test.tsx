@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -303,7 +303,8 @@ describe('ConnectionRulesView', () => {
     expect(screen.getByText('Muted')).toBeInTheDocument()
   })
 
-  it('shows that a rule cannot be checked, and why', () => {
+  it('shows that a rule cannot be checked, and why', async () => {
+    const user = userEvent.setup()
     const cannotCheck = 'Workers cannot be checked: too many clients.'
     useConnectionAlertRulesMock.mockReturnValue({
       isLoading: false,
@@ -316,7 +317,13 @@ describe('ConnectionRulesView', () => {
       },
     })
     render(<ConnectionRulesView orgSlug="acme" connectionId="conn-1" />)
-    expect(screen.getAllByLabelText(`Cannot be checked. ${cannotCheck}`)).toHaveLength(1)
+    const badges = screen.getAllByRole('button', { name: `Cannot be checked. ${cannotCheck}` })
+    expect(badges).toHaveLength(1)
+    // The reason also shows without a mouse, and asking for it does not open the rule.
+    act(() => badges[0]?.focus())
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(cannotCheck)
+    await user.keyboard('{Enter}')
+    expect(navigateMock).not.toHaveBeenCalled()
   })
 
   it('does not offer to edit or copy a rule of an unknown type', async () => {

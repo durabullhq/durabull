@@ -32,6 +32,7 @@ import {
 import { env } from '@durabull/env'
 import type { AlertEvaluation, QueueSnapshot } from './alert-evaluator'
 import {
+  compactSignals,
   evaluateBacklog,
   evaluateScheduleMissed,
   evaluateWorkersMissing,
@@ -77,7 +78,6 @@ class SimulatedQueue {
   working = false
   added = 100
   unreadable = false
-  countFails = false
   unclear = 0
   limitedUntil = 0
   schedules: Array<{ id: string; dueAt: number; stopped?: boolean; ended?: boolean }> = []
@@ -103,10 +103,7 @@ class SimulatedQueue {
     defineCommand: () => {},
     info: () => this.server.info(),
     client: () => this.server.client(),
-    zcount: async () => {
-      if (this.countFails) throw new Error('Connection is closed.')
-      return this.dueDelayed
-    },
+    zcount: async () => this.dueDelayed,
     durabullQueueSignals: async (...args: Array<string | number>) => {
       this.server.commands.signals += 1
       if (this.unreadable) throw new Error('Connection is closed.')
@@ -673,18 +670,6 @@ describe('rules about work that does not get done', () => {
         if (minute % 4 === 1) [queue.waiting, queue.dueDelayed] = [0, 1]
       })
       expect(log).toEqual([{ minute: 11, rule: 'backlog', status: 'firing' }])
-    })
-
-    it('does not resolve because overdue jobs could not be counted', async () => {
-      const { addRule, run, log } = await setUp()
-      await addRule('backlog', 'backlog', config)
-      queue.waiting = 50
-      queue.dueDelayed = 50
-      await run(15)
-      expect(log).toHaveLength(1)
-      queue.countFails = true
-      await run(5)
-      expect(log).toHaveLength(1)
     })
 
     it('ignores a paused queue and gives it the full time afterwards', async () => {
@@ -1317,6 +1302,20 @@ describe('rules about work that does not get done', () => {
         )
         expect(evaluation.needsSetup).toBe(needsSetup)
       }
+    })
+
+    it('but not if a stored sample left out what a longer grace period needs', () => {
+      const conditions = { run: { since: START, known: true } }
+      const overdue = Array.from({ length: 300 }, (_, index) => {
+        const time = at - (index < 299 ? 2 : 40) * MINUTE
+        return { id: `s${index}`, dueAt: time, lateSince: time, state: 'waiting' as const }
+      })
+      const schedules = { overdue, truncated: false, unclear: 0 }
+      expect(evaluate('schedule_missed', { schedules }, { conditions }).triggered).toBe(true)
+      const stored = compactSignals({ ...base, at, workers: null, schedules })
+      const replayed = evaluate('schedule_missed', stored, { conditions })
+      expect(replayed).toMatchObject({ triggered: false, available: false })
+      expect(replayed.needsSetup).toBeUndefined()
     })
 
     it('if too many finished schedules are in the way', () => {

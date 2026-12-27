@@ -466,6 +466,8 @@ export function evaluateScheduleMissed(
       'This queue has more finished schedules than Durabull checks at once. Remove those that no longer run.'
     return { ...unavailable(summary, context), needsSetup: true }
   }
+  // Those left out of a stored sample are older, and may be late enough for this rule.
+  if (schedules.omitted) return unavailable(NOT_READ, context)
   return {
     triggered: false,
     available: true,

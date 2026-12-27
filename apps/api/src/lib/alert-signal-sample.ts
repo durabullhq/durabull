@@ -17,6 +17,7 @@ import { storableText } from './storable-text'
 export const MAX_LISTED_CLIENTS = 2_000
 /** Schedules that have ended stay in the past for good, so there can be many of them. */
 const MAX_SCHEDULES_CHECKED = 500
+/** At most 300 bytes. The script cuts later than that, so what it cuts is shortened here as well. */
 const MAX_SCHEDULE_ID_LENGTH = 100
 
 /**
@@ -83,7 +84,7 @@ if ARGV[4] ~= '' then
       end
     end
     if waits then
-      overdue[#overdue + 1] = string.sub(id, 1, 200)
+      overdue[#overdue + 1] = string.sub(id, 1, 400)
       overdue[#overdue + 1] = due
       overdue[#overdue + 1] = 0
       overdue[#overdue + 1] = due
@@ -97,10 +98,13 @@ if ARGV[4] ~= '' then
           and not string.find(pattern, '[=;]')
       if not s[1] then
         if not (endsAt and endsAt < at) then unclear = unclear + 1 end
-      elseif not s[2] and not endsAt and recurs then
+      elseif recurs and (not s[2] or (tonumber(s[1]) or 0) < (tonumber(s[2]) or 0))
+        -- The last run by a pattern can be long before the end date, so only intervals are certain.
+        -- Close to that date, the clocks may disagree on whether it has passed.
+        and (not s[3] or s[4] and endsAt and endsAt > at + grace) then
         local lateSince = math.max(due, started or 0)
         if at - lateSince >= grace then
-          overdue[#overdue + 1] = string.sub(id, 1, 200)
+          overdue[#overdue + 1] = string.sub(id, 1, 400)
           overdue[#overdue + 1] = due
           overdue[#overdue + 1] = 1
           overdue[#overdue + 1] = lateSince
@@ -147,6 +151,8 @@ interface SignalsClient {
   durabullQueueSignals?: (...args: Array<string | number>) => Promise<SignalsReply>
   info(section: string): Promise<string>
   client(subcommand: 'LIST'): Promise<unknown>
+  /** A cluster has no `db`, and only database 0. */
+  options?: { db?: number }
 }
 
 export type SignalQueue = Pick<Queue, 'name' | 'opts' | 'client' | 'keys'>
@@ -172,7 +178,7 @@ async function readWorkerNames(queue: Pick<Queue, 'client'>): Promise<WorkerName
     // In a Redis Cluster this lists one node. It is the right one: workers block on a key of
     // their queue, so they are connected to the node that also answers for the queue here.
     const list = await client.client('LIST')
-    return typeof list === 'string' ? countWorkerNames(list) : 'unsupported'
+    return typeof list === 'string' ? countWorkerNames(list, client.options?.db) : 'unsupported'
   } catch (error) {
     if (!(error instanceof Error) || error.name !== 'ReplyError') return 'failed'
     return /NOPERM|permission|not allowed/i.test(error.message) ? 'forbidden' : 'unsupported'
@@ -181,14 +187,16 @@ async function readWorkerNames(queue: Pick<Queue, 'client'>): Promise<WorkerName
 
 /**
  * BullMQ names the blocking connection of a worker `<prefix>:<queue in base64>`, followed by
- * `:w:<name>` if the worker has a name. Counts both under the part that stands for the queue.
+ * `:w:<name>` if the worker has a name. Counts both under the part that stands for the queue. The
+ * list covers all databases of the server, and another one can have a queue of the same name.
  */
-export function countWorkerNames(list: string): Map<string, number> {
+export function countWorkerNames(list: string, database = 0): Map<string, number> {
   const counts = new Map<string, number>()
   const add = (name: string) => counts.set(name, (counts.get(name) ?? 0) + 1)
-  for (const match of list.matchAll(/ name=(\S+)/g)) {
-    const name = match[1] ?? ''
+  for (const line of list.split('\n')) {
+    const name = / name=(\S+)/.exec(line)?.[1] ?? ''
     if (!name.includes(':')) continue
+    if (Number(/ db=(\d+)/.exec(line)?.[1] ?? database) !== database) continue
     add(name)
     for (let at = name.indexOf(':w:'); at !== -1; at = name.indexOf(':w:', at + 1)) {
       add(name.slice(0, at))
@@ -293,7 +301,8 @@ function readSchedules(flat: Array<string | number>): OverdueSchedule[] {
     const id = storableText(raw.replace(/\s+/g, ' '), MAX_SCHEDULE_ID_LENGTH)
     schedules.push({
       id,
-      ...(id === raw ? {} : { altered: true }),
+      // Bytes that are not UTF-8 arrive as U+FFFD.
+      ...(id === raw && !raw.includes('\uFFFD') ? {} : { altered: true }),
       dueAt: Number(flat[index + 1]),
       state: flat[index + 2] === 1 ? 'stopped' : 'waiting',
       lateSince: Number(flat[index + 3]),
