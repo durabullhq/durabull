@@ -18,6 +18,7 @@ const props = {
   failureRate: 0.012,
   previousFailureRate: null,
   nothingFinished: false,
+  nothingRead: false,
   worstQueues: [
     {
       name: '<img src=x onerror=alert(1)>',
@@ -67,6 +68,9 @@ describe('weekly summary email', () => {
   it('does not call missing counts healthy', async () => {
     const quiet = { ...props, worstQueues: [], processed: null, failureRate: null }
     expect((await renderWeeklySummaryEmail(quiet)).text).toContain('not all were counted')
+    const unread = (await renderWeeklySummaryEmail({ ...quiet, nothingRead: true })).text
+    expect(unread).toContain('Not known.')
+    expect(unread).not.toContain('No failed jobs')
     const known = { ...quiet, processed: { count: 5, atLeast: false }, failureRate: 0 }
     expect((await renderWeeklySummaryEmail(known)).text).toContain('No failed jobs.')
   })

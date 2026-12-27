@@ -22,6 +22,8 @@ export interface WeeklySummaryEmailProps {
   failureRate: number | null
   /** Why there is no failure rate: nothing ran, or it could not be counted. */
   nothingFinished: boolean
+  /** No queue could be read in the whole period, so not even failures were seen or not seen. */
+  nothingRead: boolean
   /** Undefined when a comparison makes no sense, null when it is not known. */
   previousFailureRate?: number | null
   worstQueues: Array<{
@@ -146,7 +148,9 @@ export function WeeklySummaryEmail(props: WeeklySummaryEmailProps) {
               <Text style={row}>
                 {failuresKnown
                   ? 'No failed jobs.'
-                  : 'No failed jobs seen, but not all were counted.'}
+                  : props.nothingRead
+                    ? 'Not known.'
+                    : 'No failed jobs seen, but not all were counted.'}
               </Text>
             ) : null}
           </Section>

@@ -103,13 +103,18 @@ export async function buildWeeklyReport(
 
   const rangeMs = range.to.getTime() - range.from.getTime()
   const silentGapMs = Math.min(MAX_SILENT_GAP_MS, rangeMs * SILENT_GAP_SHARE)
-  const incomplete = measured.filter(
-    ({ stats }) => rangeMs - (stats.current?.countedSeconds ?? 0) * 1_000 > silentGapMs
-  ).length
+  const gaps = measured.flatMap(({ stats }) => {
+    const missingMs = rangeMs - (stats.current?.countedSeconds ?? 0) * 1_000
+    if (missingMs <= silentGapMs) return []
+    // Each connection gets the reason that explains most of its gap.
+    return [stats.refusedSeconds * 1_000 >= missingMs / 2 ? 'refused' : 'incomplete']
+  })
+  const refused = gaps.filter((reason) => reason === 'refused').length
+  const incomplete = gaps.length - refused
   const uncounted = total(recorded, 'uncountedQueues')
   const unread = total(recorded, 'unreadQueues')
   const omittedConnections = (connections[0]?.total ?? 0) - connections.length
-  const allCounted = uncounted + unread + incomplete + omittedConnections === 0
+  const allCounted = uncounted + unread + gaps.length + omittedConnections === 0
 
   const base = env.APP_BASE_URL.replace(/\/+$/, '')
   const organizationUrl = `${base}/${encodeURIComponent(organization.slug)}`
@@ -139,8 +144,11 @@ export async function buildWeeklyReport(
       return wait ? [{ connection, ...wait }] : []
     })
     .sort((a, b) => b.seconds - a.seconds)[0]
+  // What was not read may have had a backlog.
   const nothingWaited =
-    recorded.length > 0 && recorded.every((period) => period.peakWaiting === 0) && unread === 0
+    measured.length > 0 &&
+    measured.every(({ stats }) => stats.current?.peakWaiting === 0) &&
+    unread + refused === 0
 
   // Both rates have to be about the same queues, or the difference would only be their mix.
   const isComparable = (period: WeeklyConnectionPeriod | null) =>
@@ -168,6 +176,11 @@ export async function buildWeeklyReport(
       `Finished jobs of ${quantity(uncounted, 'queue')} could not be fully counted, so the failure rate leaves ${uncounted === 1 ? 'it' : 'them'} out.`
     )
   }
+  if (refused > 0) {
+    notes.push(
+      `Durabull was not allowed to read the queues of ${quantity(refused, 'connection')} for some or all of the time, so their jobs are missing here. Please check the permissions of the Redis user.`
+    )
+  }
   if (unread > 0) notes.push(`${quantity(unread, 'queue')} could not be recorded.`)
   if (incomplete > 0) {
     notes.push(
@@ -193,6 +206,7 @@ export async function buildWeeklyReport(
     processed,
     failureRate,
     nothingFinished: failureRate === null && allCounted,
+    nothingRead: recorded.length === 0,
     previousFailureRate:
       range.shortDays === null ? (comparable ? rateOf(previous) : null) : undefined,
     worstQueues,

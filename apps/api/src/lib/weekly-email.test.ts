@@ -544,6 +544,85 @@ describe('the numbers', () => {
     expect((await report(seeded))?.processed).toEqual({ count: 1_650, atLeast: true })
   })
 
+  describe('of a Redis that refuses to be read', () => {
+    /** What the sampler stores then, see `recordNothingRead`. */
+    const refuse = async (connectionId: string, from: number, hours: number) => {
+      const db = await getDb()
+      const start = WEEK.getTime() + from * HOUR
+      const range = and(
+        eq(queueHistory.connectionId, connectionId),
+        gte(queueHistory.capturedAt, new Date(start)),
+        lt(queueHistory.capturedAt, new Date(start + hours * HOUR))
+      )
+      await db
+        .update(queueHistory)
+        .set({ sampledQueues: 0, sampledThrough: '', countedSeconds: 0, queues: {} })
+        .where(range)
+    }
+
+    it('are not sent, as nothing is known', async () => {
+      const seeded = await addOrganization(1)
+      await refuse(seeded.connectionId, 0, 168)
+      expect(await report(seeded)).toBeNull()
+      expect(await tick()).toBe(0)
+    })
+
+    it('are called unknown when there is only an incident to report', async () => {
+      const seeded = await addOrganization(1)
+      await refuse(seeded.connectionId, 0, 168)
+      await addIncident(seeded.id, seeded.connectionId)
+      const result = await report(seeded)
+      expect(result).toMatchObject({
+        processed: null,
+        failureRate: null,
+        nothingFinished: false,
+        nothingRead: true,
+        worstQueues: [],
+        longestWait: { state: 'unknown' },
+      })
+      expect(result?.notes).toHaveLength(1)
+      expect(result?.notes[0]).toContain('not allowed to read the queues of 1 connection')
+    })
+
+    it('leave that connection out, and say so instead of reporting an outage', async () => {
+      const seeded = await addOrganization(1, { hourly: ',,,,10,9,1', before: ',,,,10,8,2' })
+      await addConnection(seeded.id, 2, { hourly: '', before: '' })
+      await refuse(connectionOf(2), -168, 336)
+      const result = await report(seeded)
+      expect(result).toMatchObject({
+        processed: { count: 1_680, atLeast: true },
+        failureRate: 0.1,
+        // The other connection is the same in both weeks.
+        previousFailureRate: 0.2,
+        nothingRead: false,
+        longestWait: { state: 'unknown' },
+      })
+      expect(result?.notes).toHaveLength(1)
+      expect(result?.notes[0]).toContain('not allowed to read')
+    })
+
+    it('are not compared when only one of the weeks could be read', async () => {
+      for (const [index, from] of [-168, 0].entries()) {
+        const seeded = await addOrganization(index * 2 + 1, { before: ',,,,10,8,2' })
+        const other = index * 2 + 2
+        await addConnection(seeded.id, other, { hourly: ',,,,10,9,1', before: ',,,,10,9,1' })
+        await refuse(connectionOf(other), from, 168)
+        expect((await report(seeded))?.previousFailureRate).toBeNull()
+      }
+    })
+
+    it('say why a part of the week is missing', async () => {
+      const seeded = await addOrganization(1, { hourly: ',,,,10,10', before: ',,,,10,10' })
+      await refuse(seeded.connectionId, 100, 68)
+      const result = await report(seeded)
+      expect(result?.processed).toEqual({ count: 1_000, atLeast: true })
+      expect(result?.previousFailureRate).toBeNull()
+      expect(result?.longestWait).toEqual({ state: 'unknown' })
+      expect(result?.notes.join()).toContain('not allowed to read')
+      expect(result?.notes.join()).not.toContain('could only be recorded')
+    })
+  })
+
   it('are not compared when a queue could only be counted in one of the weeks', async () => {
     const seeded = await addOrganization(1, {
       hourly: ',,,,100,75,25',

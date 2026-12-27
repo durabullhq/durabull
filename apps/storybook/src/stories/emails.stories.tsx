@@ -61,6 +61,7 @@ const weekly: WeeklySummaryEmailProps = {
   failureRate: 0.0042,
   previousFailureRate: 0.0031,
   nothingFinished: false,
+  nothingRead: false,
   worstQueues: [
     {
       name: 'email:receipts',

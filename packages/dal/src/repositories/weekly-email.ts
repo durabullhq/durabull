@@ -9,6 +9,7 @@ import { redisDiscoveredQueue } from '../db/schemas/redis-discovered-queue/schem
 import { user } from '../db/schemas/user/schema'
 import { weeklyEmailDelivery, weeklyEmailOptOut } from '../db/schemas/weekly-email/schema'
 import { type BackgroundFence, ownsBackgroundWorkSql } from './background-lease'
+import { QUEUE_HISTORY_SAMPLE_MINUTES } from './queue-history'
 
 export interface WeeklyEmailOrganization {
   id: string
@@ -51,10 +52,13 @@ export interface WeeklyWorstQueue {
 }
 
 export interface WeeklyConnectionStats {
+  /** Null, like `previous`, when nothing was recorded or Redis refused to be read all the time. */
   current: WeeklyConnectionPeriod | null
   previous: WeeklyConnectionPeriod | null
   worst: WeeklyWorstQueue[]
   longestWait: { name: string | null; seconds: number } | null
+  /** Part of the current period in which Redis did not let us read any queue. */
+  refusedSeconds: number
 }
 
 /** Uncounted seconds that are not worth a remark: an hour of a week, half an hour of a day. */
@@ -273,7 +277,8 @@ export const weeklyEmailRepository = {
   /**
    * Adds up a connection's history from `from` to `to`, and from `previousFrom` to `from`. All of
    * it happens inside the database: a week of 2,000 queues is megabytes, the answer is one line.
-   * Only rows of the Redis that the connection pointed to last are used.
+   * Only rows of the Redis that the connection pointed to last are used. Rows saying that Redis
+   * refused to be read hold zeros that mean nothing, so only their time is added up.
    */
   async summarizeConnection(range: {
     connectionId: string
@@ -293,12 +298,15 @@ export const weeklyEmailRepository = {
     )`
     const result = await db.execute<{
       current: boolean
+      readable: boolean
+      refused_seconds: number
       totals: WeeklyConnectionPeriod
       worst: WeeklyWorstQueue[] | null
       longest_wait: WeeklyConnectionStats['longestWait']
     }>(sql`
       WITH history AS MATERIALIZED (
         SELECT captured_at >= ${time(range.from)} AS current, h.*,
+          queue_count > 0 AND sampled_queues = 0 AS refused,
           last_value(source) OVER (
             ORDER BY captured_at ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
           ) AS last_source
@@ -308,10 +316,14 @@ export const weeklyEmailRepository = {
           AND captured_at >= ${time(range.previousFrom ?? range.from)}
           AND captured_at < ${time(range.to)}
       ), period AS (
-        SELECT current, sum(counted_seconds)::float8 AS counted, max(waiting)::float8 AS waiting,
-          CASE WHEN sum(counted_seconds) FILTER (WHERE queue_count > sampled_queues)
-              > ${toleratedOf(sql`sum(counted_seconds)`)}
-            THEN max(greatest(queue_count - sampled_queues, 0)) ELSE 0 END AS unread
+        SELECT current, bool_or(NOT refused) AS readable,
+          (coalesce(sum(sample_count) FILTER (WHERE refused), 0)
+            * ${QUEUE_HISTORY_SAMPLE_MINUTES * 60}::int)::float8 AS refused_seconds,
+          coalesce(sum(counted_seconds) FILTER (WHERE NOT refused), 0)::float8 AS counted,
+          (max(waiting) FILTER (WHERE NOT refused))::float8 AS waiting,
+          CASE WHEN sum(counted_seconds) FILTER (WHERE queue_count > sampled_queues AND NOT refused)
+              > ${toleratedOf(sql`sum(counted_seconds) FILTER (WHERE NOT refused)`)}
+            THEN max(queue_count - sampled_queues) FILTER (WHERE NOT refused) ELSE 0 END AS unread
         FROM history WHERE source = last_source GROUP BY current
       ), entry AS (
         SELECT current, key, sum(${part(5)})::float8 AS added, sum(${part(6)})::float8 AS completed,
@@ -328,7 +340,7 @@ export const weeklyEmailRepository = {
         SELECT entry.*, uncounted <= ${toleratedOf(sql`period.counted`)} AS countable
         FROM entry JOIN period USING (current)
       )
-      SELECT period.current, jsonb_build_object(
+      SELECT period.current, period.readable, period.refused_seconds, jsonb_build_object(
           'countedSeconds', period.counted,
           'peakWaiting', period.waiting, 'unreadQueues', period.unread,
           'uncountedQueues', count(queue.key) FILTER (WHERE NOT countable),
@@ -353,14 +365,17 @@ export const weeklyEmailRepository = {
           ) slowest
         ) END AS longest_wait
       FROM period LEFT JOIN queue ON queue.current = period.current
-      GROUP BY period.current, period.counted, period.waiting, period.unread
+      GROUP BY period.current, period.readable, period.refused_seconds, period.counted,
+        period.waiting, period.unread
     `)
     const current = result.rows.find((row) => row.current)
+    const previous = result.rows.find((row) => !row.current)
     return {
-      current: current?.totals ?? null,
-      previous: result.rows.find((row) => !row.current)?.totals ?? null,
+      current: current?.readable ? current.totals : null,
+      previous: previous?.readable ? previous.totals : null,
       worst: current?.worst ?? [],
       longestWait: current?.longest_wait ?? null,
+      refusedSeconds: current?.refused_seconds ?? 0,
     }
   },
 }

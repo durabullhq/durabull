@@ -296,6 +296,34 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
     expect(stats.longestWait).toEqual({ name: 'ünï/cödé 🐂', seconds: 900 })
   })
 
+  it('takes no numbers from rows that say Redis refused to be read', async () => {
+    const refused = { sampledQueues: 0, sampledThrough: '', countedSeconds: 0 }
+    const summarize = () =>
+      repository.summarizeConnection({
+        connectionId: CONNECTION,
+        resolutionMinutes: 60,
+        from: WEEK,
+        to: WEEK_END,
+        previousFrom: WEEK_BEFORE,
+      })
+    await addHour(WEEK_BEFORE, {}, refused)
+    await addHour(WEEK, {}, refused)
+    expect(await summarize()).toEqual({
+      current: null,
+      previous: null,
+      worst: [],
+      longestWait: null,
+      refusedSeconds: 3_600,
+    })
+
+    await addHour(new Date(WEEK.getTime() + HOUR), { mail: '3,,,,10,9,1' }, { waiting: 3 })
+    expect(await summarize()).toMatchObject({
+      current: { countedSeconds: 3_600, peakWaiting: 3, unreadQueues: 0, completed: 9 },
+      previous: null,
+      refusedSeconds: 3_600,
+    })
+  })
+
   it('answers for a connection without history', async () => {
     expect(
       await repository.summarizeConnection({
@@ -305,6 +333,6 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
         to: WEEK_END,
         previousFrom: null,
       })
-    ).toEqual({ current: null, previous: null, worst: [], longestWait: null })
+    ).toEqual({ current: null, previous: null, worst: [], longestWait: null, refusedSeconds: 0 })
   })
 })

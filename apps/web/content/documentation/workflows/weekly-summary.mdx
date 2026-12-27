@@ -52,7 +52,9 @@ All numbers come from queue history and stored incidents. Your Redis is not aske
 
 - **Not known** means that Durabull could not count. It is never shown as zero.
 - **At least** means that some jobs could not be counted. The email says which part is missing. See
-  [when completed jobs are not available](/documentation/workflows/queue-history#when-completed-jobs-are-not-available).
+  [when finished jobs cannot be counted](/documentation/workflows/queue-history#when-finished-jobs-cannot-be-counted).
+- If the Redis user of a connection may not read the queues, the email leaves that connection out and says so.
+  If no connection can be read, you only get an email when there were incidents.
 - The failure rate leaves out queues whose finished jobs could not be counted.
 - The week before is only compared when all connections were recorded and all queues counted in both weeks.
   Otherwise it is "not known", because the two rates would be about different queues.
