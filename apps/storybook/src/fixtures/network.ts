@@ -63,6 +63,8 @@ function scenarioOverview() {
     limits: freeLimits,
     subscription: null,
     hasBillingAccount: false,
+    trialEligible: true,
+    trialOfferDays: 14,
   }
   switch (billingScenario) {
     case 'paused':

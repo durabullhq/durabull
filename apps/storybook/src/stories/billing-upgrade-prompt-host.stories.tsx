@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useEffect } from 'react'
 import { UpgradePromptHost } from '@/components/billing/upgrade-prompt-host'
 import { BILLING_DENIED_EVENT } from '@/lib/api'
+import { setBillingScenario } from '../fixtures/network'
 
 function UpgradePromptPreview({ orgSlug }: { orgSlug: string }) {
   useEffect(() => {
@@ -34,3 +35,10 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const PlanLimitReached: Story = {}
+/** An owner on Free who has never had a trial can start one from the prompt. */
+export const TrialOffered: Story = {
+  beforeEach: () => {
+    setBillingScenario('free-at-limit')
+    return () => setBillingScenario('team')
+  },
+}
