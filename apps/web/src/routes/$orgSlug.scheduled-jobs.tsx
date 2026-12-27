@@ -12,6 +12,7 @@ function ScheduledJobsFallbackRoute() {
   return (
     <NoConnectionConfigured
       orgSlug={orgSlug}
+      connectionPage="scheduled-jobs"
       area="Scheduled Jobs"
       icon={Calendar}
       description="Scheduled jobs need a configured Redis connection before Durabull can index schedulers and surface upcoming work."

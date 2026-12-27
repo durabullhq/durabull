@@ -36,9 +36,9 @@ const sections = [
 const collectionRows = [
   {
     category: 'Account and organization data',
-    data: 'Name, email address, profile image, user ID, sign-in provider and provider account ID, verification status, sign-in times, organization name and slug, membership, role, and invitation details.',
+    data: 'Name, email address, profile image, user ID, sign-in provider and provider account ID, verification status, sign-in times, organization name and slug, membership, role, invitation details, and whether you turned off the weekly summary email.',
     purpose:
-      'Create and authenticate accounts, manage organizations, apply permissions, and send invitations.',
+      'Create and authenticate accounts, manage organizations, apply permissions, send invitations, and send owners and admins a weekly summary of their queues if the deployment has it turned on.',
   },
   {
     category: 'Authentication and connection data',
@@ -89,7 +89,7 @@ const retentionRows = [
       'Kept under your Redis and BullMQ retention settings until your application or an authorized operator deletes them. Durabull reads this content to fulfill requests and does not create a separate durable archive of MCP tool inputs or outputs. Incident context and downstream notifications can contain excerpts with separate retention.',
   },
   {
-    category: 'Redis health samples stored by Durabull',
+    category: 'Redis health samples and queue counts stored by Durabull',
     period:
       '30 days by default; deployment operators can configure 1–30 days. On Durabull Cloud the organization’s plan sets the window (24 hours, 14 days, or 30 days); after a downgrade, samples already collected are kept for a seven-day recovery period before cleanup. Older samples are eligible for periodic cleanup, which can be delayed by service downtime, errors, or a backlog. Cancelling a subscription does not delete data in your Redis.',
   },
@@ -97,6 +97,11 @@ const retentionRows = [
     category: 'Alert events and delivery records',
     period:
       'Events that are no longer firing become eligible for cleanup 90 days after they fired. Events awaiting Linear resolution synchronization may remain for up to 365 days before becoming eligible. Firing incidents remain while open. Cleanup is periodic and can be delayed. Completed Linear resolution deduplication records become eligible for cleanup after 365 days.',
+  },
+  {
+    category: 'Weekly summary records',
+    period:
+      'Which member was sent the summary for which week is kept for about 60 days, so that nobody gets it twice. Your choice to turn it off is kept until you turn it on again or your account is deleted.',
   },
   {
     category: 'MCP authorization audit records',
@@ -121,7 +126,7 @@ export default function PrivacyPage() {
       <PageHeading label="Legal · Durabull" title="Privacy Policy">
         <p>{policyDescription}</p>
         <p className="v2-mono mt-5 text-[var(--v2-muted)]">
-          Last updated: <time dateTime="2026-11-24">November 24, 2026</time>
+          Last updated: <time dateTime="2026-12-26">December 26, 2026</time>
         </p>
       </PageHeading>
 
@@ -337,13 +342,13 @@ function PrivacySharingSection() {
           hosting, database, storage, backup, network, and support providers process service data
           needed to run Durabull. PostHog receives configured analytics and diagnostics; Google
           receives configured website analytics. Resend processes recipient addresses and email
-          content for invitations and configured alerts. Google or GitHub participates in
-          authentication when you choose that sign-in provider. Stripe processes payment details,
-          billing contacts, addresses, tax IDs, invoices, and subscription status for Durabull Cloud
-          subscriptions. Durabull stores the Stripe customer, subscription, price, and
-          latest-invoice references; subscription and invoice status; trial and billing-period
-          dates; checkout attempts; and which member is the billing contact. It never stores card
-          numbers.
+          content for invitations, configured alerts, and the weekly summary. Google or GitHub
+          participates in authentication when you choose that sign-in provider. Stripe processes
+          payment details, billing contacts, addresses, tax IDs, invoices, and subscription status
+          for Durabull Cloud subscriptions. Durabull stores the Stripe customer, subscription,
+          price, and latest-invoice references; subscription and invoice status; trial and
+          billing-period dates; checkout attempts; and which member is the billing contact. It never
+          stores card numbers.
         </li>
         <li>
           <strong className="text-[var(--v2-fg)]">Destinations you configure:</strong> notification
@@ -443,6 +448,11 @@ function PrivacyControlsSection() {
           job and log retention in your application. Self-hosting gives your operator control of
           storage and backups; results sent to an external MCP client still share data with that
           client.
+        </li>
+        <li>
+          <strong className="text-[var(--v2-fg)]">Turn off the weekly summary:</strong> use the
+          unsubscribe link in the email, which works without signing in, or the notification
+          settings.
         </li>
         <li>
           <strong className="text-[var(--v2-fg)]">Manage browser analytics:</strong> use browser

@@ -18,6 +18,7 @@ import { ApiError, api, fetchApi, handleRes, type InferResponseType } from '@/li
 import { PAGINATION } from '@/lib/constants'
 import type { FlowControlsUpdate } from '@/lib/flow-controls'
 import type { JobOptionsInput } from '@/lib/job-options'
+import { handleUnauthorized, isUnauthorizedError } from '@/lib/unauthorized'
 
 // Re-export ApiError for backward compatibility
 export { ApiError }
@@ -33,6 +34,7 @@ type ScheduledJobEndpoint = QueueScheduledJobsEndpoint[':schedulerId']
 type MetricsEndpoint = (typeof api.c)[':connectionId']['metrics']
 type WorkersEndpoint = (typeof api.c)[':connectionId']['workers']
 type CanDeleteEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['can-delete']
+type FailedGroupsEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['failed-groups']
 type PurgeQueueEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['purge']
 type FlowControlsEndpoint = (typeof api.c)[':connectionId']['queues'][':queueName']['flow-controls']
 
@@ -47,6 +49,12 @@ type ListMetricsResponse = InferResponseType<MetricsEndpoint['$get'], 200>
 type ListWorkersResponse = InferResponseType<WorkersEndpoint['$get'], 200>
 type CanDeleteQueueResponse = InferResponseType<CanDeleteEndpoint['$get'], 200>
 type PurgeQueueResponse = InferResponseType<PurgeQueueEndpoint['$post'], 200>
+export type FailedJobGroupsResponse = InferResponseType<FailedGroupsEndpoint['$get'], 200>
+export type FailedJobGroup = FailedJobGroupsResponse['groups'][number]
+export type RetryFailedJobGroupResponse = InferResponseType<
+  FailedGroupsEndpoint['retry']['$post'],
+  200
+>
 export type QueueFlowControlsResponse = InferResponseType<FlowControlsEndpoint['$get'], 200>
 
 export interface QueueMetricsPoint {
@@ -251,6 +259,9 @@ export const queryKeys = {
     queueName: string,
     filters?: { status?: string; name?: string; jobId?: string; data?: string; pageSize?: number }
   ) => ['jobs', connectionId, queueName, filters] as const,
+  // Under 'jobs', so retrying, removing or purging jobs refreshes an open listing once.
+  failedJobGroups: (connectionId: string, queueName: string) =>
+    ['jobs', connectionId, queueName, 'failed-groups'] as const,
   job: (connectionId: string, queueName: string, jobId: string) =>
     ['job', connectionId, queueName, jobId] as const,
   jobLogs: (connectionId: string, queueName: string, jobId: string) =>
@@ -397,7 +408,8 @@ export function useQueueMetrics(queueName: string, options?: QueueMetricsOptions
 // Job Queries - uses fetchApi since route doesn't have zValidator for query params
 export function useJobs(
   queueName: string,
-  filters?: { status?: string; name?: string; jobId?: string; data?: string; pageSize?: number }
+  filters?: { status?: string; name?: string; jobId?: string; data?: string; pageSize?: number },
+  options?: { enabled?: boolean }
 ) {
   const connectionId = useConnectionIdFromContextOrRoute()
 
@@ -447,7 +459,34 @@ export function useJobs(
       return lastPage.nextCursor === lastPage.cursor ? undefined : lastPage.nextCursor
     },
     initialPageParam: undefined as string | undefined,
+    enabled: !!queueName && !!connectionId && (options?.enabled ?? true),
+  })
+}
+
+/**
+ * Failed jobs by cause. Each load reads up to a thousand jobs from Redis, so it runs when the view
+ * opens, when somebody asks and after they change jobs, never on a timer or on focus.
+ */
+export function useFailedJobGroups(queueName: string) {
+  const connectionId = useConnectionIdFromContextOrRoute()
+
+  return useQuery({
+    queryKey: queryKeys.failedJobGroups(connectionId ?? '', queueName),
+    queryFn: async () => {
+      const res = await api.c[':connectionId'].queues[':queueName']['failed-groups'].$get({
+        param: { connectionId: connectionId!, queueName },
+      })
+      return handleRes<FailedJobGroupsResponse>(res)
+    },
     enabled: !!queueName && !!connectionId,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    // Asking again is up to the person. This replaces the default, which also ends dead sessions.
+    retry: (_failureCount, error) => {
+      if (isUnauthorizedError(error)) handleUnauthorized()
+      return false
+    },
   })
 }
 
@@ -1044,6 +1083,47 @@ export function useRetryJobs() {
         job_count: jobIds.length,
         success: false,
       })
+    },
+  })
+}
+
+export function useRetryFailedJobGroup() {
+  const queryClient = useQueryClient()
+  const connectionId = useConnectionIdFromContextOrRoute()
+
+  return useMutation({
+    mutationFn: async ({
+      queueName,
+      group,
+    }: {
+      queueName: string
+      group: Pick<FailedJobGroup, 'failures' | 'firstSeen' | 'lastSeen'>
+    }) => {
+      const res = await api.c[':connectionId'].queues[':queueName']['failed-groups'].retry.$post({
+        param: { connectionId: connectionId!, queueName },
+        json: { failures: group.failures, oldest: group.firstSeen, newest: group.lastSeen },
+      })
+      return handleRes<RetryFailedJobGroupResponse>(res)
+    },
+    // Counts only: neither the reason nor the ids of customers' jobs belong in analytics.
+    onSuccess: (data, { queueName }) => {
+      trackEvent(AnalyticsEvents.JOBS_RETRIED, {
+        [AnalyticsProperties.QUEUE_NAME]: queueName,
+        [AnalyticsProperties.JOB_COUNT]: data.retried,
+        [AnalyticsProperties.SUCCESS]: data.retried + data.skipped === data.requested,
+      })
+    },
+    onError: (error, { queueName }) => {
+      if (isUnauthorizedError(error)) handleUnauthorized()
+      trackEvent(AnalyticsEvents.JOBS_RETRIED, {
+        [AnalyticsProperties.QUEUE_NAME]: queueName,
+        [AnalyticsProperties.SUCCESS]: false,
+      })
+    },
+    // Also after an error: a request that timed out here may have retried jobs.
+    onSettled: (_data, _error, { queueName }) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.queue(connectionId ?? '', queueName) })
+      queryClient.invalidateQueries({ queryKey: ['jobs', connectionId, queueName] })
     },
   })
 }

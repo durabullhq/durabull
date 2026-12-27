@@ -23,6 +23,9 @@ interface DestinationMultiSelectProps {
   selectedDestinationIds: string[]
   onSelectedDestinationIdsChange: (destinationIds: string[]) => void
   isLoading?: boolean
+  loadFailed?: boolean
+  /** Whether the user may create destinations. Undefined while that is not known. */
+  canManage?: boolean
 }
 
 /** Checkbox-list popover of saved org destinations, grouped by type. */
@@ -31,6 +34,8 @@ export function DestinationMultiSelect({
   selectedDestinationIds,
   onSelectedDestinationIdsChange,
   isLoading = false,
+  loadFailed = false,
+  canManage,
 }: DestinationMultiSelectProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -181,7 +186,11 @@ export function DestinationMultiSelect({
                 </div>
               ) : (
                 <div className="px-3 py-8 text-center text-[13px] text-muted-foreground">
-                  No saved destinations yet. Create them under Settings → Alert destinations.
+                  {loadFailed
+                    ? 'Destinations could not be loaded. Reload the page to try again.'
+                    : canManage === false
+                      ? 'No saved destinations yet. Ask an organization owner or admin to add one.'
+                      : 'No saved destinations yet. Create them under Settings → Alert destinations.'}
                 </div>
               )}
             </div>

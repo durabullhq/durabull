@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import { useAuth } from '@/hooks/use-auth'
 import {
   organizationKeys,
+  resetActiveOrganizationData,
   useAcceptInvitation,
   useCheckSlug,
   useCreateOrganization,
@@ -89,8 +90,7 @@ export const Route = createFileRoute('/setup-organization')({
       const firstOrg = organizations[0]
       // Set the first org as active
       await organization.setActive({ organizationId: firstOrg.id })
-      // Invalidate queries and redirect
-      context.queryClient.invalidateQueries({ queryKey: organizationKeys.active })
+      resetActiveOrganizationData(context.queryClient)
       if (search.redirect) throw redirect({ href: search.redirect })
       throw redirect({ to: '/$orgSlug', params: { orgSlug: firstOrg.slug } })
     }
@@ -259,7 +259,7 @@ function SetupOrganizationPage() {
       if (setActiveResult.error) {
         throw new Error(setActiveResult.error.message ?? 'Failed to activate organization')
       }
-      queryClient.invalidateQueries({ queryKey: organizationKeys.active })
+      resetActiveOrganizationData(queryClient)
       queryClient.invalidateQueries({ queryKey: organizationKeys.list() })
 
       if (continueTo) navigate({ href: continueTo })

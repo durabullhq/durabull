@@ -24,7 +24,7 @@ subscription and never contact Stripe.
 | Saved alert destinations | 1 | 5 | 20 | From 50 |
 | Email / webhook / Linear alerts | Email | All | All | All |
 | [Slack app](/documentation/integrations/slack): alerts, actions, `/durabull`, link previews | — | Included | Included | Included |
-| Redis health history | 24 hours | 14 days | 30 days | 30 days |
+| [Queue](/documentation/workflows/queue-history) and Redis health history | 24 hours | 14 days | 30 days | 30 days |
 | Support | Community | Email, best effort | Priority email (2 business days) | Agreed business hours |
 
 Prices are in US dollars before applicable taxes. There are no fees per job, retry, or MCP call.
@@ -59,9 +59,9 @@ the plan and usage and can ask the owner to upgrade.
 - **Shortcuts**: updating the payment method, switching plan or billing interval, and cancelling each
   open Stripe on that step.
 
-- **Trial**: one 14-day Business trial per eligible organization, started from Settings → Billing,
-  with no payment method required. Without a payment method the organization returns to Free when
-  the trial ends.
+- **Trial**: one 14-day Business trial per eligible organization, started from Settings → Billing or
+  from an upgrade prompt, with no payment method required. Without a payment method the organization
+  returns to Free when the trial ends.
 - **Confirmation**: returning from checkout does not change access by itself. The plan updates once
   Stripe confirms payment, usually within seconds.
 - **Upgrades** take effect after payment is confirmed. Until then the previous plan stays active.
@@ -103,7 +103,7 @@ Billing never pauses your queues, deletes jobs, purges Redis, or changes schedul
 
 ## History retention
 
-Plan history windows apply to the Redis health samples Durabull stores, not to job payloads or logs,
-which follow your own Redis and BullMQ retention. After a downgrade the visible window shortens
+Plan history windows apply to the queue history and Redis health samples Durabull stores, not to job
+payloads or logs, which follow your own Redis and BullMQ retention. After a downgrade the visible window shortens
 immediately; samples already collected are kept for a seven-day recovery period before being pruned
 to the new window. Upgrading cannot recreate samples that were already pruned.

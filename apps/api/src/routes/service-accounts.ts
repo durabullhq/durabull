@@ -1,4 +1,4 @@
-import { billingRepository, isOwnerOrAdminRole, serviceAccountRepository } from '@durabull/dal'
+import { serviceAccountRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
 import {
   getCanonicalMcpResourceUri,
@@ -17,6 +17,7 @@ import {
   suspendedResourceIds,
 } from '../billing/entitlements'
 import { requireOrganization } from '../middleware/auth'
+import { requireOrgAdmin } from '../middleware/org-role'
 
 const EXPIRY_DAYS = [30, 90, 365] as const
 
@@ -39,16 +40,9 @@ function expiresAt(days: (typeof EXPIRY_DAYS)[number]): Date {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000)
 }
 
-async function canManage(organizationId: string, userId: string | undefined): Promise<boolean> {
-  if (!userId) return false
-  const membership = await billingRepository.findMembership(organizationId, userId)
-  return isOwnerOrAdminRole(membership?.role)
-}
-
-const FORBIDDEN = {
-  error: 'Forbidden',
-  message: 'Only organization owners and admins can manage service accounts.',
-} as const
+const adminOnly = requireOrgAdmin(
+  'Only organization owners and admins can manage service accounts.'
+)
 
 /**
  * Self-service MCP service accounts: persistent, org-scoped automation
@@ -77,10 +71,9 @@ const app = new Hono()
     })
   })
 
-  .post('/', zValidator('json', createSchema), async (c) => {
+  .post('/', adminOnly, zValidator('json', createSchema), async (c) => {
     const organizationId = c.get('organizationId')!
-    const user = c.get('user')
-    if (!user || !(await canManage(organizationId, user.id))) return c.json(FORBIDDEN, 403)
+    const user = c.get('user')!
     const body = c.req.valid('json')
 
     await requireFeature(organizationId, 'automation.service_accounts')
@@ -105,10 +98,9 @@ const app = new Hono()
     return c.json({ id: created.id, token: created.token, scopes }, 201)
   })
 
-  .post('/:id/rotate', zValidator('json', rotateSchema), async (c) => {
+  .post('/:id/rotate', adminOnly, zValidator('json', rotateSchema), async (c) => {
     const organizationId = c.get('organizationId')!
-    const user = c.get('user')
-    if (!user || !(await canManage(organizationId, user.id))) return c.json(FORBIDDEN, 403)
+    const user = c.get('user')!
     await requireFeature(organizationId, 'automation.service_accounts')
     const { id } = c.req.param()
     const result = await serviceAccountRepository.rotateToken({
@@ -122,10 +114,8 @@ const app = new Hono()
     return c.json({ token: result.token })
   })
 
-  .patch('/:id', zValidator('json', z.object({ disabled: z.boolean() })), async (c) => {
+  .patch('/:id', adminOnly, zValidator('json', z.object({ disabled: z.boolean() })), async (c) => {
     const organizationId = c.get('organizationId')!
-    const user = c.get('user')
-    if (!user || !(await canManage(organizationId, user.id))) return c.json(FORBIDDEN, 403)
     const { id } = c.req.param()
     const { disabled } = c.req.valid('json')
     const existing = await serviceAccountRepository.findInOrganization(organizationId, id)
@@ -139,10 +129,8 @@ const app = new Hono()
     return c.json({ id, disabled })
   })
 
-  .delete('/:id', async (c) => {
+  .delete('/:id', adminOnly, async (c) => {
     const organizationId = c.get('organizationId')!
-    const user = c.get('user')
-    if (!user || !(await canManage(organizationId, user.id))) return c.json(FORBIDDEN, 403)
     const deleted = await serviceAccountRepository.delete(organizationId, c.req.param('id'))
     if (!deleted) return c.json({ error: 'Service account not found' }, 404)
     await rebalanceCapacity(organizationId)

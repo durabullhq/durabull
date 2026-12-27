@@ -18,7 +18,9 @@ import {
   user,
   workers,
 } from './data'
+import { failedJobGroupsFixture } from './failed-job-groups'
 import { jobDependenciesFixture } from './job-dependencies'
+import { queueHistoryFixture } from './queue-history'
 
 export type FixtureState = 'ready' | 'empty' | 'empty-connections' | 'loading' | 'error'
 let state: FixtureState = 'ready'
@@ -49,6 +51,11 @@ let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
   billingScenario = value
 }
+let canManageOrganization = true
+/** False previews the page as a member who is neither owner nor admin. */
+export function setCanManageOrganization(value: boolean) {
+  canManageOrganization = value
+}
 function inDays(days: number): string {
   return new Date(Date.now() + days * 86_400_000).toISOString()
 }
@@ -63,6 +70,8 @@ function scenarioOverview() {
     limits: freeLimits,
     subscription: null,
     hasBillingAccount: false,
+    trialEligible: true,
+    trialOfferDays: 14,
   }
   switch (billingScenario) {
     case 'paused':
@@ -200,6 +209,7 @@ export const appConfig = {
     distribution: 'unknown',
   },
   billing: { enabled: true },
+  weeklyEmail: { enabled: true },
   version: {
     version: 'storybook',
     buildId: 'public-preview',
@@ -228,6 +238,8 @@ function readFixture(path: string, url: URL): unknown {
       disabled: false,
       scopes: ['openid', 'mcp:jobs:read', 'mcp:jobs:retry'],
     }
+  if (path === '/user-settings/weekly-email')
+    return { enabled: true, subscribed: true, emailVerified: true }
   if (path === '/session')
     return {
       user,
@@ -236,6 +248,7 @@ function readFixture(path: string, url: URL): unknown {
     }
   if (path === '/connections')
     return {
+      canManage: canManageOrganization,
       connections:
         state === 'empty-connections'
           ? []
@@ -282,10 +295,18 @@ function readFixture(path: string, url: URL): unknown {
       firingCount: 2,
       acknowledgedCount: 0,
     }
-  if (path.endsWith('/alerts/destinations')) return { destinations: list(destinations) }
+  if (path.endsWith('/alerts/destinations'))
+    return { destinations: list(destinations), canManage: canManageOrganization }
   if (path.startsWith('/integrations/slack')) return slackFixtureResponse(path)
   if (path.includes('/integrations/linear'))
-    return { integration: null, teams: [], projects: [], states: [], priorities: [] }
+    return {
+      integration: null,
+      canManage: canManageOrganization,
+      teams: [],
+      projects: [],
+      states: [],
+      priorities: [],
+    }
   if (path.endsWith('/alerts/events'))
     return { events: list([event]), total: state === 'empty' ? 0 : 1, hasMore: false }
   if (path.endsWith('/alerts/rules')) return { rules: list([rule]) }
@@ -293,6 +314,7 @@ function readFixture(path: string, url: URL): unknown {
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))
     return { canDelete: true, reason: null, jobCounts: counts, workers: [], totalJobs: 0 }
+  if (path.endsWith('/failed-groups')) return failedJobGroupsFixture(state === 'empty')
   if (/\/jobs\/[^/]+\/dependencies$/.test(path))
     return jobDependenciesFixture(url, state === 'empty')
   if (path.endsWith('/stacktraces'))
@@ -358,6 +380,12 @@ function readFixture(path: string, url: URL): unknown {
           range: { ...redisHealth.range, sampledBuckets: 0, coveragePercent: 0 },
         }
       : redisHealth
+  if (path.endsWith('/metrics/queue-history') || /\/queues\/[^/]+\/history$/.test(path))
+    return queueHistoryFixture({
+      windowMinutes: Number(url.searchParams.get('windowMinutes') ?? 1_440),
+      compare: url.searchParams.get('compare') === 'true',
+      empty: state === 'empty',
+    })
   if (path.endsWith('/metrics') && path.includes('/queues/')) return metrics
   if (path.endsWith('/metrics'))
     return {
@@ -415,6 +443,22 @@ export const worker = setupWorker(
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
+    if (request.method === 'PUT' && path === '/user-settings/weekly-email')
+      return HttpResponse.json(await request.json())
+    // The result accounts for every job of the group that was confirmed.
+    if (request.method === 'POST' && path.endsWith('/failed-groups/retry')) {
+      const { failures } = (await request.json()) as { failures: string[] }
+      const skipped = failures.length > 3 ? 3 : 0
+      return HttpResponse.json({
+        requested: failures.length,
+        retried: failures.length - skipped,
+        skipped,
+        failed: 0,
+        unconfirmed: 0,
+        remaining: 0,
+        errors: [],
+      })
+    }
     if (request.method !== 'GET')
       return HttpResponse.json({
         success: true,
