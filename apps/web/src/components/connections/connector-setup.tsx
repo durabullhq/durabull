@@ -43,9 +43,10 @@ export function ConnectorSetup({
         </fieldset>
         <CopyButton value={command} label="command" />
       </div>
-      {/* Without a width of its own, or the long token would widen the dialog around it. */}
+      {/* No width of its own, or the long token would widen the dialog around it. The first class keeps
+          the token out of session recordings. */}
       <pre
-        className="w-0 min-w-full overflow-x-auto rounded-md border bg-muted px-3 py-2.5 font-mono text-xs leading-5"
+        className="ph-no-capture w-0 min-w-full overflow-x-auto rounded-md border bg-muted px-3 py-2.5 font-mono text-xs leading-5"
         data-testid="connector-command"
       >
         {command}

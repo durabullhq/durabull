@@ -76,6 +76,8 @@ ACL SETUSER durabull on >a-long-password ~bull:* +@all -@admin -@dangerous +info
   keys, so a search that finds one, such as `*`, fails.
 - **The token is a password.** Whoever has it can pose as this Redis: they see the commands Durabull
   sends and can answer with false data. It gives no access to anything else in Durabull.
+- **The token belongs to the connection, not to a person.** It keeps working when the admin who created
+  it leaves your organization. Replace it when someone who saw it leaves.
 - Only a hash of the token is stored. **Replace token** and **Revoke token** in
   **Settings → Connections → Connector** disconnect the old one at once. So does disabling or
   deleting the connection.

@@ -160,9 +160,11 @@ export class ConnectorHub {
     const expected =
       (now < this.expectAllUntil && !this.missing.has(connectionId)) ||
       (lostAt !== undefined && now - lostAt < this.limits.graceMs)
-    if (!expected || this.waiting >= this.limits.waiters) throw offlineError()
-
     const waiters = this.waiters.get(connectionId) ?? new Set()
+    const { limits } = this
+    const full = this.waiting >= limits.waiters || waiters.size >= limits.waitersPerConnection
+    if (!expected || full) throw offlineError()
+
     this.waiters.set(connectionId, waiters)
     this.waiting += 1
     try {

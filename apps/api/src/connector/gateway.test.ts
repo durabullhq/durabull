@@ -10,6 +10,7 @@ import {
   SocketClose,
 } from '@durabull/redis-connector/protocol'
 import { Redis } from 'ioredis'
+import { addressKey } from './gateway'
 import type { ConnectorHub } from './hub'
 import { createIoRedisConnector } from './ioredis-connector'
 import {
@@ -143,6 +144,35 @@ describe('login', () => {
     expect(codes.at(-1)).toBe('rate_limited')
     expect(repository.lookups).toBeLessThanOrEqual(31)
     expect((await attempt('b', 99)).code).toBe('invalid_token')
+  })
+
+  test('counts an IPv6 network as one address, and IPv4 addresses one by one', async () => {
+    const { url } = await start(undefined, {
+      clientAddress: (request) => request.headers.get('x-test-address'),
+    })
+    const attempt = async (address: string) =>
+      (await handshake(url, { 'x-test-address': address })).code
+    for (let i = 0; i < 40; i += 1) await attempt(`2001:db8:1:2:${i.toString(16)}::1`)
+    expect(await attempt('2001:db8:1:2:ffff::9')).toBe('rate_limited')
+    expect(await attempt('2001:db8:1:3::1')).toBe('invalid_token')
+    for (let i = 0; i < 40; i += 1) await attempt(`::ffff:192.0.2.${i}`)
+    expect(await attempt('::ffff:192.0.2.99')).toBe('invalid_token')
+  })
+
+  test.each([
+    ['192.0.2.7', '192.0.2.7'],
+    ['::ffff:192.0.2.7', '192.0.2.7'],
+    ['::FFFF:c000:0207', '192.0.2.7'],
+    ['0:0:0:0:0:ffff:192.0.2.7', '192.0.2.7'],
+    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64'],
+    ['2001:0DB8:0001:0002::', '2001:db8:1:2::/64'],
+    ['2001:db8::1', '2001:db8:0:0::/64'],
+    ['fe80::1%en0', 'fe80:0:0:0::/64'],
+    ['::1', '0:0:0:0::/64'],
+    ['unknown', 'unknown'],
+    ['not:an:address', 'not:an:address'],
+  ])('counts attempts from %s under %s', (address, key) => {
+    expect(addressKey(address)).toBe(key)
   })
 
   test('WebSocket pings count as frames', async () => {
@@ -370,6 +400,80 @@ describe('login', () => {
     // Without the 30 seconds it would be back within 100 ms.
     await Bun.sleep(400)
     expect(logins).toBe(2)
+  })
+
+  /** Says what a test wants it to say, and when. */
+  async function scripted(open: (socket: Bun.ServerWebSocket<undefined>, index: number) => void) {
+    const sockets: Bun.ServerWebSocket<undefined>[] = []
+    const closed: number[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: (request, bun) =>
+        bun.upgrade(request, { data: undefined }) ? undefined : new Response(null, { status: 400 }),
+      websocket: {
+        message() {},
+        open(ws) {
+          sockets.push(ws)
+          open(ws, sockets.length - 1)
+        },
+        close(ws) {
+          closed.push(sockets.indexOf(ws))
+        },
+      },
+    })
+    cleanup.push(() => server.stop(true))
+    return { url: `http://127.0.0.1:${server.port}`, sockets, closed }
+  }
+  const greet = (socket: Bun.ServerWebSocket<undefined>, instance: string) => {
+    socket.sendBinary(encodeJson(FrameType.Welcome, { instance }))
+    socket.sendBinary(encodeJson(FrameType.Peers, { instances: ['old', 'new'] }))
+  }
+
+  test('during a deploy it waits for the welcome instead of opening a second socket', async () => {
+    const token = new MemoryRepository().allow(CONNECTION_A)
+    const { url, sockets } = await scripted((socket, index) => {
+      if (index === 0) greet(socket, 'old')
+    })
+    const { connector } = connect(url, token, 'redis://unused')
+    await until(() => sockets.length === 2, 'a socket to the new release')
+    // The welcome is still on its way. Every retry of the connector is due within 100 ms.
+    await Bun.sleep(300)
+    expect(sockets.length).toBe(2)
+    greet(sockets[1] as Bun.ServerWebSocket<undefined>, 'new')
+    await until(() => connector.instances.length === 2, 'both')
+    await Bun.sleep(300)
+    expect(sockets.length).toBe(2)
+  })
+
+  test('it looks for the next instance as soon as it knows the last one', async () => {
+    const token = new MemoryRepository().allow(CONNECTION_A)
+    const { url, sockets } = await scripted((socket, index) => {
+      if (index === 0) greet(socket, 'other')
+    })
+    const { connector } = connect(url, token, 'redis://unused')
+    await until(() => sockets.length === 2, 'a second socket')
+    // Only the welcome: nothing else makes it look again.
+    sockets[1]?.sendBinary(encodeJson(FrameType.Welcome, { instance: 'old' }))
+    await until(() => sockets.length === 3, 'a third socket')
+    sockets[2]?.sendBinary(encodeJson(FrameType.Welcome, { instance: 'new' }))
+    await until(() => connector.instances.length === 3, 'all three')
+  })
+
+  test('a server that never says welcome is given up, and does not end the search', async () => {
+    const token = new MemoryRepository().allow(CONNECTION_A)
+    const { url, sockets, closed } = await scripted((socket, index) => {
+      if (index === 0) greet(socket, 'old')
+      if (index === 3) greet(socket, 'new')
+    })
+    const { connector } = connect(url, token, 'redis://unused', { welcomeMs: 300 })
+    await until(() => connector.instances.length === 2, 'both')
+    await until(() => closed.length === 2, 'both that said nothing closed')
+    expect(closed).toEqual([1, 2])
+    // The deadline is over for those that were welcomed too.
+    await Bun.sleep(500)
+    expect(connector.instances).toEqual(['old', 'new'])
+    expect(sockets.length).toBe(4)
   })
 
   test('a token that is replaced during the login does not stay connected', async () => {
@@ -766,6 +870,32 @@ describe('coming and going', () => {
     const before = performance.now()
     await hub.waitUntilOnline(CONNECTION_A).catch(() => {})
     expect(performance.now() - before).toBeLessThan(40)
+  })
+
+  test('requests for one connection cannot take the places of all others', async () => {
+    const { hub } = await start(undefined, {
+      limits: { waitMs: 60_000, waiters: 4, waitersPerConnection: 2 },
+    })
+    const wait = (connectionId: string) => {
+      const state = { result: 'waiting' }
+      void hub.waitUntilOnline(connectionId).then(
+        () => {
+          state.result = 'online'
+        },
+        () => {
+          state.result = 'offline'
+        }
+      )
+      return state
+    }
+    const first = [1, 2, 3, 4].map(() => wait(CONNECTION_A))
+    const second = [1, 2].map(() => wait(CONNECTION_B))
+    const third = wait('third')
+    await Bun.sleep(0)
+    expect(first.map(({ result }) => result)).toEqual(['waiting', 'waiting', 'offline', 'offline'])
+    expect(second.map(({ result }) => result)).toEqual(['waiting', 'waiting'])
+    // The limit for all of them still holds.
+    expect(third.result).toBe('offline')
   })
 
   test('replacing the token ends the socket and commands in progress at once', async () => {

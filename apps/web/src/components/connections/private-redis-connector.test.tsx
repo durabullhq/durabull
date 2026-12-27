@@ -120,6 +120,19 @@ describe('RedisNetworkChoice', () => {
 })
 
 describe('ConnectorSetup', () => {
+  it('keeps the token out of session recordings', () => {
+    const { container } = render(<ConnectorSetup connectionId="c1" token="dbrc_secret" />)
+    for (const runner of ['Docker', 'Bun']) {
+      fireEvent.click(screen.getByRole('button', { name: runner }))
+      expect(screen.getByTestId('connector-command')).toHaveTextContent('dbrc_secret')
+      const visible = container.cloneNode(true) as HTMLElement
+      // PostHog replaces these by an empty box.
+      for (const hidden of visible.querySelectorAll('.ph-no-capture')) hidden.remove()
+      expect(visible.innerHTML).toContain('Run this where Redis is reachable')
+      expect(visible.innerHTML).not.toContain('dbrc_secret')
+    }
+  })
+
   it('waits for the connector, then asks Redis once and reports back', async () => {
     const onReady = vi.fn()
     const view = render(<ConnectorSetup connectionId="c1" token="dbrc_x" onReady={onReady} />)

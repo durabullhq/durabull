@@ -73,6 +73,8 @@ export const CONNECTOR_LIMITS = {
   openMs: 15_000,
   /** Requests waiting for a connector that is expected back. */
   waiters: 200,
+  /** So a few connections that are offline cannot make the requests of all others fail at once. */
+  waitersPerConnection: 20,
   waitMs: 5_000,
   /** After losing its socket, a connector is expected back for this long. */
   graceMs: 15_000,

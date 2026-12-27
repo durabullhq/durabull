@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { isIPv6 } from 'node:net'
 import type { redisConnectorRepository } from '@durabull/dal'
 import {
   CONNECT_PATH,
@@ -64,6 +65,28 @@ function report(action: string, error: unknown): void {
   )
 }
 
+/**
+ * What attempts are counted under. Anyone with IPv6 has a whole /64 of addresses, so that counts as one.
+ * An IPv4 address counts by itself, also when it is written as IPv6.
+ */
+export function addressKey(address: string): string {
+  const [ip = ''] = address.split('%')
+  if (!isIPv6(ip)) return address
+  // The URL parser writes every address in the same way, with two numbers for an IPv4 ending.
+  const [head = '', tail] = new URL(`http://[${ip}]`).hostname.slice(1, -1).split('::')
+  const before = head ? head.split(':') : []
+  const after = tail ? tail.split(':') : []
+  const groups = [...before, ...Array(8 - before.length - after.length).fill('0'), ...after]
+  if (groups.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
+    const bytes = groups.slice(6).flatMap((group) => {
+      const value = Number.parseInt(group, 16)
+      return [value >> 8, value & 0xff]
+    })
+    return bytes.join('.')
+  }
+  return `${groups.slice(0, 4).join(':')}::/64`
+}
+
 /** Accepts connectors, and keeps their sockets in step with the database and other instances. */
 export class ConnectorGateway {
   readonly instanceId = randomUUID()
@@ -115,7 +138,7 @@ export class ConnectorGateway {
 
     const address =
       this.options.clientAddress(request) ?? server.requestIP(request)?.address ?? 'unknown'
-    const byAddress = this.addresses.take(address, ADDRESS_BUDGET)
+    const byAddress = this.addresses.take(addressKey(address), ADDRESS_BUDGET)
     if (!byAddress.allowed) return tooMany(byAddress.retryAfter)
 
     if (request.headers.get(HEADER_PROTOCOL) !== String(PROTOCOL_VERSION)) {

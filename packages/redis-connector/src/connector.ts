@@ -26,6 +26,8 @@ export interface ConnectorTimings {
   refusedRetryMs: number
   peerRetryMs: number
   silenceLimitMs: number
+  /** From the handshake until the server says which instance it is. */
+  welcomeMs: number
 }
 
 const DEFAULT_TIMINGS: ConnectorTimings = {
@@ -34,10 +36,12 @@ const DEFAULT_TIMINGS: ConnectorTimings = {
   refusedRetryMs: 60_000,
   peerRetryMs: 5_000,
   silenceLimitMs: 90_000,
+  welcomeMs: 15_000,
 }
 
 interface LinkState {
   link: Link | null
+  /** Unknown until the welcome. */
   instance: string | null
   draining: boolean
 }
@@ -88,6 +92,8 @@ export class Connector {
 
   private get isSearching(): boolean {
     if (Date.now() > this.searchUntil || this.links.size >= MAX_LINKS) return false
+    // One that has not said yet who it is may be the one that is missing.
+    if ([...this.links].some(({ instance }) => instance === null)) return false
     const have = new Set(this.instances)
     return [...this.wanted].some((id) => !have.has(id))
   }
@@ -121,12 +127,17 @@ export class Connector {
       })
       const state: LinkState = { link: null, instance: null, draining: false }
       this.links.add(state)
+      const deadline = setTimeout(() => {
+        this.log.warn('Durabull accepted the connection but did not answer. Reconnecting.')
+        state.link?.close()
+      }, this.timings.welcomeMs)
       const link = new Link(
         socket,
         this.config.redis,
         this.log,
         {
           welcome: (instance) => {
+            clearTimeout(deadline)
             state.instance = instance
             this.failures = 0
             this.lastProblem = ''
@@ -135,6 +146,7 @@ export class Connector {
                 ? 'Connected to a second Durabull instance. This is normal during an update.'
                 : 'Connected to Durabull.'
             )
+            this.schedule(0)
           },
           peers: (instances) => {
             this.wanted = new Set(instances)
@@ -145,7 +157,10 @@ export class Connector {
             state.draining = true
             this.schedule(jitter(this.timings.retryBaseMs))
           },
-          close: (code) => this.closed(state, code),
+          close: (code) => {
+            clearTimeout(deadline)
+            this.closed(state, code)
+          },
         },
         this.timings.silenceLimitMs
       )

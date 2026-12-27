@@ -112,10 +112,11 @@ sockets against the database, which also covers paths without a hook, such as de
 | Time for all replies to commands sent together | 5 minutes: 16 MiB need 0.45 Mbit/s, 1 MiB 28 kbit/s |
 | Frames, pings and pongs | 1,000 per second, burst 5,000, for all sockets of an organization. A frame of 1 KiB or more, or one that completes an answer, counts an eighth |
 | Connector: answers to pings | none while its socket is congested; closed above 4 MiB of unsent data |
-| Connect attempts | burst 30 then one every 2 s per address; burst 10 then one every 5 s per token |
+| Connect attempts | burst 30 then one every 2 s per IPv4 address or IPv6 /64; burst 10 then one every 5 s per token |
 | Silent socket | closed after 60 s; Bun pings shortly before |
+| Connector: no welcome after the handshake | closed after 15 s, then tried again |
 | Command without any reply data | stream closed after 60 s |
-| Requests waiting for a connector that is expected back | 200, for up to 5 s each |
+| Requests waiting for a connector that is expected back | 200, of them 20 per connection, for up to 5 s each |
 
 ## Threat model
 
