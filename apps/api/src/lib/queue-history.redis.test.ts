@@ -33,7 +33,13 @@ describe.skipIf(!url)('queue history against a real Redis', () => {
   })
 
   async function run(bases: string[], since: number[]) {
-    const reply = await redis.eval(QUEUE_READING_SCRIPT, bases.length, ...bases, ...since)
+    const reply = await redis.eval(
+      QUEUE_READING_SCRIPT,
+      bases.length,
+      ...bases,
+      Date.now(),
+      ...since
+    )
     const [time, ...lines] = reply as [number, ...string[]]
     return { at: Number(time), lines }
   }
@@ -67,6 +73,46 @@ describe.skipIf(!url)('queue history against a real Redis', () => {
     await promise
     await worker.close()
   }
+
+  /** Takes one sample as a Redis user with these permissions and returns the stored row. */
+  async function sampleAs(permissions: string[]) {
+    const name = `history-${randomUUID()}`
+    await redis.call('ACL', 'SETUSER', name, 'on', '>secret', '~*', '&*', ...permissions)
+    const limited = new Redis(url ?? '', { username: name, password: 'secret' })
+    const names = spyOn(queueHistoryRepository, 'listQueueNames').mockResolvedValue([queue.name])
+    const record = spyOn(queueHistoryRepository, 'record').mockResolvedValue(true)
+    const errors = spyOn(console, 'error').mockImplementation(() => {})
+    const connection = { id: randomUUID(), url, prefix: 'bull' } as RedisConnection
+    try {
+      await sampleQueueHistory({ connection, redis: limited, shared: true })
+      return record.mock.calls[0]?.[0]
+    } finally {
+      names.mockRestore()
+      record.mockRestore()
+      errors.mockRestore()
+      limited.disconnect()
+      await redis.call('ACL', 'DELUSER', name)
+    }
+  }
+
+  it('works for a Redis user who may not run TIME', async () => {
+    await queue.add('waits', {})
+    // What BullMQ needs. TIME is in none of these categories.
+    const allowed =
+      '+@read +@write +@blocking +@transaction +@scripting +@connection +@pubsub +info'
+    expect(await sampleAs(allowed.split(' '))).toMatchObject({ waiting: 1, sampledQueues: 1 })
+  })
+
+  it('stores the fact that a Redis user may not read the queues', async () => {
+    await queue.add('waits', {})
+    for (const refused of [['-eval', '-evalsha'], ['-@read']]) {
+      expect(await sampleAs(['+@all', ...refused])).toMatchObject({
+        queueCount: 1,
+        sampledQueues: 0,
+        sampledThrough: '',
+      })
+    }
+  })
 
   it('reads every state of a queue', async () => {
     await queue.add('waits', {})

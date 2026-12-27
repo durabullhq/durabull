@@ -70,5 +70,6 @@ after a daylight saving change the earlier line is shifted by one hour of local 
 - `DURABULL_QUEUE_HISTORY_ENABLED=false` turns recording off.
 - `DURABULL_REDIS_HEALTH_RETENTION_DAYS` (1–30, default 30) also sets how long queue history is kept. With
   less than 8 days, weeks cannot be compared.
-- The Redis user needs `EVALSHA` and `EVAL`, which BullMQ itself requires. The script only reads.
+- The Redis user needs `EVALSHA` and `EVAL`, which BullMQ itself requires. The script only reads. `TIME` is
+  used if allowed. If the user may not read the queues, the page says so.
 - 1,000 busy queues need roughly 30 MB in PostgreSQL for 30 days.

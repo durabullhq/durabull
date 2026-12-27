@@ -70,6 +70,7 @@ function response(overrides: Partial<QueueHistoryResponse> = {}): QueueHistoryRe
       queueCount: 3,
       sampledQueues: 3,
       sampledThrough: null,
+      readable: true,
       included: true,
     },
     range: {
@@ -125,6 +126,7 @@ describe('QueueHistoryView', () => {
           queueCount: 5_000,
           sampledQueues: 2_000,
           sampledThrough: 'm',
+          readable: true,
           included: false,
         },
       })
@@ -132,6 +134,26 @@ describe('QueueHistoryView', () => {
     expect(screen.getByText('This queue is not recorded')).toBeTruthy()
     show(empty({}))
     expect(screen.getByText('No history in this range')).toBeTruthy()
+  })
+
+  it('says when the Redis user may not read the queues', () => {
+    const coverage = {
+      limit: 2_000,
+      queueCount: 3,
+      sampledQueues: 0,
+      sampledThrough: null,
+      readable: false,
+      included: true,
+    }
+    const { unmount } = view(empty({ coverage }), { scope: 'connection' })
+    expect(screen.getByText('Durabull may not read these queues')).toBeTruthy()
+    expect(screen.getByText(/EVAL and EVALSHA/)).toBeTruthy()
+    expect(screen.getByText('No access')).toBeTruthy()
+    unmount()
+    // Access was lost while there is still history to show.
+    view(response({ coverage }), { scope: 'connection' })
+    expect(screen.getByTestId('queue-history-no-access').textContent).toContain('EVALSHA')
+    expect(screen.queryByText(/queues are recorded/)).toBeNull()
   })
 
   it('draws a gap as a gap, and a point without neighbours as a dot', async () => {
@@ -167,6 +189,7 @@ describe('QueueHistoryView', () => {
           queueCount: 5_000,
           sampledQueues: 2_000,
           sampledThrough: 'm',
+          readable: true,
           included: true,
         },
       }),
@@ -187,6 +210,7 @@ describe('QueueHistoryView', () => {
           queueCount: 1_500,
           sampledQueues: 800,
           sampledThrough: 'm',
+          readable: true,
           included: true,
         },
       }),

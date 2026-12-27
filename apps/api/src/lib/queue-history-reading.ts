@@ -1,8 +1,9 @@
 import type { QueueHistoryEntry, QueueHistoryGap } from '@durabull/dal'
 
 /**
- * Reads the counters of several queues, KEYS being their prefixes ("bull:orders:"), ARGV the time
- * from which each one's finished jobs are counted, or one time for all. It only reads, with
+ * Reads the counters of several queues, KEYS being their prefixes ("bull:orders:"), ARGV our own
+ * time and then the time from which each one's finished jobs are counted, or one time for all. Our
+ * own is for Redis users who may not run TIME, which BullMQ does not need. It only reads, with
  * commands whose cost does not depend on the number of jobs (ZCOUNT is logarithmic), and only
  * touches one job hash per queue.
  *
@@ -16,8 +17,9 @@ import type { QueueHistoryEntry, QueueHistoryGap } from '@durabull/dal'
  * a delayed job becomes ready, and without it such a job would seem to wait since it was added.
  * Most options have no delay, and searching them is far cheaper than decoding them.
  */
-export const QUEUE_READING_SCRIPT = `local time = redis.call('TIME')
-local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+export const QUEUE_READING_SCRIPT = `local time = redis.pcall('TIME')
+local now = time.err and tonumber(ARGV[1])
+  or tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 local ahead = '(' .. string.format('%.0f', now)
 local function int(...)
   local value = redis.pcall(...)
@@ -43,7 +45,7 @@ local function age(base)
 end
 local out = {now}
 for index, base in ipairs(KEYS) do
-  local since = '(' .. (ARGV[index] or ARGV[1])
+  local since = '(' .. (ARGV[index + 1] or ARGV[2])
   local values = {
     int('LLEN', base .. 'wait'), int('LLEN', base .. 'paused'), int('ZCARD', base .. 'prioritized'),
     int('ZCARD', base .. 'delayed'), int('LLEN', base .. 'active'),

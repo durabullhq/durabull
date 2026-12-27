@@ -53,6 +53,7 @@ export function queueHistoryFixture({
       queueCount: empty ? 0 : 12,
       sampledQueues: empty ? 0 : 12,
       sampledThrough: null,
+      readable: true,
       included: true,
     },
     range: {

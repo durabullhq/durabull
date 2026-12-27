@@ -219,7 +219,10 @@ async function sampleQueues(
     }
     // Loading, busy, out of memory: whatever the rest says, the totals would be wrong.
     const failure = replies.find(([error]) => error && !isKeyRefusal(error))?.[0]
-    if (failure) throw failure
+    if (failure) {
+      if (isPermissionError(failure)) await recordNothingRead(connection, state, options)
+      throw failure
+    }
     replies.forEach(([error, reply], index) => {
       const [time, ...lines] = Array.isArray(reply) ? reply : []
       if (error) lastError = error
@@ -232,7 +235,10 @@ async function sampleQueues(
     })
   }
   // Nothing at all could be read: that is a gap, not a connection full of missing queues.
-  if (!answered) throw lastError ?? new Error('Redis did not answer')
+  if (!answered || readings.every((reading) => reading === undefined)) {
+    await recordNothingRead(connection, state, options)
+    throw lastError ?? new Error('Redis refused to read every queue')
+  }
 
   const readAt = Date.now()
   state.timeouts = 0
@@ -272,6 +278,34 @@ async function sampleQueues(
       sampledThrough: names.length < options.queueCount ? (names.at(-1) ?? null) : null,
       ...totals.toColumns(countedSeconds),
       queues,
+    },
+    backgroundFence()
+  )
+}
+
+/**
+ * A row that says "Redis did not let us", so that the page can give the reason instead of waiting
+ * for a first sample. It holds no numbers, and "" as the last queue read keeps readers from taking
+ * the queues it does not mention for idle ones.
+ */
+async function recordNothingRead(
+  connection: RedisConnection,
+  state: ConnectionState,
+  options: { queueCount: number; slot: number }
+): Promise<void> {
+  await queueHistoryRepository.record(
+    {
+      connectionId: connection.id,
+      capturedAt: new Date(options.slot * QUEUE_HISTORY_INTERVAL_MS),
+      source: state.source,
+      queueCount: options.queueCount,
+      sampledQueues: 0,
+      sampledThrough: '',
+      waiting: 0,
+      delayed: 0,
+      active: 0,
+      failed: 0,
+      queues: {},
     },
     backgroundFence()
   )
@@ -349,8 +383,9 @@ async function runScripts(
     const pipeline = redis.pipeline()
     for (const { names, since } of selected) {
       const keys = names.map((name) => `${prefix}:${name}:`)
-      if (command === 'evalsha') pipeline.evalsha(SCRIPT_SHA, keys.length, ...keys, ...since)
-      else pipeline.eval(QUEUE_READING_SCRIPT, keys.length, ...keys, ...since)
+      const times = [Date.now(), ...since]
+      if (command === 'evalsha') pipeline.evalsha(SCRIPT_SHA, keys.length, ...keys, ...times)
+      else pipeline.eval(QUEUE_READING_SCRIPT, keys.length, ...keys, ...times)
     }
     return ((await pipeline.exec()) ?? []) as ScriptReply[]
   }
@@ -376,6 +411,11 @@ function isKeyRefusal(error: Error | null): boolean {
   if (!error) return false
   if (/CROSSSLOT|same slot/i.test(error.message)) return true
   return /^NOPERM/.test(error.message) && !/permissions? to run/i.test(error.message)
+}
+
+/** Scripts are forbidden for the Redis user, or the provider does not offer them. */
+function isPermissionError(error: Error): boolean {
+  return /^NOPERM|unknown command/i.test(error.message)
 }
 
 function askForLess(state: ConnectionState, reached: number): void {
