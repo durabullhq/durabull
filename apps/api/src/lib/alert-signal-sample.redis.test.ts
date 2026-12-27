@@ -349,9 +349,10 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
     })
   })
 
-  it('says that it may not list the clients', async () => {
+  /** The queue as a Redis user with these permissions sees it. */
+  async function as(...permissions: string[]) {
     const user = `limited-${randomUUID()}`
-    await redis.call('ACL', 'SETUSER', user, 'on', '>secret', '~*', '&*', '+@all', '-client|list')
+    await redis.call('ACL', 'SETUSER', user, 'on', '>secret', '~*', '&*', ...permissions)
     cleanups.push(() => redis.call('ACL', 'DELUSER', user))
     const limited = new Redis(url ?? '', {
       username: user,
@@ -361,10 +362,44 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
     cleanups.push(async () => limited.disconnect())
     const restricted = new Queue(queue.name, { connection: limited })
     cleanups.push(() => restricted.close())
+    return restricted
+  }
+
+  it('says that it may not list the clients', async () => {
+    const restricted = await as('+@all', '-client|list')
     await queue.add('waits', {})
     expect(await read({}, restricted)).toMatchObject({
       waiting: 1,
       workers: { problem: 'forbidden' },
     })
+  })
+
+  it('reads everything with the permissions of a usual allow-list, which leaves out TIME', async () => {
+    const restricted = await as(
+      ...['read', 'write', 'blocking', 'transaction', 'scripting', 'connection', 'pubsub'].map(
+        (category) => `+@${category}`
+      ),
+      '+info'
+    )
+    const { client } = restricted
+    await expect((await client).time()).rejects.toThrow('NOPERM')
+    work({ limiter: { max: 1, duration: 60_000 } })
+    await until(async () => (await count()) === 1)
+    await queue.add('first', {})
+    await until(async () => (await queue.getCompletedCount()) === 1)
+    await queue.add('waits', {})
+    await queue.upsertJobScheduler('late', { pattern: '0 * * * *' })
+    const due = await age('late', 20)
+    const all = await read()
+    const some = await read({}, restricted)
+    expect(some).toMatchObject({
+      workers: { count: 1 },
+      schedules: { overdue: [{ id: 'late', dueAt: due }] },
+    })
+    expect(some?.waiting).toBe(all?.waiting ?? -1)
+    expect(some?.waiting).toBeGreaterThan(0)
+    expect(Math.abs((some?.at ?? 0) - Date.now())).toBeLessThan(1_000)
+    expect(some?.limitedUntil).toBeGreaterThan(Date.now())
+    expect(Math.abs((some?.limitedUntil ?? 0) - (all?.limitedUntil ?? 0))).toBeLessThan(1_000)
   })
 })

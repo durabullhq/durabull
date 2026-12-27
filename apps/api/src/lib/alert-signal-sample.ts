@@ -23,8 +23,11 @@ const MAX_SCHEDULE_ID_LENGTH = 100
  */
 const QUEUE_SIGNALS_SCRIPT = `
 local rcall = redis.call
-local time = rcall('TIME')
-local at = math.min(tonumber(ARGV[1]), tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
+-- Not every Redis user may run TIME. Without it our clock has to do.
+local redisNow = tonumber(ARGV[1])
+local time = redis.pcall('TIME')
+if not time.err then redisNow = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000) end
+local at = math.min(tonumber(ARGV[1]), redisNow)
 local jobPrefix = ARGV[2]
 local paused = rcall('HEXISTS', KEYS[1], 'paused')
 
@@ -51,7 +54,7 @@ local limitedUntil = 0
 if ARGV[3] == '1' then
   local left = rcall('PTTL', KEYS[6])
   if left > 0 then
-    limitedUntil = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000) + left
+    limitedUntil = redisNow + left
   end
 end
 
