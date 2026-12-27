@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import type net from 'node:net'
 import {
   CONNECT_PATH,
   HEADER_HAVE,
@@ -58,6 +59,16 @@ function client(hub: ConnectorHub, id = CONNECTION_A) {
   redis.on('error', () => {})
   cleanup.push(() => redis.disconnect())
   return redis
+}
+
+/** The connections to Redis that a connector has open. */
+function redisSockets(connector: unknown): net.Socket[] {
+  const { links } = connector as {
+    links: Set<{ link: { streams: Map<number, { socket: net.Socket | null }> } | null }>
+  }
+  return [...links].flatMap(({ link }) =>
+    [...(link?.streams.values() ?? [])].flatMap(({ socket }) => socket ?? [])
+  )
 }
 
 async function handshake(url: string, headers: Record<string, string>) {
@@ -321,18 +332,22 @@ describe('Redis through the tunnel', () => {
       args[0] === 'big' ? bulk(Buffer.alloc(size, 120)) : undefined
     )
     const { url, hub } = await start(repository)
-    connect(url, repository.allow(CONNECTION_A), redis.url)
+    const { connector } = connect(url, repository.allow(CONNECTION_A), redis.url)
     await until(() => hub.isOnline(CONNECTION_A), 'online')
 
     const stream = hub.openStream(CONNECTION_A)
     if (!stream) throw new Error('no stream')
     await new Promise((resolve) => stream.once('connect', resolve))
     stream.write('*1\r\n$3\r\nbig\r\n')
+    // Nobody reads yet, so only the window arrives.
+    await until(() => stream.heldCost > 0, 'the beginning')
     await Bun.sleep(300)
-    // Nobody reads yet: only the window arrived.
-    expect(stream.readableLength).toBeLessThanOrEqual(256 * 1024)
-    const socket = [...redis.sockets].at(-1)
-    expect(socket?.writableLength).toBeGreaterThan(size / 2)
+    expect(stream.heldCost).toBeLessThanOrEqual(1024 * 1024)
+    // The rest is in Redis or the network buffers of the system, which on Linux can take all of it. What
+    // counts is that the connector did not read it: the window and one read, which is up to 512 KiB.
+    const [socket] = redisSockets(connector)
+    expect(socket?.bytesRead).toBeGreaterThan(0)
+    expect(socket?.bytesRead).toBeLessThanOrEqual(1024 * 1024)
 
     let received = 0
     stream.on('data', (chunk: Buffer) => {
