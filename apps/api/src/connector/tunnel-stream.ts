@@ -175,7 +175,7 @@ export class TunnelBudget {
   private readonly queued = new Map<TunnelStream, number>()
   private turnTimer: ReturnType<typeof setTimeout> | null = null
 
-  /** When each organization was last served, to serve the others first. */
+  /** When each organization was last served, to serve the others first. In the future after it wasted one. */
   private readonly servedAt = new Map<string, number>()
   private readonly turnAt = new Map<string, number>()
 
@@ -193,14 +193,17 @@ export class TunnelBudget {
   makeRoomForStream(owner: string): boolean {
     if (this.streams.size < this.limits.streams) return true
     const now = Date.now()
+    if (this.isLast(owner, now)) return false
     const { streams, limits } = this
     const share = fairShare(streams, owner, limits.keptPerOrganization)
+    const isStuck = (stream: TunnelStream) => !stream.isIdle && stream.restsFor(limits.stuckMs, now)
     const tiers: Array<(stream: TunnelStream) => boolean> = [
+      (stream) => this.isLast(stream.owner, now),
       (stream) => share.mayTakeFrom(stream) && stream.isIdle,
       (stream) => share.mayTakeFrom(stream),
       (stream) =>
         share.hasAtLeastAsMany(stream) && stream.isIdle && stream.restsFor(limits.idleMs, now),
-      (stream) => share.hasAtLeastAsMany(stream) && stream.restsFor(limits.stuckMs, now),
+      (stream) => share.hasAtLeastAsMany(stream) && isStuck(stream),
     ]
     let victim: TunnelStream | undefined
     for (const mayGo of tiers) {
@@ -209,8 +212,15 @@ export class TunnelBudget {
       }
       if (victim) break
     }
-    victim?.destroy(gaveWay())
-    return victim !== undefined
+    if (!victim) return false
+    if (isStuck(victim)) this.turnAt.set(victim.owner, now + limits.turnWaitMs)
+    victim.destroy(gaveWay())
+    return true
+  }
+
+  /** Whether an organization wasted a turn or a stream lately, so that all others go first. */
+  private isLast(owner: string, now: number): boolean {
+    return (this.turnAt.get(owner) ?? 0) > now
   }
 
   /** Whether a stream may pass on its next piece. If not, it is called again. */
@@ -407,10 +417,9 @@ export class TunnelBudget {
   enforceHeld(): void {
     const now = Date.now()
     const cost = (stream: TunnelStream) => (stream === this.turn ? 0 : stream.finalCost)
-    const isLast = ({ owner }: TunnelStream) => (this.turnAt.get(owner) ?? 0) > now
     while (this.held > this.limits.heldTotal) {
       const stream =
-        heaviest(this.streams, (user) => (isLast(user) ? cost(user) : 0)) ??
+        heaviest(this.streams, (user) => (this.isLast(user.owner, now) ? cost(user) : 0)) ??
         heaviest(this.streams, cost)
       if (!stream) return
       stream.destroy(tooMuchData())

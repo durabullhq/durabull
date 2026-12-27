@@ -562,17 +562,17 @@ describe('when all streams are taken', () => {
     }
   }
 
-  test('the organization with the most gives way, until both have the same', () => {
-    const { budget, open, take, ended } = room(10)
+  test('the organization with the most gives way, until both have about the same', () => {
+    const { budget, open, take, ended } = room(11)
     const small = take('small', 2)
-    const large = take('large', 8)
+    const large = take('large', 9)
     const newcomer = take('newcomer', 4)
     expect(ended(large)).toBe(4)
     expect(ended([...small, ...newcomer])).toBe(0)
-    // From here on they would only push each other out in turn.
+    // Now 5 and 4. From here on they would only push each other out in turn.
     expect(open('newcomer')).toBeNull()
     expect(open('large')).toBeNull()
-    expect(budget.streams.size).toBe(10)
+    expect(budget.streams.size).toBe(11)
   })
 
   test('two working streams are never taken, whoever asks', () => {
@@ -617,9 +617,36 @@ describe('when all streams are taken', () => {
       take('newcomer', 1)
       expect(idle.destroyed).toBe(true)
       expect(stuck.destroyed).toBe(false)
-      take('another', 1)
+      const another = take('another', 1)
       expect(stuck.destroyed).toBe(true)
       expect(open('one more')).toBeNull()
+      // It wasted a place while others needed one, so now it waits until there is a free one.
+      later(CONNECTOR_LIMITS.idleMs, () => {
+        for (const stream of another) answer(stream)
+      })
+    })
+    later(2 * CONNECTOR_LIMITS.stuckMs + 1_000, () => {
+      expect(open('stuck')).toBeNull()
+      take('one more', 1)
+    })
+    later(CONNECTOR_LIMITS.stuckMs + CONNECTOR_LIMITS.turnWaitMs + 200, () => {
+      expect(open('stuck')).not.toBeNull()
+    })
+  })
+
+  test('streams of an organization that wasted one go first', () => {
+    const { open, take, ended } = room(4)
+    const stuck = take('stuck', 1)
+    const honest = take('honest', 1)
+    later(CONNECTOR_LIMITS.stuckMs + 100, () => {
+      const fresh = take('stuck', 2)
+      for (const stream of honest) answer(stream)
+      take('newcomer', 1)
+      expect(ended(stuck)).toBe(1)
+      take('another', 1)
+      expect(ended(fresh)).toBe(1)
+      expect(ended(honest)).toBe(0)
+      expect(open('stuck')).toBeNull()
     })
   })
 

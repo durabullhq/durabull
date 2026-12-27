@@ -16,8 +16,8 @@ export const CONNECTOR_LIMITS = {
    * The next request opens it again. The time is for requests that send several commands.
    */
   idleMs: 500,
-  /** So does one whose command got no data for this long. */
-  stuckMs: 10_000,
+  /** So does one whose command got no data for this long, and its organization is last in the line then. */
+  stuckMs: 5_000,
   /** How long a socket may take to answer a ping when the same connector asks for a new one. */
   probeMs: 3_000,
   frameBytes: FRAME_HEADER_BYTES + MAX_PAYLOAD_BYTES,
