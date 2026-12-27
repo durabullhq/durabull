@@ -1010,6 +1010,8 @@ export function useAlertDestinations(options?: { type?: AlertDestinationType }) 
         destinations: Array.isArray(data.destinations)
           ? data.destinations.map(normalizeAlertDestination)
           : [],
+        // Absent from a server older than the field.
+        canManage: data.canManage !== false,
       }
     },
     enabled: !!organizationId,
@@ -1138,7 +1140,10 @@ export function useLinearIntegration() {
     queryFn: async () => {
       const res = await api.alerts.integrations.linear.$get()
       const data = await handleRes<LinearIntegrationResponse>(res)
-      return { integration: normalizeLinearIntegration(data.integration) }
+      return {
+        integration: normalizeLinearIntegration(data.integration),
+        canManage: data.canManage !== false,
+      }
     },
   })
 }

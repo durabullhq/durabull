@@ -498,11 +498,12 @@ export function evaluateQueueStalled(
   const stillFor = work === null || work === 'idle' ? 0 : now - work.since
   const overdue = stillFor >= windowMs
   const { scan } = history
-  // Without any events, metrics have to do. They moved `since` on with every finished job.
+  // Metrics have to do if there are no events, or if new jobs pushed the older ones out of the
+  // stream. They moved `since` on with every finished job.
   const confirmed =
     scan !== null &&
     scan.to === now &&
-    (scan.from <= now - windowMs || (scan.empty && hasMetrics(snapshot, now)))
+    (scan.from <= now - windowMs || ((scan.empty || scan.trimmed) && hasMetrics(snapshot, now)))
   const triggered = overdue && confirmed
   const available = work === 'idle' || (overdue ? confirmed : work?.known === true)
   const needsSetup = !available && overdue && isBlind(history, snapshot, now)

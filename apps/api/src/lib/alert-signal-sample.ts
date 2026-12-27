@@ -79,9 +79,11 @@ if ARGV[4] ~= '' then
   local function check(id, due)
     local dueText = string.format('%.0f', due)
     local job = rcall('HMGET', KEYS[4] .. ':' .. id .. ':' .. dueText, 'timestamp', 'processedOn',
-      'nrjid')
+      'nrjid', 'ats', 'atm')
     local started = tonumber(job[2] or '')
-    local waits = job[1] and not started
+    -- A run that is retried by hand loses its start, but not its attempts.
+    local ran = (tonumber(job[4] or '') or 0) > 0 or (tonumber(job[5] or '') or 0) > 0
+    local waits = job[1] and not started and not ran
     if not job[1] then
       -- Repeatable jobs of old versions have other ids, but can be told by the time they are due.
       local ids = rcall('ZRANGEBYSCORE', KEYS[2], string.format('%.0f', due * 4096),

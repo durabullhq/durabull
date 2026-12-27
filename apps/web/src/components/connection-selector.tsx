@@ -90,7 +90,8 @@ function EnvTag({ env }: { env: ConnectionEnvironment | null }) {
 }
 
 export function ConnectionSelector() {
-  const { connections, currentConnection, setCurrentConnection, isLoading, error } = useConnection()
+  const { connections, currentConnection, setCurrentConnection, canManage, isLoading, error } =
+    useConnection()
   const { orgSlug } = useParams({ strict: false }) as { orgSlug?: string }
 
   if (isLoading) {
@@ -242,7 +243,7 @@ export function ConnectionSelector() {
             <DropdownMenuItem asChild className="cursor-pointer text-muted-foreground">
               <Link to="/$orgSlug/settings/connections" params={{ orgSlug }}>
                 <Settings2 />
-                Manage connections
+                {canManage ? 'Manage connections' : 'View connections'}
               </Link>
             </DropdownMenuItem>
           </>

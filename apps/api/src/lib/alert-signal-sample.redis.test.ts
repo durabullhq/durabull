@@ -339,6 +339,21 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       expect(found?.schedules?.unclear).toBe(3)
     })
 
+    it('raises no alert when the last run of an ended schedule is retried', async () => {
+      await queue.upsertJobScheduler('once', { every: 3_600_000, limit: 1 })
+      const worker = work({}, async () => {
+        throw new Error('fails')
+      })
+      await until(async () => (await queue.getFailedCount()) === 1)
+      await worker.close()
+      await age('once', 120)
+      // What BullMQ's retry removes. Its own command would look for the id from before `age`.
+      const key = `${queue.keys.repeat}:once:${await redis.zscore(queue.keys.repeat ?? '', 'once')}`
+      await redis.hdel(key, 'processedOn', 'finishedOn', 'failedReason')
+      expect(await redis.hget(key, 'ats')).toBe('1')
+      expect((await read())?.schedules).toEqual({ overdue: [], truncated: false, unclear: 0 })
+    })
+
     it.each([
       ['kept', {}],
       ['removed', { removeOnComplete: true, removeOnFail: true }],

@@ -43,6 +43,13 @@ test('MCP navigation calls local read tools and records assistant requests', asy
   await expect(page.locator('details pre')).toContainText(/retry/i)
 })
 
+test('a group retry reports what happened to the confirmed jobs', async ({ page }) => {
+  await page.goto('/iframe.html?id=web-components-failed-job-groups--default&viewMode=story')
+  await page.getByRole('button', { name: /^Retry these: 412 jobs/ }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Retry these' }).click()
+  await expect(page.getByText('Retried 409 of 412 jobs')).toBeVisible()
+})
+
 test('controlled job options remain editable', async ({ page }) => {
   await page.goto('/iframe.html?id=web-components-job-options-fields--default&viewMode=story')
   const attempts = page.getByLabel('Attempts', { exact: true })

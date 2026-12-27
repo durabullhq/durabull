@@ -139,6 +139,10 @@ When `DURABULL_ENV_CONNECTIONS=true`, create/update/delete routes return `403`. 
 still available. Connection payloads support `name`, `url`, `environment`, `isDefault`, `prefix`,
 and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (default `bull`).
 
+Creating, updating, deleting and testing connections requires the owner or admin role. Other members
+receive `403` with `"code": "org_admin_required"`. `GET /api/connections` returns `canManage`, which
+tells whether the caller has that role. `GET /api/connections/:id` returns `url: null` to members.
+
 ### Organization resources
 
 | Method | Path | Purpose |
@@ -146,6 +150,8 @@ and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (defaul
 | `GET` | `/api/team/members` | List organization members |
 | `GET` | `/api/invitations/:id` | Public invitation preview |
 | `GET`, `PUT` | `/api/user-settings` | Read or update the signed-in user's theme |
+| `GET`, `PUT` | `/api/user-settings/weekly-email` | Read or change whether the signed-in user gets the [weekly summary](/documentation/workflows/weekly-summary) (`{"subscribed": false}`) |
+| `GET`, `POST` | `/api/email/unsubscribe` | Public page behind the signed link in the weekly summary. Only `POST` unsubscribes |
 | `GET` | `/api/alerts/events` | List alert events across the organization |
 | `GET` | `/api/alerts/summary` | Organization alert summary |
 | `POST` | `/api/alerts/events/:eventId/resolve` | Resolve an event |
@@ -156,6 +162,8 @@ and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (defaul
 | `GET`, `POST` | `/api/alerts/webhook-destinations` | List or create saved webhooks |
 | `PATCH`, `DELETE` | `/api/alerts/webhook-destinations/:destinationId` | Update or delete a saved webhook |
 | `POST` | `/api/alerts/webhook-destinations/:destinationId/test` | Send a test webhook |
+
+Creating, updating and deleting destinations and saved webhooks requires the owner or admin role.
 
 Organization event lists accept `offset`, `limit` (maximum `100`), `status`, `acknowledged`, and
 optional `connectionId`. Member/invitation mutations are provided by the Better Auth organization
@@ -170,6 +178,8 @@ endpoints under `/api/auth`, rather than `/api/team`.
 | `GET` | `/api/alerts/integrations/linear/callback` | OAuth callback |
 | `POST` | `/api/alerts/integrations/linear/test` | Validate the connected integration |
 | `GET` | `/api/alerts/integrations/linear/metadata` | Fetch teams and routing metadata |
+
+Connecting, configuring and disconnecting Linear requires the owner or admin role.
 
 See [Linear Integration](/documentation/integrations/linear) for configuration and delivery behavior.
 
@@ -235,6 +245,8 @@ starts a scan and returns `202`; add `wait=true` to wait for completion and rece
 - `GET /queues/:queueName/jobs/:jobId/stacktraces`
 - `POST /queues/:queueName/jobs`
 - `POST /queues/:queueName/jobs/retry`
+- `GET /queues/:queueName/failed-groups`
+- `POST /queues/:queueName/failed-groups/retry`
 - `POST /queues/:queueName/jobs/remove`
 - `POST /queues/:queueName/jobs/invoke`
 - `POST /queues/:queueName/jobs/:jobId/data`
@@ -252,6 +264,15 @@ Data edits require `{ "data": ... }` and return `409` while a job is active. Sin
 `{}` or `{ "data": ... }` and requires a failed job. Bulk retry accepts either `jobIds` (maximum `100`)
 or `statuses` (`failed`, `completed`, or `all`), but not both. Retrying completed work can repeat
 application side effects.
+
+`GET .../failed-groups` groups the newest `1,000` failed jobs by job name and normalized failure reason.
+It returns up to 50 `groups`, a `rest` summary, `examined`, `total`, and `limited`. To retry one group,
+post its `failures` (maximum `1,000`), its `firstSeen` as `oldest`, and its `lastSeen` as `newest`. Each
+entry of `failures` names one failure of one job, so jobs that failed again are not touched. The
+response counts the `requested` jobs as `retried`, `skipped` (no longer failed, or failed again),
+`failed`, `unconfirmed` (sent, but Redis did not answer), and `remaining` (not attempted). Send the same
+request again to continue.
+See [Failed jobs by error](/documentation/workflows/job-lifecycle-and-debugging#failed-jobs-by-error).
 
 The two `/clear` routes accept `{ "keepMostRecent": N }`, defaulting to `0`. They permanently
 remove older logs or stack traces. `DELETE .../logs` removes all logs.
@@ -338,6 +359,21 @@ Query parameters: `windowMinutes` (`5`–`43200`, default `1440`) and `targetPoi
 default `480`). Returns bounded history, coverage, the latest sample, active thresholds, collection
 status, retention days, and the freshness threshold. This is separate from BullMQ throughput metrics.
 
+### Queue History
+
+- `GET /queues/:queueName/history`: one queue
+- `GET /metrics/queue-history`: all discovered queues of the connection together
+
+Query parameters: `windowMinutes` (`60`–`43200`, default `1440`), `targetPoints` (`30`–`1000`, default
+`300`) and `compare` (`true` or `false`, default `false`). Returns bounded history that Durabull
+recorded itself: waiting, delayed, active and failed jobs, the age of the oldest waiting job, and jobs
+added, completed and failed per minute. `null` means "not known", never zero; `completed` and `failed`
+say why (`untraceable`: removed before they could be counted, `incomplete`: may be too low, `reset`,
+`baseline`). `coverage` tells how many queues are recorded, and `coverage.readable` is `false` when the Redis user may
+not read them. With `compare=true`, `previous.series` holds the
+same weekdays 7 days earlier (14 for ranges over a week), or `previous.reason` says why it cannot. See
+[Queue History](/documentation/workflows/queue-history).
+
 ### Connection Alerts
 
 These paths are relative to `/api/c/:connectionId`:
@@ -390,7 +426,8 @@ Common status patterns:
 
 - `400`: validation/input mismatch
 - `401`: unauthenticated
-- `403`: forbidden (org scope, env connection mode restrictions)
+- `403`: forbidden (org scope, env connection mode restrictions, or `org_admin_required` when the
+  action needs the owner or admin role)
 - `404`: missing connection/resource
 - `409`: state conflict or partial operation failure
 - `429`: rate limited

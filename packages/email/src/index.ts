@@ -3,6 +3,7 @@ import { render } from '@react-email/components'
 import { getResendClient, isEmailConfigured } from './client'
 import { AlertEmail, type AlertEmailProps } from './templates/alert'
 import { InviteEmail, type InviteEmailProps } from './templates/invite'
+import { WeeklySummaryEmail, type WeeklySummaryEmailProps } from './templates/weekly-summary'
 
 /**
  * Options for configuring email sending.
@@ -132,6 +133,83 @@ export function createInvitationEmailSender(options: EmailOptions) {
   }
 }
 
+/** What became of an email, as far as the sender can know. */
+export type EmailOutcome =
+  | 'sent'
+  /** Over the provider's requests per second. Not accepted. */
+  | 'rate_limited'
+  /** The account's emails for the day or month are used up. Not accepted. */
+  | 'quota_exceeded'
+  /** Rejected, or no clear answer, in which case it may still arrive. */
+  | 'failed'
+
+const SEND_TIMEOUT_MS = 15_000
+const RESEND_API_URL = 'https://api.resend.com'
+
+export async function renderWeeklySummaryEmail(props: WeeklySummaryEmailProps) {
+  return {
+    html: await render(WeeklySummaryEmail(props)),
+    text: await render(WeeklySummaryEmail(props), { plainText: true }),
+  }
+}
+
+/**
+ * Never throws, and logs neither the address nor the provider's text, which can contain it.
+ *
+ * Without the SDK, because that hides the status of an answer that is not JSON, and a 429 from a
+ * proxy means "not sent, try later" while most other errors leave that open.
+ */
+export async function sendWeeklySummaryEmail({
+  to,
+  subject,
+  ...props
+}: WeeklySummaryEmailProps & { to: string; subject: string }): Promise<EmailOutcome> {
+  try {
+    const { html, text } = await renderWeeklySummaryEmail(props)
+    const response = await fetch(`${process.env.RESEND_BASE_URL || RESEND_API_URL}/emails`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'durabull',
+      },
+      body: JSON.stringify({
+        from: env.EMAIL_FROM,
+        to,
+        subject,
+        html,
+        text,
+        // Mail programs show their own unsubscribe button and send a POST (RFC 8058).
+        headers: {
+          'List-Unsubscribe': `<${props.unsubscribeUrl}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+      }),
+    })
+    if (response.ok) return 'sent'
+    const name = await errorName(response)
+    console.error(`[email] The provider refused a weekly summary: ${response.status} ${name}`)
+    if (/quota_exceeded$/.test(name)) return 'quota_exceeded'
+    return response.status === 429 ? 'rate_limited' : 'failed'
+  } catch (error) {
+    const reason = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'error'
+    console.error(`[email] Sending a weekly summary failed: ${reason}`)
+    return 'failed'
+  }
+}
+
+/** The provider's name for an error, or nothing when the answer has none. */
+async function errorName(response: Response): Promise<string> {
+  try {
+    const { name } = (await response.json()) as { name?: unknown }
+    return typeof name === 'string' && /^[a-z_]{1,60}$/.test(name) ? name : ''
+  } catch {
+    return ''
+  }
+}
+
 // Re-export utilities
 export { isEmailConfigured } from './client'
 export type { InviteEmailProps } from './templates/invite'
+export type { WeeklySummaryEmailProps } from './templates/weekly-summary'
