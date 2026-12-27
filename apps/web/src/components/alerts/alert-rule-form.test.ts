@@ -674,6 +674,17 @@ describe('buildSentenceTokens', () => {
     expect(includeMany[0]).toMatchObject({ label: '3 queues', set: true })
   })
 
+  it('tells one queue from several', () => {
+    const base = createAlertRuleDraft()
+    const isPlural = (draft: Partial<typeof base>) =>
+      buildSentenceTokens({ ...base, queueFilterMode: 'include', ...draft })[0].plural
+    expect(isPlural({ selectedQueueNames: ['email'] })).toBe(false)
+    expect(isPlural({ selectedQueueNames: ['email', 'sms'] })).toBe(true)
+    expect(isPlural({ selectedQueueNames: ['a', 'b', 'c'] })).toBe(true)
+    expect(isPlural({ queueFilterMode: 'exclude', selectedQueueNames: ['email'] })).toBe(true)
+    expect(isPlural({ type: 'redis_health' })).toBe(false)
+  })
+
   it('renders per-type condition fragments', () => {
     const base = { ...createAlertRuleDraft(), queueFilterMode: 'exclude' as const }
 

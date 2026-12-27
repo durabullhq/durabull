@@ -24,6 +24,7 @@ import {
   requireDeliveryFeature,
   suspendedResourceIds,
 } from '../billing/entitlements'
+import { withAnnouncers } from '../lib/alert-announcements'
 import {
   type AlertEvaluation,
   type CursorState,
@@ -700,7 +701,9 @@ const app = new Hono()
         acknowledged: acknowledged === undefined ? undefined : acknowledged === 'true',
         alertRuleId,
       })
-      return c.json({ events: await attachDeliveries(events) })
+      return c.json({
+        events: await withAnnouncers(await attachDeliveries(events), organizationId),
+      })
     }
   )
   .post(

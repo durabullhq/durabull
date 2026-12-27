@@ -176,6 +176,17 @@ export interface AlertEventRecord {
   acknowledgedBy: string | null
   acknowledgedByName: string | null
   deliveries: AlertDeliveryRecord[]
+  /**
+   * Set if the message of another incident announced this one, null if that incident no longer
+   * exists.
+   */
+  announcedWith?: AlertAnnouncer | null
+}
+
+export interface AlertAnnouncer {
+  connectionId: string
+  queueName: string
+  ruleName: string
 }
 
 export interface LinearIntegrationRecord {
@@ -290,6 +301,8 @@ export interface AlertTestResult {
   evaluation: {
     triggered: boolean
     available?: boolean
+    /** Waiting does not help: the queue or its workers have to be set up differently. */
+    needsSetup?: boolean
     summary: string
     context: Record<string, unknown>
   }
@@ -566,7 +579,20 @@ function normalizeAlertEvent(value: unknown): AlertEventRecord {
     acknowledgedByName:
       typeof source.acknowledgedByName === 'string' ? source.acknowledgedByName : null,
     deliveries: normalizeAlertDeliveries(source.deliveries),
+    ...(source.announcedWith === undefined
+      ? {}
+      : { announcedWith: normalizeAnnouncer(source.announcedWith) }),
   }
+}
+
+function normalizeAnnouncer(value: unknown): AlertAnnouncer | null {
+  if (!isRecord(value)) return null
+  const { connectionId, queueName, ruleName } = value
+  return typeof connectionId === 'string' &&
+    typeof queueName === 'string' &&
+    typeof ruleName === 'string'
+    ? { connectionId, queueName, ruleName }
+    : null
 }
 
 const DELIVERY_CHANNELS = ['email', 'linear', 'webhook', 'slack', 'pagerduty'] as const

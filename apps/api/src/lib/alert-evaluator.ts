@@ -20,6 +20,8 @@ export interface AlertEvaluation {
   /** False means this sample cannot determine whether the condition is healthy. */
   available?: boolean
   summary: string
+  /** Waiting does not make it available: the queue or its workers have to be set up differently. */
+  needsSetup?: boolean
   context: Record<string, unknown>
 }
 
@@ -32,6 +34,8 @@ export interface QueueSnapshot {
   completedMetrics: MetricSeries
   /** When the reading began: a job that finished later may be missing from the numbers above. */
   readAt?: number
+  /** The same moment in the clock of Redis, from just before the totals were read there. */
+  redisReadAt?: number
   /** Failed jobs newer than any the last poll saw, and when the newest one finished. */
   newFailures?: { count: number; newest: number }
   /** What earlier polls add to this one. Without it, only the cursor's totals are known. */
@@ -221,6 +225,8 @@ const effectiveWindow = (minutes: number) => Math.min(minutes, MAX_WINDOW_MINUTE
 /**
  * The points belong to the minutes before `prevTS`, which can lie far back on an idle queue. The
  * oldest minute the window touches began before it, so it only raises what there may be `atMost`.
+ * So does the oldest point: after a silence longer than `maxDataPoints`, BullMQ stores all jobs from
+ * before it there, however old they are.
  */
 function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
   const minuteOf = (time: number) => Math.floor(time / MINUTE_MS)
@@ -230,13 +236,13 @@ function countMetrics(series: MetricSeries, now: number, windowMinutes: number) 
   if (newest < first) return { count: 0, atMost: 0, active: false, covered: true }
   let count = 0
   let atMost = 0
-  const add = (minute: number, value: number) => {
-    if (minute > first) count += value
+  const add = (minute: number, value: number, isDated = true) => {
+    if (minute > first && isDated) count += value
     if (minute >= first) atMost += value
   }
   add(newest, Math.max(0, series.count - (series.prevCount ?? series.count)))
   series.dataPoints.forEach((value, index) => {
-    add(newest - 1 - index, value)
+    add(newest - 1 - index, value, index < series.dataPoints.length - 1)
   })
   return { count, atMost, active: true, covered: newest - series.dataPoints.length <= first }
 }
@@ -321,6 +327,8 @@ function minutesSince(cursor: CursorState | null, capturedAt: Date): number | nu
 }
 
 const NOT_WATCHED_YET = 'Durabull has not watched this queue for the whole window yet.'
+const TURN_ON_METRICS =
+  'Turn on metrics on every worker of this queue, or let the queue keep events.'
 const FAILURES_UNKNOWN =
   'There may have been more failures in this window than Durabull could count: the queue keeps only its last few failed jobs, or was not watched all the time.'
 
@@ -384,6 +392,8 @@ export function evaluateFailureRate(
   const { certain, possible } = checkRate(config, window)
   const triggered = certain
   const available = certain || !possible
+  const uncounted = !available && canExceedRate(config, window.failed, window)
+  const needsSetup = uncounted && isBlind(history, snapshot, capturedAt.getTime())
 
   return {
     triggered,
@@ -392,11 +402,14 @@ export function evaluateFailureRate(
       ? `${(rate * 100).toFixed(1)}% failure rate in ${snapshot.queueName} (${window.failed}/${totalProcessed} jobs, threshold: ${(config.rate * 100).toFixed(0)}%)`
       : available
         ? ''
-        : canExceedRate(config, window.failed, window)
-          ? 'The completed jobs of this window cannot be counted yet, so the failure rate is unknown.'
+        : uncounted
+          ? needsSetup
+            ? `The queue keeps no events and its workers collect no metrics, so completed jobs cannot be counted and the failure rate is unknown. ${TURN_ON_METRICS}`
+            : describeUncounted(snapshot, capturedAt.getTime(), config.windowMinutes)
           : window.watched
             ? FAILURES_UNKNOWN
             : NOT_WATCHED_YET,
+    ...(needsSetup ? { needsSetup } : {}),
     context: {
       rate,
       failedInWindow: window.failed,
@@ -407,6 +420,13 @@ export function evaluateFailureRate(
       windowMinutes: config.windowMinutes,
     },
   }
+}
+
+function describeUncounted(snapshot: QueueSnapshot, now: number, windowMinutes: number): string {
+  const { active, covered } = countMetrics(snapshot.completedMetrics, now, windowMinutes)
+  return active && !covered
+    ? `The metrics of this queue do not reach back over the whole window yet, and its events do not either, so the failure rate is unknown. If this stays so, set metrics.maxDataPoints to at least ${windowMinutes} on every worker.`
+    : 'The completed jobs of this window cannot be counted yet, so the failure rate is unknown.'
 }
 
 type RateWindow = Omit<ReturnType<typeof measureWindow>, 'watched'>
@@ -451,16 +471,13 @@ export function evaluateQueueStalled(
   const overdue = stillFor >= windowMs
   const { scan } = history
   // Without any events, metrics have to do. They moved `since` on with every finished job.
-  const lastMetric = Math.max(
-    snapshot.completedMetrics.prevTS ?? 0,
-    snapshot.failedMetrics.prevTS ?? 0
-  )
   const confirmed =
     scan !== null &&
     scan.to === now &&
-    (scan.from <= now - windowMs || (scan.empty && lastMetric > now - METRICS_IN_USE_MS))
+    (scan.from <= now - windowMs || (scan.empty && hasMetrics(snapshot, now)))
   const triggered = overdue && confirmed
   const available = work === 'idle' || (overdue ? confirmed : work?.known === true)
+  const needsSetup = !available && overdue && isBlind(history, snapshot, now)
 
   return {
     triggered,
@@ -470,10 +487,11 @@ export function evaluateQueueStalled(
       : available
         ? ''
         : overdue
-          ? scan?.empty
-            ? 'The queue looks stalled, but it keeps no events and its workers collect no metrics, so finished jobs could have been missed.'
+          ? needsSetup
+            ? `The queue looks stalled, but it keeps no events and its workers collect no metrics, so finished jobs could have been missed. ${TURN_ON_METRICS}`
             : 'The queue looks stalled, but its event stream does not reach back far enough to be sure.'
           : NOT_WATCHED_YET,
+    ...(needsSetup ? { needsSetup } : {}),
     context: {
       waiting,
       active,
@@ -489,6 +507,14 @@ export function evaluateQueueStalled(
     },
   }
 }
+
+const hasMetrics = (snapshot: QueueSnapshot, now: number) =>
+  Math.max(snapshot.completedMetrics.prevTS ?? 0, snapshot.failedMetrics.prevTS ?? 0) >
+  now - METRICS_IN_USE_MS
+
+/** Neither events nor metrics: nobody can tell how many jobs have finished, however long we wait. */
+const isBlind = ({ scan }: QueueHistory, snapshot: QueueSnapshot, now: number) =>
+  scan?.empty === true && scan.to === now && !hasMetrics(snapshot, now)
 
 /** Not while a queue is so new to us that there may have been any number of failures. */
 const isWorthALook = (window: { watched: boolean; failedAtMost: number }) =>

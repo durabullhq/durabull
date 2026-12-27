@@ -22,7 +22,8 @@ Windows can be 1 to 1440 minutes long. A failure belongs to the poll that first 
 default poll a window of M minutes adds up the last M polls. Windows of more than 20 minutes can
 include failures that are up to 10% older: up to 66 minutes for a 60-minute rule. If you poll less
 often than the window is long, the rule counts the failures since the last poll. If you poll more
-than once a minute, windows of any length can include failures that are up to 10% older.
+than once a minute, windows of any length can include failures that are up to 10% older, and if a poll
+is missed then, a one-minute window can reach back up to 90 seconds.
 
 A failure stays in the window until it is too old, so an incident opened by a burst of failures
 stays open for up to the length of the window after the last one.
@@ -46,7 +47,7 @@ is why queues that remove completed jobs at once do not raise false alarms.
 ## New Rules and Missing Data
 
 Durabull does not guess. While it cannot tell whether a condition is met, a rule neither fires nor
-resolves an open incident, and **Run live test** shows **Unavailable**. This happens:
+resolves an open incident, and **Run live test** shows **Unavailable** with the reason. This happens:
 
 - For up to one window after a rule is created, because the queue has not been watched long enough. A
   failure threshold can fire earlier, as soon as enough failures were seen.
@@ -57,7 +58,8 @@ resolves an open incident, and **Run live test** shows **Unavailable**. This hap
 - If the queue produces so many events that its event stream no longer covers what has to be checked.
 - If the queue keeps no events at all (`streams.events.maxLen: 0`) and its workers collect no metrics.
   Stalled rules then never fire, and neither do failure rate rules, because completed jobs cannot be
-  counted. Turn on one of the two.
+  counted. Turn on one of the two. If such a queue also removes its completed jobs and you turn its
+  metrics off, a stalled rule can fire by mistake for up to 24 hours.
 
 ## Turn On BullMQ Metrics for Exact Counts
 
@@ -71,6 +73,9 @@ job counts. Those counts miss jobs that are gone again before the next poll. Con
 - Failure rate rules watch a busy queue. Without metrics, completed jobs are counted from the event
   stream, which holds about 10,000 events (roughly 2,500 jobs) by default.
 
+`maxDataPoints` counts minutes and has to cover the longest window of your rules: at least 120 for a
+two-hour window. With less, a rule may be unavailable more often.
+
 With metrics, rules also know the last hour from before they were created.
 
 ## Many Queues at Once
@@ -78,10 +83,10 @@ With metrics, rules also know the last hour from before they were created.
 A rule for all queues can fire on many of them in the same minute. Every queue gets its own incident,
 but each channel receives at most four new announcements per rule and poll: one each for the first
 three queues, and one that names the others. Earlier messages that failed and are sent again come on
-top. That last message belongs to the incident of the queue it
-names first, and shows as resolved when that queue recovers. Follow the others in Durabull, where
-they show **Announced with another incident**. If that message does not reach one of the channels,
-the other incidents are announced there on their own. In
+top. The one that names the others belongs to the incident of the queue it names first, and shows as
+resolved when that queue recovers. Follow the others in Durabull, where they show **Announced
+together** and link to the incident that brought the message. If that message does not reach one of
+the channels, the other incidents are announced there on their own. In
 [PagerDuty](/documentation/integrations/pagerduty), the page stays open until all of those queues
 have recovered.
 

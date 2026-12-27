@@ -400,4 +400,22 @@ describe('AlertRuleBuilder', () => {
     expect(screen.getByText(summary)).toBeInTheDocument()
     expect(screen.getByText('Unavailable')).toBeInTheDocument()
   })
+
+  it('does not suggest to wait if the queue has to be set up differently', async () => {
+    const user = userEvent.setup()
+    const summary = 'The queue keeps no events and its workers collect no metrics.'
+    const onTest = vi.fn().mockResolvedValue({
+      evaluation: { triggered: false, available: false, needsSetup: true, summary, context: {} },
+      snapshot: { queueName: 'email-send', connectionName: 'Primary Redis' },
+    })
+    renderBuilder({ mode: 'edit', rule: createRule(), onTest })
+
+    await user.click(screen.getByRole('button', { name: 'Run live test' }))
+
+    await waitFor(() =>
+      expect(toastWarningMock).toHaveBeenCalledWith('This queue needs events or metrics', {
+        description: summary,
+      })
+    )
+  })
 })
