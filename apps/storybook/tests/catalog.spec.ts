@@ -116,6 +116,19 @@ test('MCP job list filters by state through the select', async ({ page }) => {
   await expect(app.getByRole('heading', { name: 'Failed jobs' })).toBeVisible()
 })
 
+test('outbound addresses are shown while connecting the first Redis', async ({ page }) => {
+  await page.goto('/iframe.html?id=web-components-organization-onboarding--default&viewMode=story')
+  await expect(page.getByText('203.0.113.7, 198.51.100.0/24', { exact: true })).toBeVisible()
+})
+
+test('outbound addresses are shown when adding a connection', async ({ page }) => {
+  await page.goto(
+    '/iframe.html?id=web-components-settings-connections-settings-page--default&viewMode=story'
+  )
+  await page.getByRole('button', { name: 'Add connection' }).click()
+  await expect(page.getByText('203.0.113.7, 198.51.100.0/24', { exact: true })).toBeVisible()
+})
+
 test('alert destinations keep their controls beside the description at 1280 px', async ({
   page,
 }) => {

@@ -21,6 +21,7 @@ import {
   PausedBadge,
 } from '@/components/billing/plan-access'
 import { useConnection } from '@/components/connection-provider'
+import { OutboundAddresses } from '@/components/outbound-addresses'
 import {
   AdminActions,
   CopyButton,
@@ -812,6 +813,7 @@ function ConnectionFormDialog({
                     </a>
                   </p>
                 ) : null}
+                <OutboundAddresses />
               </div>
 
               <div className="space-y-1.5">

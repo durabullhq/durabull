@@ -15,6 +15,7 @@ import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
 import { bootstrapServerAnalytics } from './lib/configure-server-analytics'
 import { touchUserLastSignIn } from './lib/last-sign-in'
+import { getOutboundAddresses } from './lib/outbound-addresses'
 import { RedisUnavailableError } from './lib/redis'
 import { isWeeklyEmailEnabled } from './lib/weekly-email'
 import { mountMcpWellKnownRoutes } from './mcp/auth/mount-well-known'
@@ -185,6 +186,7 @@ function getAppConfig() {
     weeklyEmail: { enabled: isWeeklyEmailEnabled() },
     // Whether alert emails can be sent, so the app does not offer one that never arrives.
     email: { enabled: isEmailConfigured() },
+    outboundAddresses: getOutboundAddresses(),
   }
 }
 

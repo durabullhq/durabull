@@ -244,6 +244,7 @@ export const appConfig = {
   billing: { enabled: true },
   weeklyEmail: { enabled: true },
   email: { enabled: true },
+  outboundAddresses: ['203.0.113.7', '198.51.100.0/24'],
   version: {
     version: 'storybook',
     buildId: 'public-preview',

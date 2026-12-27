@@ -6,8 +6,11 @@ type ServerAppConfigResponse = InferResponseType<(typeof api.app.config)['$get']
 
 type AppPersistenceMode = ServerAppConfigResponse['persistence'] | 'unknown'
 
-interface AppConfigResponse extends Omit<ServerAppConfigResponse, 'persistence'> {
+interface AppConfigResponse
+  extends Omit<ServerAppConfigResponse, 'persistence' | 'outboundAddresses'> {
   persistence: AppPersistenceMode
+  /** Missing from an API older than this page. */
+  outboundAddresses?: string[]
 }
 
 const FALLBACK_APP_CONFIG: AppConfigResponse = {
