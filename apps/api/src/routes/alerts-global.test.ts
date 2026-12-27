@@ -11,6 +11,7 @@ import {
   getDb,
   linearIntegrationRepository,
   linearOauthStateRepository,
+  member,
   organization,
   redisConnection,
   user,
@@ -173,6 +174,14 @@ describe('global alerts routes', () => {
     refreshLinearOauthTokenMock.mockClear()
     await closeDb()
     await seedOrganization()
+    await seedUser('user-1', 'Test User')
+    await (await getDb()).insert(member).values({
+      id: 'member-1',
+      organizationId: TEST_ORG_ID,
+      userId: 'user-1',
+      role: 'admin',
+      createdAt: new Date(),
+    })
   })
 
   afterEach(async () => {
@@ -392,7 +401,6 @@ describe('global alerts routes', () => {
   })
 
   it('splits summary counts between firing and acknowledged and supports org-level ack', async () => {
-    await seedUser('user-1', 'Test User')
     const rule = await alertRuleRepository.create({
       organizationId: TEST_ORG_ID,
       connectionId: FIRST_CONNECTION_ID,
@@ -478,7 +486,6 @@ describe('global alerts routes', () => {
   })
 
   it('returns a conflict when a concurrent request wins event resolution', async () => {
-    await seedUser('user-1', 'Test User')
     const rule = await alertRuleRepository.create({
       organizationId: TEST_ORG_ID,
       connectionId: FIRST_CONNECTION_ID,
@@ -603,6 +610,25 @@ describe('global alerts routes', () => {
       validationStatus: 'valid',
       linearOrganizationName: 'Acme',
     })
+  })
+
+  it('does not link the Linear workspace of someone who was removed meanwhile', async () => {
+    const app = await createGlobalAlertsRouteApp()
+    const connectResponse = await app.request('/integrations/linear/connect', { method: 'POST' })
+    const { authorizationUrl } = (await connectResponse.json()) as { authorizationUrl: string }
+    const state = new URL(authorizationUrl).searchParams.get('state')
+    await (await getDb()).delete(member)
+
+    const response = await app.request(
+      `/integrations/linear/callback?code=linear-code&state=${state}`
+    )
+
+    expect(response.status).toBe(302)
+    const location = new URL(response.headers.get('location') ?? '')
+    expect(location.searchParams.get('linear')).toBe('error')
+    expect(location.searchParams.get('message')).toContain('no longer a member')
+    expect(exchangeLinearOauthCodeMock).not.toHaveBeenCalled()
+    expect(await linearIntegrationRepository.findByOrganization(TEST_ORG_ID)).toBeNull()
   })
 
   it('uses the deployment app base URL as the default OAuth callback for cloud and self-hosted installs', async () => {
