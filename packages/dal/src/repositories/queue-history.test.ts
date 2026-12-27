@@ -209,6 +209,29 @@ describe.each(TEST_DATABASES)('queue history on $database', ({ url }) => {
     expect(totals).toMatchObject({ waiting: 5, added: 20, completed: 10, failures: null })
   })
 
+  it('still knows the idle queues of an hour in which Redis refused one sample', async () => {
+    const refused = { sampledQueues: 0, sampledThrough: '', countedSeconds: 0, waiting: 0 }
+    await queueHistoryRepository.record(sample(0, {}))
+    await queueHistoryRepository.record(sample(5, {}, { ...refused, added: null, completed: null }))
+    await queueHistoryRepository.record(sample(10, {}))
+    await queueHistoryRepository.rollUp(CONNECTION, ...hour)
+    expect(await readHour('idle')).toMatchObject({ inScope: true, countedSeconds: 600 })
+
+    // An hour without any answer says nothing about any queue.
+    const next = [new Date(HOUR + 60 * MINUTE), new Date(HOUR + 120 * MINUTE)] as const
+    await queueHistoryRepository.record(sample(60, {}, refused))
+    await queueHistoryRepository.rollUp(CONNECTION, ...next)
+    const [row] = await queueHistoryRepository.findQueuePoints({
+      connectionId: CONNECTION,
+      source: SOURCE,
+      resolutionMinutes: 60,
+      from: next[0],
+      toExclusive: next[1],
+      queueName: 'idle',
+    })
+    expect(row?.inScope).toBe(false)
+  })
+
   it('knows since when a queue discovered during the hour was counted', async () => {
     const late = queueHistoryKey('late')
     const gone = queueHistoryKey('gone')

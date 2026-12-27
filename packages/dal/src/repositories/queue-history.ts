@@ -347,7 +347,10 @@ export const queueHistoryRepository = {
       )
       SELECT ${connectionId}::uuid, ${QUEUE_HISTORY_ROLLUP_MINUTES}, missing.hour,
         min(source), sum(sample_count), sum(counted_seconds), max(queue_count),
-        max(sampled_queues), min(sampled_through collate "C"), max(waiting), max(delayed),
+        max(sampled_queues),
+        -- '' is a sample that Redis refused; it only counts when there is no other.
+        CASE WHEN max(sampled_queues) = 0 THEN min(sampled_through collate "C")
+          ELSE min(nullif(sampled_through, '') collate "C") END, max(waiting), max(delayed),
         max(active), max(failed), max(oldest_waiting_seconds), sum(added), sum(completed),
         sum(failures), sum(added_seconds), sum(completed_seconds), sum(failures_seconds),
         max(added_unknown_queues), max(completed_unknown_queues),
