@@ -11,6 +11,7 @@ import {
   MAX_METRICS_WINDOW_MINUTES,
 } from '../lib/bullmq-metrics'
 import { getConnectionRedisOptions } from '../lib/connection-options'
+import { queueHistoryQuerySchema, readQueueHistory } from '../lib/queue-history-request'
 import { discoverQueues, getQueue } from '../lib/redis'
 import {
   REDIS_HEALTH_CURSOR_SCOPE,
@@ -141,6 +142,20 @@ const app = new Hono()
       rangeClamped: range.clamped,
       staleAfterMs: Math.max(180_000, sampleIntervalMs * 3),
     })
+  })
+  // Backlog and throughput of all queues together, from Durabull's own samples.
+  .get('/queue-history', zValidator('query', queueHistoryQuerySchema), async (c) => {
+    const organizationId = c.get('organizationId')
+    if (!organizationId) return c.json({ error: 'Organization is required' }, 403)
+    return c.json(
+      await readQueueHistory({
+        organizationId,
+        connectionId: c.get('connectionId'),
+        connectionUrl: c.get('connectionUrl'),
+        connectionPrefix: c.get('connectionPrefix'),
+        query: c.req.valid('query'),
+      })
+    )
   })
   // Get all metrics (paginated by queue)
   .get('/', zValidator('query', metricsQuerySchema), async (c) => {

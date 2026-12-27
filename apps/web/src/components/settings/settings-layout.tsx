@@ -32,7 +32,7 @@ interface SettingsNavGroup {
  * one nav in the DOM at every width.
  */
 export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
-  const { isAuthless, billingEnabled } = useAppMode()
+  const { isAuthless, billingEnabled, weeklyEmailEnabled } = useAppMode()
   const { pathname } = useLocation()
   const groupId = useId()
   const navRef = useRef<HTMLElement>(null)
@@ -73,6 +73,8 @@ export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
       label: 'Preferences',
       items: [
         { label: 'Appearance', to: `${basePath}/appearance` },
+        // Without a weekly summary the page would have nothing to choose.
+        { label: 'Notifications', to: `${basePath}/notifications`, hidden: !weeklyEmailEnabled },
         { label: 'About', to: `${basePath}/about` },
       ],
     },

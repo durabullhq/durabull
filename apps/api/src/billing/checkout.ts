@@ -48,6 +48,24 @@ function billingPageUrl(slug: string, query: string): string {
   return `${getBillingConfig().appBaseUrl}/${encodeURIComponent(slug)}/settings/billing?${query}`
 }
 
+async function isTrialUnused(organizationId: string, userId: string): Promise<boolean> {
+  // One after the other: the first usually settles it, and the last looks beyond this organization.
+  const account = await billingRepository.findAccount(organizationId)
+  if (account?.trialConsumedAt) return false
+  if ((await billingRepository.listSubscriptions(organizationId)).length > 0) return false
+  return (await billingRepository.countTrialsStartedByUser(userId)) < MAX_TRIALS_PER_USER
+}
+
+/** Whether Checkout would accept a trial now, so that nobody is offered one it then refuses. */
+export async function canStartTrial(
+  organizationId: string,
+  user: { id: string; emailVerified: boolean }
+): Promise<boolean> {
+  const config = getBillingConfig()
+  if (!config.trialsEnabled || !config.purchasesEnabled || !user.emailVerified) return false
+  return isTrialUnused(organizationId, user.id)
+}
+
 /**
  * Create (or reuse) the organization's single hosted Checkout attempt. The
  * browser return never grants access; only reconciled Stripe state does.
@@ -102,9 +120,7 @@ export async function startCheckout(
           'Verify your email address before starting a trial.'
         )
       }
-      const history = await billingRepository.listSubscriptions(input.organizationId)
-      const userTrials = await billingRepository.countTrialsStartedByUser(input.user.id)
-      if (account?.trialConsumedAt || history.length > 0 || userTrials >= MAX_TRIALS_PER_USER) {
+      if (!(await isTrialUnused(input.organizationId, input.user.id))) {
         throw new CheckoutRefusedError(
           'trial_not_eligible',
           'This organization is not eligible for another trial. You can subscribe directly.'

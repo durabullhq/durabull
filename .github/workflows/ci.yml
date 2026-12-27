@@ -71,6 +71,56 @@ jobs:
       - name: Run mode unit tests
         run: bun test packages/dal/src/db/env-redis-connections.test.ts apps/api/src/lib/authless.test.ts
 
+  unit:
+    name: Unit Tests (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # --parallel gives each test file a process state of its own, so module mocks cannot leak.
+        include:
+          - suite: API
+            run: bun run --cwd apps/api test --parallel --timeout 20000
+          - suite: Web
+            run: bun run --cwd apps/web test:unit --testTimeout 20000
+          - suite: Packages
+            run: |
+              (cd packages/dal && bun test --parallel --timeout 20000)
+              bun run --cwd packages/billing test
+              bun run --cwd packages/analytics test
+              bun run --cwd apps/desktop test
+              (cd apps/web && bun test ./scripts/docs-directory.test.ts)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run tests
+        run: ${{ matrix.run }}
+        env:
+          # For tests only. Without a DATABASE_URL they use PGlite.
+          DURABULL_REDIS_URL_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
   e2e:
     name: E2E Tests
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -156,6 +206,12 @@ jobs:
         env:
           POSTGRES: ${{ job.services.postgres.id }}
           DURABULL_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/durabull_jobs_test
+
+      - name: Run queue history tests on Redis
+        run: bun test ./src/lib/queue-history.redis.test.ts
+        working-directory: apps/api
+        env:
+          DURABULL_TEST_REDIS_URL: redis://localhost:6379
 
       - name: Run job retry tests on Redis
         run: bun test apps/api/src/lib/retry-failure.redis.test.ts

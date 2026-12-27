@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 import { resetTestEntitlement, testEntitlement } from './entitlement'
 
@@ -16,6 +16,9 @@ vi.mock('@/hooks/use-entitlement', () => ({
     canManageBilling: testEntitlement.current.canManageBilling,
   }),
 }))
+
+// Lazily loaded parts can take longer than the default second on a busy machine.
+configure({ asyncUtilTimeout: 15_000 })
 
 afterEach(() => {
   cleanup()

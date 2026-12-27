@@ -18,6 +18,7 @@ function unrestricted(): Entitlement {
     isLoading: false,
     plan: null,
     canManageBilling: false,
+    trialOfferDays: null,
     isPaused: () => false,
     seatPaused: false,
   }
@@ -76,6 +77,7 @@ export function setTestEntitlement(options: {
     isLoading: false,
     plan,
     canManageBilling,
+    trialOfferDays: plan.trialOfferDays ?? null,
     isPaused: (kind, id) => pausedKeys.has(`${kind}:${id}`),
     seatPaused: options.seatPaused ?? false,
   }

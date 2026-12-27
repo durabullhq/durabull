@@ -20,6 +20,7 @@ import {
 } from './data'
 import { failedJobGroupsFixture } from './failed-job-groups'
 import { jobDependenciesFixture } from './job-dependencies'
+import { queueHistoryFixture } from './queue-history'
 
 export type FixtureState = 'ready' | 'empty' | 'empty-connections' | 'loading' | 'error'
 let state: FixtureState = 'ready'
@@ -64,6 +65,8 @@ function scenarioOverview() {
     limits: freeLimits,
     subscription: null,
     hasBillingAccount: false,
+    trialEligible: true,
+    trialOfferDays: 14,
   }
   switch (billingScenario) {
     case 'paused':
@@ -201,6 +204,7 @@ export const appConfig = {
     distribution: 'unknown',
   },
   billing: { enabled: true },
+  weeklyEmail: { enabled: true },
   version: {
     version: 'storybook',
     buildId: 'public-preview',
@@ -229,6 +233,8 @@ function readFixture(path: string, url: URL): unknown {
       disabled: false,
       scopes: ['openid', 'mcp:jobs:read', 'mcp:jobs:retry'],
     }
+  if (path === '/user-settings/weekly-email')
+    return { enabled: true, subscribed: true, emailVerified: true }
   if (path === '/session')
     return {
       user,
@@ -360,6 +366,12 @@ function readFixture(path: string, url: URL): unknown {
           range: { ...redisHealth.range, sampledBuckets: 0, coveragePercent: 0 },
         }
       : redisHealth
+  if (path.endsWith('/metrics/queue-history') || /\/queues\/[^/]+\/history$/.test(path))
+    return queueHistoryFixture({
+      windowMinutes: Number(url.searchParams.get('windowMinutes') ?? 1_440),
+      compare: url.searchParams.get('compare') === 'true',
+      empty: state === 'empty',
+    })
   if (path.endsWith('/metrics') && path.includes('/queues/')) return metrics
   if (path.endsWith('/metrics'))
     return {
@@ -417,6 +429,8 @@ export const worker = setupWorker(
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
+    if (request.method === 'PUT' && path === '/user-settings/weekly-email')
+      return HttpResponse.json(await request.json())
     // The result accounts for every job of the group that was confirmed.
     if (request.method === 'POST' && path.endsWith('/failed-groups/retry')) {
       const { failures } = (await request.json()) as { failures: string[] }
