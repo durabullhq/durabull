@@ -6,17 +6,20 @@ import {
   alertDeliveryRepository,
   alertEventRepository,
   alertRuleRepository,
+  billingRepository,
   closeDb,
   decryptSecret,
   getDb,
   linearIntegrationRepository,
   linearOauthStateRepository,
+  member,
   organization,
   redisConnection,
   user,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { Hono } from 'hono'
+import { setBillingConfigForTests } from '../billing/config'
 
 const TEST_ORG_ID = 'alert-global-org'
 const FIRST_CONNECTION_ID = '66666666-6666-4666-8666-666666666666'
@@ -173,6 +176,14 @@ describe('global alerts routes', () => {
     refreshLinearOauthTokenMock.mockClear()
     await closeDb()
     await seedOrganization()
+    await seedUser('user-1', 'Test User')
+    await (await getDb()).insert(member).values({
+      id: 'member-1',
+      organizationId: TEST_ORG_ID,
+      userId: 'user-1',
+      role: 'admin',
+      createdAt: new Date(),
+    })
   })
 
   afterEach(async () => {
@@ -311,6 +322,50 @@ describe('global alerts routes', () => {
     })
   })
 
+  it('names the incident that announced others, unless it is gone or not of this organization', async () => {
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: FIRST_CONNECTION_ID,
+      queueName: 'email-send',
+      name: 'Queue stalled',
+      type: 'queue_stalled',
+      config: { stalledMinutes: 5 },
+      cooldownMinutes: 30,
+    })
+    const create = (queueName: string, context: Record<string, unknown>) =>
+      alertEventRepository.create({
+        alertRuleId: rule.id,
+        organizationId: TEST_ORG_ID,
+        connectionId: FIRST_CONNECTION_ID,
+        queueName,
+        type: rule.type,
+        status: 'firing',
+        summary: `${queueName} appears stalled`,
+        context,
+        firedAt: new Date(),
+      })
+    const announcer = await create('email-send', { alsoFiredFor: 1 })
+    await create('covered', { announcedWith: announcer.id })
+    await create('orphan', { announcedWith: crypto.randomUUID() })
+
+    const app = await createGlobalAlertsRouteApp()
+    const { events } = (await (await app.request('/events')).json()) as {
+      events: Array<{ queueName: string; announcedWith?: unknown }>
+    }
+    const shown = Object.fromEntries(events.map((item) => [item.queueName, item.announcedWith]))
+    expect(shown).toEqual({
+      'email-send': undefined,
+      covered: {
+        id: announcer.id,
+        connectionId: FIRST_CONNECTION_ID,
+        queueName: 'email-send',
+        ruleName: 'Queue stalled',
+      },
+      orphan: null,
+    })
+    expect(await alertEventRepository.findNames([announcer.id], 'another-org')).toEqual([])
+  })
+
   it('returns open incident counts grouped by connection', async () => {
     const firstRule = await alertRuleRepository.create({
       organizationId: TEST_ORG_ID,
@@ -392,7 +447,6 @@ describe('global alerts routes', () => {
   })
 
   it('splits summary counts between firing and acknowledged and supports org-level ack', async () => {
-    await seedUser('user-1', 'Test User')
     const rule = await alertRuleRepository.create({
       organizationId: TEST_ORG_ID,
       connectionId: FIRST_CONNECTION_ID,
@@ -478,7 +532,6 @@ describe('global alerts routes', () => {
   })
 
   it('returns a conflict when a concurrent request wins event resolution', async () => {
-    await seedUser('user-1', 'Test User')
     const rule = await alertRuleRepository.create({
       organizationId: TEST_ORG_ID,
       connectionId: FIRST_CONNECTION_ID,
@@ -605,6 +658,25 @@ describe('global alerts routes', () => {
     })
   })
 
+  it('does not link the Linear workspace of someone who was removed meanwhile', async () => {
+    const app = await createGlobalAlertsRouteApp()
+    const connectResponse = await app.request('/integrations/linear/connect', { method: 'POST' })
+    const { authorizationUrl } = (await connectResponse.json()) as { authorizationUrl: string }
+    const state = new URL(authorizationUrl).searchParams.get('state')
+    await (await getDb()).delete(member)
+
+    const response = await app.request(
+      `/integrations/linear/callback?code=linear-code&state=${state}`
+    )
+
+    expect(response.status).toBe(302)
+    const location = new URL(response.headers.get('location') ?? '')
+    expect(location.searchParams.get('linear')).toBe('error')
+    expect(location.searchParams.get('message')).toContain('no longer a member')
+    expect(exchangeLinearOauthCodeMock).not.toHaveBeenCalled()
+    expect(await linearIntegrationRepository.findByOrganization(TEST_ORG_ID)).toBeNull()
+  })
+
   it('uses the deployment app base URL as the default OAuth callback for cloud and self-hosted installs', async () => {
     mutableEnv.LINEAR_OAUTH_REDIRECT_URI = undefined
     mutableEnv.APP_BASE_URL = 'https://self-hosted.example.com///'
@@ -667,6 +739,49 @@ describe('global alerts routes', () => {
     expect(firstResponse.status).toBe(302)
     expect(replayResponse.status).toBe(400)
     expect(exchangeLinearOauthCodeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not store tokens for someone who lost access while Linear asked for consent', async () => {
+    const app = await createGlobalAlertsRouteApp()
+    const db = await getDb()
+    const losses: Array<[string, string, () => Promise<unknown>]> = [
+      [
+        'paused',
+        'is paused',
+        () =>
+          billingRepository.suspend(
+            TEST_ORG_ID,
+            [{ kind: 'member', resourceId: 'member-1' }],
+            'test'
+          ),
+      ],
+      ['demoted', 'owners and admins', () => db.update(member).set({ role: 'member' })],
+      ['removed', 'no longer', () => db.delete(member)],
+    ]
+    for (const [state, reason, loseAccess] of losses) {
+      await linearOauthStateRepository.create({
+        organizationId: TEST_ORG_ID,
+        userId: 'user-1',
+        state,
+        redirectUri: LINEAR_CALLBACK_URL,
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      await loseAccess()
+      if (state === 'paused') setBillingConfigForTests({ enabled: true })
+      const response = await app.request(
+        `/integrations/linear/callback?code=linear-code&state=${state}`
+      )
+      if (state === 'paused') {
+        setBillingConfigForTests(null)
+        await billingRepository.unsuspend(TEST_ORG_ID)
+      }
+      expect(response.status).toBe(302)
+      const location = new URL(response.headers.get('location') ?? '')
+      expect(location.searchParams.get('linear')).toBe('error')
+      expect(location.searchParams.get('message')).toContain(reason)
+    }
+    expect(exchangeLinearOauthCodeMock).not.toHaveBeenCalled()
+    expect(await linearIntegrationRepository.findByOrganization(TEST_ORG_ID)).toBeNull()
   })
 
   it('rejects expired OAuth state records', async () => {

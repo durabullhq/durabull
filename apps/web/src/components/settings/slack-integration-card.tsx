@@ -688,9 +688,13 @@ export function SlackConnectedCard({
                 params={{ orgSlug }}
                 className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               >
-                Manage destinations
+                {canManage ? 'Manage destinations' : 'View destinations'}
                 <ArrowUpRight className="h-3 w-3" aria-hidden />
               </Link>
+            ) : !canManage ? (
+              <p className="text-xs text-muted-foreground">
+                Ask an owner or admin to add a Slack destination.
+              </p>
             ) : (
               <form
                 className="max-w-md space-y-2"

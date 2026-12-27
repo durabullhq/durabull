@@ -3,6 +3,10 @@
  * load database or .env data here. Everything is a function of `now`, so the
  * same moment always gives the same data and it never looks old.
  */
+import type {
+  QueueHistoryPoint,
+  QueueHistoryResponse,
+} from '@/components/analytics/queue-history-types'
 import type { RedisHealthHistoryResponse } from '@/components/analytics/redis-health-types'
 import type { AlertEventRecord, AlertRuleRecord } from '@/hooks/use-alerts'
 import type { QueueNativeMetricsResponse } from '@/hooks/use-queues'
@@ -147,6 +151,18 @@ export function createFixtures(now: number) {
       config: { target: 'ops@example.com' },
       createdAt: iso(now - 90 * DAY),
       updatedAt: iso(now - 90 * DAY),
+    },
+    {
+      ...destination,
+      id: 'demo-pagerduty-destination',
+      name: 'PagerDuty on-call',
+      type: 'pagerduty' as const,
+      config: { region: 'eu' as const },
+      secretConfigured: true,
+      secretLast4: '9f3c',
+      inUseByRuleCount: 1,
+      createdAt: iso(now - 20 * DAY),
+      updatedAt: iso(now - 20 * DAY),
     },
     {
       ...destination,
@@ -382,6 +398,109 @@ export function createQueueMetrics(input: MetricsInput): QueueNativeMetricsRespo
       metrics: input.includePrometheus ? toPrometheus(queueName, counts) : null,
     },
     warnings: [],
+  }
+}
+
+interface HistoryInput {
+  now: number
+  windowMinutes: number
+  compare: boolean
+  queues: Array<{
+    rate: number
+    counts: QueueNativeMetricsResponse['counts']
+    failuresAt: (minutesAgo: number) => number
+    /** Changes the completions of the minute that began at the timestamp. */
+    adjustCompleted: (completed: number, timestamp: number) => number
+    pauses: Array<{ from: number; to: number }>
+  }>
+}
+
+/** What Durabull itself recorded about one or more queues, every five minutes. */
+export function createQueueHistory(input: HistoryInput): QueueHistoryResponse {
+  const { now, windowMinutes, compare, queues } = input
+  const bucketMinutes =
+    windowMinutes <= 24 * 60 && !compare ? 5 : Math.max(60, Math.ceil(windowMinutes / 18_000) * 60)
+  const bucketMs = bucketMinutes * MINUTE
+  const buckets = Math.floor((windowMinutes * MINUTE) / bucketMs)
+  const end = Math.floor(now / bucketMs) * bucketMs
+  const offsetDays = windowMinutes > 7 * 24 * 60 ? 14 : 7
+  const requiredDays = Math.ceil(windowMinutes / (24 * 60)) + offsetDays
+
+  const pointAt = (time: number): QueueHistoryPoint => {
+    const wave = 1 + 0.35 * Math.sin((time / DAY) * 2 * Math.PI)
+    const ripple = 0.85 + 0.3 * noise(Math.floor(time / bucketMs))
+    const sum = (value: (queue: HistoryInput['queues'][number]) => number) =>
+      queues.reduce((total, queue) => total + value(queue), 0)
+    const lastMinute = Math.floor(now / MINUTE) * MINUTE
+    const newest = Math.max(0, Math.floor((now - time) / MINUTE) - bucketMinutes + 1)
+    /** The average for one minute of this bucket. */
+    const perMinute = (value: (queue: HistoryInput['queues'][number], minute: number) => number) =>
+      sum((queue) => {
+        let total = 0
+        for (let minute = newest; minute < newest + bucketMinutes; minute++) {
+          total += value(queue, minute)
+        }
+        return total / bucketMinutes
+      })
+    const completed = perMinute((queue, minute) =>
+      queue.adjustCompleted(queue.rate * wave * ripple, lastMinute - minute * MINUTE)
+    )
+    const failed = perMinute((queue, minute) => queue.failuresAt(minute))
+    // Every list a job can wait in, as in the recorded samples.
+    const backlog = sum(({ counts }) => counts.waiting + counts.paused + counts.prioritized)
+    const waiting = Math.round(backlog * wave * ripple)
+    // During a pause nothing leaves the queue, so its first job grows older.
+    const pausedFor = queues.flatMap(({ pauses }) =>
+      pauses.filter(({ from, to }) => from <= time && time < to).map(({ from }) => time - from)
+    )
+    const oldestMs = Math.max((30 + 40 * wave * ripple) * 1000, ...pausedFor)
+    return {
+      capturedAt: iso(time),
+      sampleCount: bucketMinutes / 5,
+      waiting,
+      delayed: sum((queue) => queue.counts.delayed),
+      active: sum((queue) => queue.counts.active),
+      failed: sum((queue) => queue.counts.failed),
+      oldestWaitingSeconds: waiting === 0 ? 0 : Math.round(oldestMs / 1000),
+      addedPerMinute: Math.round((completed + failed) * 10) / 10,
+      completedPerMinute: Math.round(completed * 10) / 10,
+      failedPerMinute: Math.round(failed * 100) / 100,
+    }
+  }
+  const seriesBefore = (offsetMs: number) =>
+    Array.from({ length: buckets }, (_, index) =>
+      pointAt(end - (buckets - 1 - index) * bucketMs - offsetMs)
+    )
+  return {
+    collectionEnabled: true,
+    sampleIntervalMinutes: 5,
+    latestSampleAt: iso(Math.floor(now / (5 * MINUTE)) * 5 * MINUTE),
+    coverage: {
+      limit: 2_000,
+      queueCount: queues.length,
+      sampledQueues: queues.length,
+      sampledThrough: null,
+      readable: true,
+      included: true,
+    },
+    range: {
+      from: iso(end - (buckets - 1) * bucketMs),
+      to: iso(end),
+      bucketMinutes,
+      totalBuckets: buckets,
+      sampledBuckets: buckets,
+    },
+    completed: { status: 'available', reason: null },
+    failed: { status: 'available', reason: null },
+    uncountedQueues: 0,
+    series: seriesBefore(0),
+    previous:
+      requiredDays > 30
+        ? { available: false, reason: 'range', offsetDays, requiredDays }
+        : { available: true, offsetDays, series: compare ? seriesBefore(offsetDays * DAY) : null },
+    planHistoryDays: null,
+    retentionDays: 30,
+    rangeClamped: false,
   }
 }
 

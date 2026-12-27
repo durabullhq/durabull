@@ -14,7 +14,8 @@ import {
   redisDiscoveredQueueRepository,
 } from '@durabull/dal'
 import { zValidator } from '@hono/zod-validator'
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import {
   assertCapacity,
@@ -24,14 +25,33 @@ import {
   requireDeliveryFeature,
   suspendedResourceIds,
 } from '../billing/entitlements'
+import { withAnnouncers } from '../lib/alert-announcements'
 import {
   type AlertEvaluation,
   type CursorState,
   evaluateRedisHealthRule,
   evaluateRule,
+  planHistory,
   type QueueSnapshot,
 } from '../lib/alert-evaluator'
+import { advanceHistory, historySource, restoreHistory } from '../lib/alert-history'
 import { processAlertDeliveries } from '../lib/alert-notifier'
+import {
+  confirmWithEvents,
+  createScanBudget,
+  describeRefusal,
+  readQueueSnapshot,
+} from '../lib/alert-queue-sample'
+import { findRefusals } from '../lib/alert-refusals'
+import { createWorkerNames, readQueueSignals } from '../lib/alert-signal-sample'
+import {
+  backlogConfigSchema,
+  isWorkerListProblem,
+  scheduleMissedConfigSchema,
+  WORKER_LIST_PROBLEMS,
+  workersMissingConfigSchema,
+} from '../lib/alert-signals'
+import { readSuggestionFacts, type SuggestionFacts, UNKNOWN_FACTS } from '../lib/alert-suggestions'
 import {
   mergeWebhookSecretsOnUpdate,
   resolveWebhookTestSecret,
@@ -42,6 +62,8 @@ import {
 import { sendRateLimitedTestWebhook } from '../lib/alert-webhook-rate-limit'
 import { withVisibleActor } from '../lib/authless'
 import { getConnectionRedisOptions } from '../lib/connection-options'
+import { stampPagerDutyChannels } from '../lib/pagerduty/pages'
+import { waitForQueueDiscovery } from '../lib/queue-discovery'
 import { getQueue, getRedis } from '../lib/redis'
 import {
   buildRedisHealthSnapshot,
@@ -51,6 +73,7 @@ import {
   redisHealthConfigSchema,
   restoreRedisHealthSnapshot,
 } from '../lib/redis-health'
+import { getRedisHealthSampleIntervalMs } from '../lib/redis-health-history'
 import {
   findActiveSlackInstallation,
   queueSlackMessageSync,
@@ -64,10 +87,23 @@ const alertTypeSchema = z.enum([
   'queue_stalled',
   'job_failed',
   'redis_health',
+  'workers_missing',
+  'backlog',
+  'schedule_missed',
 ])
 const queueFilterModeSchema = z.enum(['include', 'exclude'])
 const alertEventStatusSchema = z.enum(['firing', 'resolved', 'suppressed'])
 const REDIS_LIVE_TEST_TIMEOUT_MS = 20_000
+
+/** A Redis user without the right to run scripts cannot even count jobs. */
+function explainRefusal(error: unknown): never {
+  const refusal = describeRefusal(error)
+  if (!refusal) throw error
+  throw new HTTPException(400, {
+    res: Response.json({ error: `Durabull cannot check this queue. ${refusal}` }, { status: 400 }),
+  })
+}
+
 const emailNotificationChannelSchema = z.object({
   type: z.literal('email'),
   target: z.string().email(),
@@ -142,6 +178,8 @@ const createRuleSchema = z.object({
   notificationChannels: z.array(notificationChannelSchema).max(10).default([]),
   cooldownMinutes: z.number().int().min(1).max(1440).default(30),
   enabled: z.boolean().default(true),
+  /** Return the rule that already watches the same thing instead of adding a second one. */
+  onlyIfMissing: z.boolean().optional().default(false),
 })
 
 const updateRuleSchema = z.object({
@@ -187,7 +225,133 @@ function redisHealthMetric(config: unknown): string | null {
   return parsed.success ? parsed.data.metric : null
 }
 
+/** Same condition type on the same queues. Thresholds and channels may differ. */
+function watchesTheSame(
+  rule: AlertRuleRow,
+  input: Pick<AlertRuleRow, 'type' | 'queueName' | 'queueFilterMode' | 'config'> & {
+    filterQueueNames: string[]
+  }
+): boolean {
+  if (rule.type !== input.type) return false
+  if (rule.type === 'redis_health') {
+    return redisHealthMetric(rule.config) === redisHealthMetric(input.config)
+  }
+  const names = (list: string[] | null) => JSON.stringify([...new Set(list ?? [])].sort())
+  // Neither a queue nor a filter: every queue, like "exclude" without names.
+  const mode = ({
+    queueName,
+    queueFilterMode,
+  }: Pick<AlertRuleRow, 'queueName' | 'queueFilterMode'>) =>
+    queueFilterMode ?? (queueName ? null : 'exclude')
+  return (
+    (rule.queueName ?? null) === (input.queueName ?? null) &&
+    mode(rule) === mode(input) &&
+    names(rule.filterQueueNames) === names(input.filterQueueNames)
+  )
+}
+
+const SUGGESTION_MAX_QUEUES = 500
+const SUGGESTION_TIMEOUT_MS = 3_000
+const SUGGESTION_MAX_READS = 20
+const SUGGESTION_MAX_READS_PER_ORGANIZATION = 2
+
+/**
+ * The reads that are running, by organization, connection and how it is reached. An answer that
+ * comes too late cannot be cancelled: its commands wait in memory until Redis answers or the client
+ * is closed. So a connection never has more than one of them, and there is a limit for all. The one
+ * per organization keeps a customer whose Redis hangs from taking the reads of the others.
+ */
+const suggestionReads = new Map<
+  string,
+  { organizationId: string; facts: Promise<SuggestionFacts>; isLate: boolean }
+>()
+/** Limits that were logged. Each is forgotten when a read that counts for it ends. */
+const loggedReadLimits = new Set<string>()
+
+function hasRoomForSuggestionRead(organizationId: string): boolean {
+  let ofOrganization = 0
+  for (const read of suggestionReads.values()) {
+    if (read.organizationId === organizationId) ofOrganization += 1
+  }
+  const isOrganizationFull = ofOrganization >= SUGGESTION_MAX_READS_PER_ORGANIZATION
+  if (!isOrganizationFull && suggestionReads.size < SUGGESTION_MAX_READS) return true
+  const limit = isOrganizationFull ? `organization ${organizationId}` : 'all organizations'
+  if (!loggedReadLimits.has(limit)) {
+    loggedReadLimits.add(limit)
+    console.warn(
+      `[alerts] Limit of running reads for suggested alerts reached for ${limit} (${isOrganizationFull ? ofOrganization : suggestionReads.size}). Suggestions are shown without measurements until one ends.`
+    )
+  }
+  return false
+}
+
+/** Unknown, not an error, when Redis does not answer in time: the suggestions work without it. */
+async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
+  const connectionId = c.get('connectionId')
+  const organizationId = c.get('organizationId') as string
+  const readFacts = async (): Promise<SuggestionFacts> => {
+    // The answer is asked for once, so it should not miss the queues that are being discovered.
+    // If that fails, the queues that are known already still count.
+    await waitForQueueDiscovery(connectionId).catch(() => {})
+    const found = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
+      offset: 0,
+      limit: SUGGESTION_MAX_QUEUES + 1,
+    })
+    if (found.length === 0) return UNKNOWN_FACTS
+    const names = found.slice(0, SUGGESTION_MAX_QUEUES).map((queue) => queue.name)
+    const redis = await getRedis(
+      connectionId,
+      c.get('connectionUrl'),
+      c.get('connectionName'),
+      getConnectionRedisOptions(c)
+    )
+    const facts = await readSuggestionFacts(redis, c.get('connectionPrefix') || 'bull', names)
+    if (found.length === names.length) return facts
+    // Some queues say nothing about the ones that were left out, except that there are schedules.
+    return {
+      ...UNKNOWN_FACTS,
+      hasSchedules: facts.hasSchedules || null,
+      problem: facts.problem,
+    }
+  }
+  const key = JSON.stringify([
+    organizationId,
+    connectionId,
+    c.get('connectionUrl'),
+    c.get('connectionPrefix'),
+    getConnectionRedisOptions(c),
+  ])
+  let read = suggestionReads.get(key)
+  if (!read) {
+    if (!hasRoomForSuggestionRead(organizationId)) return UNKNOWN_FACTS
+    const facts = readFacts().finally(() => {
+      suggestionReads.delete(key)
+      loggedReadLimits.delete(`organization ${organizationId}`)
+      loggedReadLimits.delete('all organizations')
+    })
+    read = { organizationId, facts, isLate: false }
+    suggestionReads.set(key, read)
+    // Whoever waits handles the error. After the time limit, nobody does.
+    read.facts.catch(() => {})
+  }
+  // Waiting again for a Redis that hangs would only keep more requests in memory.
+  if (read.isLate) return UNKNOWN_FACTS
+  try {
+    return await withTimeout(read.facts, SUGGESTION_TIMEOUT_MS)
+  } catch (error) {
+    if (suggestionReads.get(key) === read) read.isLate = true
+    return { ...UNKNOWN_FACTS, problem: describeRefusal(error) }
+  }
+}
+
 const app = new Hono()
+  // What the suggested alerts need to know about the connection. Read once, when they are shown.
+  .get('/suggestions', async (c) => {
+    if (!c.get('organizationId')) {
+      return c.json({ error: 'Organization is required' }, 403)
+    }
+    return c.json(await connectionSuggestionFacts(c))
+  })
   .get('/rules', async (c) => {
     const connectionId = c.get('connectionId')
     const organizationId = c.get('organizationId')
@@ -217,8 +381,25 @@ const app = new Hono()
       organizationId
     )
 
+    // The monitor stores this on every poll. It holds for the whole connection.
+    const listProblem = rules.some((rule) => rule.type === 'workers_missing' && rule.enabled)
+      ? await alertCheckCursorRepository.findWorkerListProblem(
+          connectionId,
+          new Date(Date.now() - 24 * 60 * 60_000)
+        )
+      : null
+    const cannotList = isWorkerListProblem(listProblem) ? WORKER_LIST_PROBLEMS[listProblem] : null
+    const refusalOf = rules.some((rule) => rule.type !== 'redis_health' && rule.enabled)
+      ? await findRefusals(connectionId)
+      : () => null
+
     return c.json({
-      rules: rules.map((rule) => serializeAlertRule(rule, suspendedRules.has(rule.id))),
+      rules: rules.map((rule) => ({
+        ...serializeAlertRule(rule, suspendedRules.has(rule.id)),
+        cannotCheck: rule.enabled
+          ? (refusalOf(rule) ?? (rule.type === 'workers_missing' ? cannotList : null))
+          : null,
+      })),
       destinations: destinations.map((destination) => ({
         id: destination.id,
         name: destination.name,
@@ -229,7 +410,7 @@ const app = new Hono()
     })
   })
   .post('/rules', zValidator('json', createRuleSchema), async (c) => {
-    const body = c.req.valid('json')
+    const { onlyIfMissing, ...body } = c.req.valid('json')
     const connectionId = c.get('connectionId')
     const organizationId = c.get('organizationId')
     if (!organizationId) {
@@ -248,23 +429,53 @@ const app = new Hono()
       return c.json({ error: channelError }, 400)
     }
 
-    const count = await alertRuleRepository.countByConnection(connectionId, organizationId)
-    if (count >= 50) {
-      return c.json({ error: 'Maximum of 50 alert rules per connection' }, 400)
-    }
-    if (body.enabled) await assertCapacity(organizationId, 'alerts.enabled')
-
-    const ruleInput =
-      body.type === 'redis_health'
+    const ruleInput = {
+      ...(body.type === 'redis_health'
         ? { ...body, queueName: null, queueFilterMode: null, filterQueueNames: [] }
-        : body
-    const rule = await alertRuleRepository.create({
-      ...ruleInput,
+        : body),
       connectionId,
       organizationId,
-    })
+    }
+    const isSame = (rule: AlertRuleRow) => watchesTheSame(rule, ruleInput)
+    const answerExisting = async () => {
+      if (!onlyIfMissing) return null
+      const rules = await alertRuleRepository.findByConnection(connectionId, organizationId)
+      const existing = rules.find(isSame)
+      if (!existing) return null
+      const suspended = await isResourceSuspended('alert_rule', existing.id)
+      return c.json({ rule: serializeAlertRule(existing, suspended), created: false }, 200)
+    }
+    // Before the limits: a rule that is already there needs no room, so a retry succeeds on a
+    // full plan. The create below repeats the check under a lock.
+    const answer = await answerExisting()
+    if (answer) return answer
 
-    return c.json({ rule: serializeAlertRule(rule) }, 201)
+    // At a limit it is looked for again: a parallel request may have taken the last place for it.
+    const count = await alertRuleRepository.countByConnection(connectionId, organizationId)
+    if (count >= 50) {
+      return (
+        (await answerExisting()) ??
+        c.json({ error: 'Maximum of 50 alert rules per connection' }, 400)
+      )
+    }
+    if (body.enabled) {
+      try {
+        await assertCapacity(organizationId, 'alerts.enabled')
+      } catch (error) {
+        const created = await answerExisting()
+        if (created) return created
+        throw error
+      }
+    }
+
+    if (onlyIfMissing) {
+      const { rule, created } = await alertRuleRepository.createIfMissing(ruleInput, isSame)
+      const suspended = !created && (await isResourceSuspended('alert_rule', rule.id))
+      return c.json({ rule: serializeAlertRule(rule, suspended), created }, created ? 201 : 200)
+    }
+    const rule = await alertRuleRepository.create(ruleInput)
+
+    return c.json({ rule: serializeAlertRule(rule), created: true }, 201)
   })
   .patch('/rules/:ruleId', zValidator('json', updateRuleSchema), async (c) => {
     const { ruleId } = c.req.param()
@@ -301,6 +512,11 @@ const app = new Hono()
       body.notificationChannels = mergeWebhookSecretsOnUpdate(
         body.notificationChannels,
         (existingRule.notificationChannels ?? []) as unknown[]
+      )
+      body.notificationChannels = await stampPagerDutyChannels(
+        body.notificationChannels,
+        (existingRule.notificationChannels ?? []) as unknown[],
+        organizationId
       )
     }
 
@@ -464,13 +680,17 @@ const app = new Hono()
         }
         evaluation = evaluateRedisHealthRule(rule, snapshot)
       } else {
-        let resolvedQueueName = rule.queueName
+        // The form stores the chosen queues as a filter, so test one the rule really watches.
+        const filtered = rule.filterQueueNames ?? []
+        let resolvedQueueName =
+          (rule.queueFilterMode === 'include' ? filtered[0] : null) ?? rule.queueName
         if (!resolvedQueueName) {
+          const excluded = new Set(rule.queueFilterMode === 'exclude' ? filtered : [])
           const discovered = await redisDiscoveredQueueRepository.listByConnection(connectionId, {
             offset: 0,
-            limit: 1,
+            limit: excluded.size + 1,
           })
-          resolvedQueueName = discovered[0]?.name ?? null
+          resolvedQueueName = discovered.find((row) => !excluded.has(row.name))?.name ?? null
         }
         if (!resolvedQueueName) {
           return c.json({ error: 'No queue available to test this rule yet' }, 400)
@@ -484,44 +704,55 @@ const app = new Hono()
           connectionPrefix,
           redisOptions
         )
-        const [jobCountsRaw, failedMetricsRaw, completedMetricsRaw] = await Promise.all([
-          queue.getJobCounts('failed', 'waiting', 'active', 'completed'),
-          queue.getMetrics('failed', 0, 60),
-          queue.getMetrics('completed', 0, 60),
-        ])
-
-        snapshot = {
-          queueName,
-          connectionName,
-          jobCounts: {
-            failed: jobCountsRaw.failed ?? 0,
-            waiting: jobCountsRaw.waiting ?? 0,
-            active: jobCountsRaw.active ?? 0,
-            completed: jobCountsRaw.completed ?? 0,
-          },
-          failedMetrics: {
-            count: failedMetricsRaw.meta.count,
-            dataPoints: failedMetricsRaw.data,
-          },
-          completedMetrics: {
-            count: completedMetricsRaw.meta.count,
-            dataPoints: completedMetricsRaw.data,
-          },
-        }
-
         const cursorRow = await alertCheckCursorRepository.findByConnectionQueue(
           connectionId,
           queueName
         )
-        const cursor: CursorState | null = cursorRow
-          ? {
-              lastCheckedAt: cursorRow.lastCheckedAt,
-              lastFailedCount: cursorRow.lastFailedCount,
-              lastCompletedCount: cursorRow.lastCompletedCount,
-            }
-          : null
+        const stored = restoreHistory(
+          (cursorRow?.lastMetricsSnapshot as { history?: unknown } | null | undefined)?.history
+        )
+        const source = historySource({ url: connectionUrl, prefix: connectionPrefix })
+        // What was seen in another Redis says nothing about this one.
+        const sameRedis = !stored?.source || stored.source === source
+        const previous = sameRedis ? stored : null
+        const cursor: CursorState | null =
+          cursorRow && sameRedis
+            ? {
+                lastCheckedAt: cursorRow.lastCheckedAt,
+                lastFailedCount: cursorRow.lastFailedCount,
+                lastCompletedCount: cursorRow.lastCompletedCount,
+              }
+            : null
 
-        evaluation = evaluateRule(rule, snapshot, cursor)
+        const plan = planHistory([rule])
+        let sampled = await readQueueSnapshot(queue, queueName, connectionName, {
+          plan,
+          newestFailure: previous?.newestFailure ?? null,
+        }).catch(explainRefusal)
+        if (plan.signals) {
+          const names = createWorkerNames()
+          const read = await readQueueSignals(queue, plan.signals, names, { alwaysList: true })
+          sampled = { ...sampled, ...read }
+        }
+        const capturedAt = new Date()
+        snapshot = sampled
+        const history = advanceHistory({
+          previous,
+          cursor,
+          snapshot: sampled,
+          capturedAt,
+          plan,
+          pollIntervalMs: getRedisHealthSampleIntervalMs(),
+        })
+        const confirmed = await confirmWithEvents(
+          queue,
+          { ...sampled, history },
+          [rule],
+          capturedAt,
+          plan,
+          createScanBudget()
+        )
+        evaluation = evaluateRule(rule, confirmed, cursor, capturedAt)
       }
 
       const notificationChannels = Array.isArray(rule.notificationChannels)
@@ -684,7 +915,9 @@ const app = new Hono()
         acknowledged: acknowledged === undefined ? undefined : acknowledged === 'true',
         alertRuleId,
       })
-      return c.json({ events: await attachDeliveries(events) })
+      return c.json({
+        events: await withAnnouncers(await attachDeliveries(events), organizationId),
+      })
     }
   )
   .post(
@@ -869,6 +1102,18 @@ function validateAlertConfig(type: string, config: Record<string, unknown>): str
     }
     case 'redis_health': {
       const result = redisHealthConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'workers_missing': {
+      const result = workersMissingConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'backlog': {
+      const result = backlogConfigSchema.safeParse(config)
+      return result.success ? null : `Invalid config: ${result.error.message}`
+    }
+    case 'schedule_missed': {
+      const result = scheduleMissedConfigSchema.safeParse(config)
       return result.success ? null : `Invalid config: ${result.error.message}`
     }
     default:

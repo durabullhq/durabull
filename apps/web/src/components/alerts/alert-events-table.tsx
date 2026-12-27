@@ -79,6 +79,7 @@ export function AlertEventsTable({
     <TooltipProvider delayDuration={200}>
       <div>
         <AlertEventDetailsDialog
+          orgSlug={orgSlug}
           event={selectedEvent}
           open={selectedEvent !== null}
           onOpenChange={(open) => {
@@ -379,7 +380,7 @@ function DeliverySummary({ event }: { event: AlertEventRecord }) {
     return <span className="whitespace-nowrap text-xs text-muted-foreground">Webhook pending</span>
   }
 
-  if (linearDelivery) {
+  if (linearDelivery && linearDelivery.status !== 'delivered') {
     return <span className="whitespace-nowrap text-xs text-muted-foreground">Linear pending</span>
   }
 
@@ -389,6 +390,28 @@ function DeliverySummary({ event }: { event: AlertEventRecord }) {
       <span className="whitespace-nowrap text-xs text-muted-foreground">
         {delivered}/{event.deliveries.length} delivered
       </span>
+    )
+  }
+
+  // Whether that message arrived is shown with the incident it belongs to.
+  if (event.context?.announcedWith) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            className="cursor-default whitespace-nowrap rounded-sm text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            onClick={(clickEvent) => clickEvent.stopPropagation()}
+          >
+            Announced together
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="left">
+          {event.announcedWith
+            ? `Announced with the incident of ${event.announcedWith.queueName}`
+            : 'Announced with another incident'}
+        </TooltipContent>
+      </Tooltip>
     )
   }
 

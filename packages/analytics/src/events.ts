@@ -102,6 +102,11 @@ export const AnalyticsEvents = {
   JSON_NODE_EXPANDED: 'json_node_expanded',
   JSON_COPIED: 'json_copied',
 
+  // Suggested alerts, offered on a connection without alert rules
+  SUGGESTED_ALERTS_SHOWN: 'suggested_alerts_shown',
+  SUGGESTED_ALERTS_DISMISSED: 'suggested_alerts_dismissed',
+  SUGGESTED_ALERTS_ENABLED: 'suggested_alerts_enabled',
+
   // Page View Events
   TEAM_VIEWED: 'team_viewed',
   CONNECTIONS_VIEWED: 'connections_viewed',

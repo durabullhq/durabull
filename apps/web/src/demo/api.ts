@@ -4,17 +4,21 @@
  */
 import type { AlertEventRecord, AlertRuleMutationInput, AlertRuleRecord } from '@/hooks/use-alerts'
 import type {
+  FailedJobGroupsResponse,
   GetJobResponse,
   GetQueueResponse,
   ListQueuesResponse,
   ListScheduledJobsResponse,
   ListWorkersResponse,
   QueueFlowControlsResponse,
+  RetryFailedJobGroupResponse,
 } from '@/hooks/use-queues'
 import { APP_BUILD_INFO } from '@/lib/app-version'
+import type { SuggestedAlertFacts } from '@/lib/suggested-alerts'
 import {
   BULLMQ_VERSION,
   createFixtures,
+  createQueueHistory,
   createQueueMetrics,
   createRedisHealth,
   DAY,
@@ -477,13 +481,98 @@ export function createDemoApi(clock: () => number = Date.now) {
     return paginate(newestFirst, query)
   }
 
+  /** Failures move into the past as the page stays open. */
+  function failuresOf(queue: DemoQueue) {
+    const elapsedMinutes = Math.floor(clock() / MINUTE) - Math.floor(createdAt / MINUTE)
+    return (minutesAgo: number) =>
+      minutesAgo < elapsedMinutes ? 0 : queue.failuresAt(minutesAgo - elapsedMinutes)
+  }
+
+  /** No worker finishes the usual jobs during a pause. Jobs run on this page count as well. */
+  function completionsOf(queue: DemoQueue) {
+    return (usual: number, timestamp: number) => {
+      const paused = queue.pauses.some(({ from, to }) => from <= timestamp && timestamp < to)
+      const own = queue.finished.filter(
+        (time) => time >= timestamp && time < timestamp + MINUTE
+      ).length
+      return (paused ? 0 : usual) + own
+    }
+  }
+
+  const historyOf = (queues: DemoQueue[], query: URLSearchParams) =>
+    createQueueHistory({
+      now: clock(),
+      windowMinutes: Number(query.get('windowMinutes')) || 60,
+      compare: query.get('compare') === 'true',
+      queues: queues.map((queue) => ({
+        rate: queue.rate,
+        counts: { ...countsOf(queue), waitingChildren: 0 },
+        failuresAt: failuresOf(queue),
+        adjustCompleted: completionsOf(queue),
+        pauses: queue.pauses,
+      })),
+    })
+
+  /** The reasons in the demo hold no ids, so equal text is the same cause. */
+  const listFailedGroups: Handler = ({ params }) => {
+    const failed = queueOf(params)
+      .jobs.filter((job) => job.status === 'failed')
+      .sort((a, b) => (b.finishedOn ?? 0) - (a.finishedOn ?? 0))
+    const groups = new Map<string, FailedJobGroupsResponse['groups'][number]>()
+    for (const job of failed) {
+      const reason = job.failedReason ?? null
+      const id = JSON.stringify([job.name, reason])
+      const failedAt = job.finishedOn ?? job.timestamp
+      const group = groups.get(id)
+      if (group) {
+        group.count += 1
+        group.firstSeen = failedAt
+        group.failures.push(job.id)
+        continue
+      }
+      groups.set(id, {
+        id,
+        jobName: job.name,
+        pattern: reason,
+        count: 1,
+        firstSeen: failedAt,
+        lastSeen: failedAt,
+        example: { jobId: job.id, reason },
+        failures: [job.id],
+      })
+    }
+    return {
+      groups: [...groups.values()].sort((a, b) => b.count - a.count),
+      rest: { groups: 0, jobs: 0 },
+      examined: failed.length,
+      total: failed.length,
+      limited: false,
+    } satisfies FailedJobGroupsResponse
+  }
+
+  const retryFailedGroup: Handler = ({ params, body }) => {
+    const queue = queueOf(params)
+    const selected = queue.jobs.filter(
+      (job) => body.failures.includes(job.id) && job.status === 'failed'
+    )
+    retryAll(queue, selected)
+    return {
+      requested: body.failures.length,
+      retried: selected.length,
+      skipped: body.failures.length - selected.length,
+      failed: 0,
+      unconfirmed: 0,
+      remaining: 0,
+      errors: [],
+    } satisfies RetryFailedJobGroupResponse
+  }
+
   function metricsOf(
     queue: DemoQueue,
     query: URLSearchParams,
     range: { start?: number; end?: number; windowMinutes?: number } = {}
   ) {
     const now = clock()
-    const elapsedMinutes = Math.floor(now / MINUTE) - Math.floor(createdAt / MINUTE)
     const priorities = query.get('priorities')?.split(',').map(Number) ?? DEFAULT_PRIORITIES
     const prioritized = inState(queue, 'prioritized')
     const window = Number(query.get('windowMinutes'))
@@ -495,15 +584,8 @@ export function createDemoApi(clock: () => number = Date.now) {
       end: window ? undefined : DEFAULT_WINDOW_MINUTES - 1,
       ...range,
       rate: queue.rate,
-      failuresAt: (minutesAgo) =>
-        minutesAgo < elapsedMinutes ? 0 : queue.failuresAt(minutesAgo - elapsedMinutes),
-      adjustCompleted: (usual, timestamp) => {
-        const paused = queue.pauses.some(({ from, to }) => from <= timestamp && timestamp < to)
-        const own = queue.finished.filter(
-          (time) => time >= timestamp && time < timestamp + MINUTE
-        ).length
-        return (paused ? 0 : usual) + own
-      },
+      failuresAt: failuresOf(queue),
+      adjustCompleted: completionsOf(queue),
       counts: { ...countsOf(queue), waitingChildren: 0 },
       isPaused: queue.isPaused,
       workers: queue.workers.map((worker) => ({
@@ -978,7 +1060,44 @@ export function createDemoApi(clock: () => number = Date.now) {
     return Response.json({ success: true, deletionPending: true }, { status: 202 })
   }
 
-  function createRule(connectionId: string, input: AlertRuleMutationInput) {
+  /** What the suggested alerts of a connection without rules are built from. */
+  function suggestionFacts(connectionId: string) {
+    const queues = queuesOf(connectionId)
+    const hourAgo = clock() - HOUR
+    const failures = queues.map((queue) =>
+      queue.jobs
+        .filter((job) => job.status === 'failed' && (job.finishedOn ?? 0) >= hourAgo)
+        .map((job) => job.finishedOn ?? 0)
+    )
+    const tenMinutesFrom = (times: number[], start: number) =>
+      times.filter((time) => time >= start && time < start + 10 * MINUTE).length
+    const waiting = queues.filter((queue) => !queue.isPaused).map((queue) => countsOf(queue))
+    return {
+      hasSchedules: queues.some((queue) => queue.schedulers.length > 0),
+      mostWaiting: Math.max(0, ...waiting.map((counts) => counts.waiting + counts.prioritized)),
+      mostFailuresLastHour: Math.max(0, ...failures.map((times) => times.length)),
+      mostFailuresTenMinutes: Math.max(
+        0,
+        ...failures.flatMap((times) => times.map((start) => tenMinutesFrom(times, start)))
+      ),
+      failuresEstimated: false,
+      failuresUnclear: false,
+      problem: null,
+    } satisfies SuggestedAlertFacts
+  }
+
+  function createRule(
+    connectionId: string,
+    { onlyIfMissing, ...input }: AlertRuleMutationInput & { onlyIfMissing?: boolean }
+  ) {
+    const existing = rules.find(
+      (rule) =>
+        rule.connectionId === connectionId &&
+        rule.type === input.type &&
+        rule.queueFilterMode === (input.queueFilterMode ?? null) &&
+        String(rule.filterQueueNames) === String(input.filterQueueNames ?? [])
+    )
+    if (onlyIfMissing && existing) return { rule: withState(existing), created: false }
     const time = new Date(clock()).toISOString()
     const rule: AlertRuleRecord = {
       ...WHOLE_REDIS,
@@ -993,7 +1112,7 @@ export function createDemoApi(clock: () => number = Date.now) {
       updatedAt: time,
     }
     rules.push(rule)
-    return Response.json({ rule: withState(rule) }, { status: 201 })
+    return Response.json({ rule: withState(rule), created: true }, { status: 201 })
   }
 
   const usesDestination = (rule: AlertRuleRecord, id: string) =>
@@ -1097,6 +1216,7 @@ export function createDemoApi(clock: () => number = Date.now) {
       distribution: 'unknown',
     },
     billing: { enabled: false },
+    email: { enabled: true },
     version,
   }
 
@@ -1151,6 +1271,9 @@ export function createDemoApi(clock: () => number = Date.now) {
       ({ params }) => flowControls(queueOf(params)),
     ],
     ['GET /c/:/queues/:/metrics', queueMetrics],
+    ['GET /c/:/queues/:/history', ({ params, query }) => historyOf([queueOf(params)], query)],
+    ['GET /c/:/queues/:/failed-groups', listFailedGroups],
+    ['POST /c/:/queues/:/failed-groups/retry', retryFailedGroup],
     ['POST /c/:/queues/:/purge', purge],
     ['POST /c/:/queues/:/clean', clean],
 
@@ -1249,6 +1372,10 @@ export function createDemoApi(clock: () => number = Date.now) {
 
     ['GET /c/:/metrics', listMetrics],
     [
+      'GET /c/:/metrics/queue-history',
+      ({ params, query }) => historyOf(queuesOf(params[0]), query),
+    ],
+    [
       'GET /c/:/metrics/redis-health',
       ({ params, query }) => {
         queuesOf(params[0])
@@ -1320,6 +1447,7 @@ export function createDemoApi(clock: () => number = Date.now) {
       'POST /c/:/alerts/events/:/acknowledge',
       ({ params }) => acknowledgeEvent(eventOf(params[1], params[0])),
     ],
+    ['GET /c/:/alerts/suggestions', ({ params }) => suggestionFacts(params[0])],
     ['GET /c/:/alerts/rules', listRules],
     ['POST /c/:/alerts/rules', ({ params, body }) => createRule(params[0], body)],
     ['PATCH /c/:/alerts/rules/:', editRule],

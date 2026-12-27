@@ -90,6 +90,22 @@ describe('telemetry sanitizer', () => {
     })
   })
 
+  it('keeps the kind of channel and the count of suggested alerts, not an address', () => {
+    const result = sanitizeTelemetryEvent('suggested_alerts_enabled', {
+      page: 'queues',
+      success: true,
+      alert_rule_count: 3,
+      alert_channel: 'own_email',
+      email: 'someone@example.com',
+    })
+    expect(result.properties).toEqual({
+      page: 'queues',
+      success: true,
+      alert_rule_count: 3,
+      alert_channel: 'own_email',
+    })
+  })
+
   it('normalizes raw app paths to route templates', () => {
     expect(
       normalizeRoutePath('/acme/c/41111111-1111-4111-8111-111111111111/queues/billing/jobs/abc')

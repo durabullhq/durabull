@@ -23,6 +23,8 @@ export const alertResolutionReasons = [
   'auto_job_completed',
   'auto_condition_cleared',
   'rule_changed',
+  'replaced',
+  'queue_not_found',
   'legacy',
 ] as const
 export type AlertResolutionReason = (typeof alertResolutionReasons)[number]

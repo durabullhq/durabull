@@ -55,6 +55,7 @@ test('standby mode skips syncStoredEnforcement and all background timers', async
     startRedisHealthCleanupJob: () => calls.push('redisHealthCleanup'),
     startBillingLifecycle: () => calls.push('billingLifecycle'),
     startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
+    startWeeklyEmail: () => calls.push('weeklyEmail'),
     log: () => {},
   })
 
@@ -73,6 +74,7 @@ test('active background mode runs syncStoredEnforcement before starting timers',
     startRedisHealthCleanupJob: () => calls.push('redisHealthCleanup'),
     startBillingLifecycle: () => calls.push('billingLifecycle'),
     startTelemetryHeartbeat: () => calls.push('telemetryHeartbeat'),
+    startWeeklyEmail: () => calls.push('weeklyEmail'),
     log: () => {},
   })
 
@@ -83,6 +85,7 @@ test('active background mode runs syncStoredEnforcement before starting timers',
     'redisHealthCleanup',
     'billingLifecycle',
     'telemetryHeartbeat',
+    'weeklyEmail',
   ])
 })
 

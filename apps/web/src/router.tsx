@@ -1,14 +1,10 @@
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter } from '@tanstack/react-router'
-import { isSettledError } from './lib/api'
+import { ApiError, isSettledError } from './lib/api'
 import { isStartBuild } from './lib/start-config'
+import { handleUnauthorized, isUnauthorizedError } from './lib/unauthorized'
 import { marketingRewrite } from './marketing/lib/hosts'
 import { routeTree } from './routeTree.gen'
-
-// Helper to check if an error is a 401 unauthorized error
-function isUnauthorizedError(error: unknown): boolean {
-  return error instanceof Error && 'status' in error && (error as { status: number }).status === 401
-}
 
 function isRedisConnectivityError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
@@ -28,15 +24,6 @@ function isRedisConnectivityError(error: unknown): boolean {
     message.includes('allowlist') ||
     message.includes('request timed out')
   )
-}
-
-// Global handler for 401 responses
-function handleUnauthorized() {
-  if (typeof window === 'undefined') return
-  // Clear any cached auth state and redirect to login
-  if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-    window.location.href = '/login'
-  }
 }
 
 /** Delay that folds a burst of mutations (bulk actions) into one plan refresh. */
@@ -62,6 +49,13 @@ export function getRouter({ basepath }: { basepath?: string } = {}) {
     mutationCache: new MutationCache({
       onSuccess: (_data, _variables, _context, mutation) => {
         if (mutation.meta?.affectsPlanUsage) refreshPlanState()
+      },
+      onError: (error) => {
+        // The role changed after the page loaded: refetch it, so the controls
+        // that were just refused go away.
+        if (error instanceof ApiError && error.code === 'org_admin_required') {
+          void queryClient.invalidateQueries()
+        }
       },
     }),
     defaultOptions: {

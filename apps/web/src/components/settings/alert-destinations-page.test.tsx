@@ -145,6 +145,62 @@ describe('AlertDestinationsPage', () => {
     })
   })
 
+  it('lets members see and test destinations but not change them', async () => {
+    useAlertDestinationsMock.mockReturnValue({
+      data: { destinations: [buildDestination()], canManage: false },
+      isLoading: false,
+      isError: false,
+      refetch: refetchMock,
+    })
+    render(<AlertDestinationsPage />)
+    expect(screen.getByText('Only owners and admins can change destinations.')).toBeInTheDocument()
+    for (const name of [/add destination/i, 'Edit', 'Delete']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Test' }))
+    expect(testMutateAsyncMock).toHaveBeenCalledWith('dest-1')
+  })
+
+  it('tells members of an organization without destinations who can add one', () => {
+    useAlertDestinationsMock.mockReturnValue({
+      data: { destinations: [], canManage: false },
+      isLoading: false,
+      isError: false,
+      refetch: refetchMock,
+    })
+    render(<AlertDestinationsPage />)
+    expect(screen.getByText(/Ask an organization owner or admin to add one/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /add destination/i })).not.toBeInTheDocument()
+  })
+
+  it('closes an open form when the role is lost, so it cannot be sent again', async () => {
+    const { rerender } = render(<AlertDestinationsPage />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    useAlertDestinationsMock.mockReturnValue({
+      data: { destinations: [buildDestination()], canManage: false },
+      isLoading: false,
+      isError: false,
+    })
+    rerender(<AlertDestinationsPage />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('does not claim a role while the organization is not known yet', () => {
+    // A disabled query is neither loading nor failed.
+    useAlertDestinationsMock.mockReturnValue({ data: undefined, isLoading: false, isError: false })
+    render(<AlertDestinationsPage />)
+    expect(screen.queryByText(/Ask an organization owner or admin/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the add button hidden, but its space reserved, until the role is known', () => {
+    useAlertDestinationsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false })
+    render(<AlertDestinationsPage />)
+    expect(screen.queryByRole('button', { name: /add destination/i })).not.toBeInTheDocument()
+    expect(screen.getByText('Add destination').closest('[inert]')).toHaveClass('invisible')
+    expect(screen.queryByTestId('admin-only-note')).not.toBeInTheDocument()
+  })
+
   it('lists destinations with type, target, secret hint, and usage', () => {
     useAlertDestinationsMock.mockReturnValue({
       data: {
@@ -258,6 +314,69 @@ describe('AlertDestinationsPage', () => {
     expect(toastSuccessMock).toHaveBeenCalledWith('Test delivered to On-call pipeline', {
       description: 'HTTP 200 in 87ms',
     })
+  })
+
+  it('creates a PagerDuty destination once a key is entered', async () => {
+    const user = userEvent.setup()
+    render(<AlertDestinationsPage />)
+
+    await user.click(screen.getByRole('button', { name: /Add destination/ }))
+    await user.click(await screen.findByTestId('destination-type-pagerduty'))
+    const create = screen.getByRole('button', { name: 'Create destination' })
+    expect(create).toBeDisabled()
+    expect(screen.getByText(/copy its integration key/)).toBeInTheDocument()
+
+    const key = screen.getByLabelText('Integration key')
+    expect(key).toHaveAttribute('type', 'password')
+    await user.type(key, ' a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6 ')
+    await user.selectOptions(screen.getByLabelText('Service region'), 'eu')
+    await user.click(create)
+
+    await waitFor(() =>
+      expect(createMutateAsyncMock).toHaveBeenCalledWith({
+        type: 'pagerduty',
+        name: 'PagerDuty',
+        routingKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+        config: { region: 'eu' },
+      })
+    )
+  })
+
+  it('edits a PagerDuty destination without touching its key', async () => {
+    const user = userEvent.setup()
+    useAlertDestinationsMock.mockReturnValue({
+      data: {
+        destinations: [
+          buildDestination({ type: 'pagerduty', url: undefined, config: { region: 'eu' } }),
+        ],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: refetchMock,
+    })
+    render(<AlertDestinationsPage />)
+    expect(screen.getByText('EU region · key …4242')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByLabelText('Integration key')).toHaveAttribute(
+      'placeholder',
+      'Leave blank to keep existing (…4242)'
+    )
+    expect(screen.getByLabelText('Service region')).toHaveValue('eu')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(updateMutateAsyncMock).toHaveBeenCalledWith({
+        destinationId: 'dest-1',
+        input: { name: 'On-call pipeline', enabled: true, config: { region: 'eu' } },
+      })
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Test' }))
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith('PagerDuty accepted the test', {
+        description: expect.stringContaining('On-call pipeline'),
+      })
+    )
   })
 
   it('deletes an unused destination after confirmation', async () => {

@@ -32,7 +32,7 @@ interface SettingsNavGroup {
  * one nav in the DOM at every width.
  */
 export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
-  const { isAuthless, billingEnabled } = useAppMode()
+  const { isAuthless, billingEnabled, weeklyEmailEnabled } = useAppMode()
   const { pathname } = useLocation()
   const groupId = useId()
   const navRef = useRef<HTMLElement>(null)
@@ -73,6 +73,8 @@ export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
       label: 'Preferences',
       items: [
         { label: 'Appearance', to: `${basePath}/appearance` },
+        // Without a weekly summary the page would have nothing to choose.
+        { label: 'Notifications', to: `${basePath}/notifications`, hidden: !weeklyEmailEnabled },
         { label: 'About', to: `${basePath}/about` },
       ],
     },
@@ -186,6 +188,41 @@ export function SettingsPage({
       {children}
     </div>
   )
+}
+
+/**
+ * A page action only owners and admins may use. Members get a short note at the
+ * same height, and until the role is known the space is kept but nothing shows,
+ * so the page neither jumps nor flashes a control that would be refused.
+ */
+export function AdminActions({
+  canManage,
+  note,
+  children,
+}: {
+  /** Undefined while the role is not known yet. */
+  canManage: boolean | undefined
+  note: string
+  children: React.ReactNode
+}) {
+  if (canManage === false) {
+    return (
+      <p
+        className="flex min-h-7 items-center text-xs text-muted-foreground"
+        data-testid="admin-only-note"
+      >
+        {note}
+      </p>
+    )
+  }
+  if (canManage === undefined) {
+    return (
+      <div className="invisible" aria-hidden inert>
+        {children}
+      </div>
+    )
+  }
+  return children
 }
 
 /**

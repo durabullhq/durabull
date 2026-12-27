@@ -4,7 +4,7 @@ import {
   PLANS,
   type PlanCode,
 } from '@durabull/api-client/billing'
-import { Link2, Mail, Plus, Send, Webhook } from 'lucide-react'
+import { BellRing, Link2, Mail, Plus, Send, Webhook } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import {
@@ -17,6 +17,8 @@ import {
 import { SlackLogo } from '@/components/brand/slack-logo'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SecretInput } from '@/components/secret-input'
+import { PagerDutyDestinationFields } from '@/components/settings/pagerduty-destination-fields'
+import { AdminActions } from '@/components/settings/settings-layout'
 import { SlackDestinationFields } from '@/components/settings/slack-destination-fields'
 import {
   SlackConnectButton,
@@ -45,6 +47,7 @@ import type {
   AlertDestinationType,
   AlertDestinationUpdateInput,
   LinearDestinationConfig,
+  PagerDutyRegion,
   SlackDestinationConfig,
 } from '@/hooks/use-alerts'
 import {
@@ -69,6 +72,11 @@ const TYPE_META: Record<
     label: 'Slack',
     icon: SlackLogo,
     description: 'Post incidents to a channel with acknowledge, resolve, snooze and retry buttons.',
+  },
+  pagerduty: {
+    label: 'PagerDuty',
+    icon: BellRing,
+    description: 'Page whoever is on call. Incidents close by themselves when the alert resolves.',
   },
   webhook: {
     label: 'Webhook',
@@ -106,6 +114,9 @@ function destinationTargetSummary(destination: AlertDestinationRecord): string {
       : ''
     return `#${config.channelName ?? config.channelId ?? '—'}${mention}${groups}`
   }
+  if (destination.type === 'pagerduty') {
+    return `${destination.config.region === 'eu' ? 'EU' : 'US'} region · key …${destination.secretLast4 ?? ''}`
+  }
   return Object.keys(destination.config).length > 0 ? 'Linear (custom fields)' : 'Linear defaults'
 }
 
@@ -125,6 +136,7 @@ export function AlertDestinationsPage() {
   const [testingId, setTestingId] = useState<string | null>(null)
 
   const destinations = destinationsQuery.data?.destinations ?? []
+  const canManage = destinationsQuery.data ? destinationsQuery.data.canManage !== false : undefined
   const linearConnected = linearIntegrationQuery.data?.integration?.validationStatus === 'valid'
   const slack: SlackAvailability = {
     configured: slackQuery.data?.configured === true,
@@ -156,6 +168,10 @@ export function AlertDestinationsPage() {
       } else if (destination.type === 'slack') {
         toast.success('Test message posted to Slack', {
           description: result.channelName ? `#${result.channelName}` : destination.name,
+        })
+      } else if (destination.type === 'pagerduty') {
+        toast.success('PagerDuty accepted the test', {
+          description: `Check that ${destination.name} shows a new incident that is already resolved.`,
         })
       } else {
         toast.success(`Email delivery is configured for ${destination.name}`)
@@ -189,15 +205,20 @@ export function AlertDestinationsPage() {
       <SectionHeader
         title="Alert destinations"
         count={destinations.length > 0 ? destinations.length : undefined}
-        description="Where incidents are sent. Shared by every connection in this organization — edit once and every rule that routes to it follows."
+        description="Where incidents are sent. Edits apply to every connection and rule that uses them."
         actions={
-          <div className="flex items-center gap-3">
-            <CapacityCount limit="alerts.destinations" />
-            <Button type="button" size="xs" onClick={() => setCreateOpen(true)}>
-              <Plus className="h-3.5 w-3.5" />
-              Add destination
-            </Button>
-          </div>
+          <AdminActions
+            canManage={canManage}
+            note="Only owners and admins can change destinations."
+          >
+            <div className="flex items-center gap-3">
+              <CapacityCount limit="alerts.destinations" />
+              <Button type="button" size="xs" onClick={() => setCreateOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                Add destination
+              </Button>
+            </div>
+          </AdminActions>
         }
       />
       <Panel>
@@ -218,7 +239,7 @@ export function AlertDestinationsPage() {
               </Button>
             }
           />
-        ) : destinationsQuery.isLoading ? (
+        ) : canManage === undefined ? (
           <div className="divide-y">
             {Array.from({ length: 3 }, (_, index) => (
               <div key={index} className="flex items-center gap-4 px-4 py-3">
@@ -234,12 +255,18 @@ export function AlertDestinationsPage() {
             className="py-14"
             icon={Send}
             title="No destinations yet"
-            description="A destination is a Slack channel, a webhook, an email address, or Linear. Create one, then pick it on any alert rule."
+            description={
+              canManage
+                ? 'A destination is a Slack channel, PagerDuty, a webhook, an email address, or Linear. Create one, then pick it on any alert rule.'
+                : 'A destination is a Slack channel, PagerDuty, a webhook, an email address, or Linear. Ask an organization owner or admin to add one, then pick it on any alert rule.'
+            }
             actions={
-              <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4" />
-                Add destination
-              </Button>
+              canManage ? (
+                <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-4 w-4" />
+                  Add destination
+                </Button>
+              ) : undefined
             }
           />
         ) : (
@@ -248,6 +275,7 @@ export function AlertDestinationsPage() {
               <DestinationRow
                 key={destination.id}
                 destination={destination}
+                canManage={canManage === true}
                 isTesting={testingId === destination.id}
                 onTest={() => void handleTest(destination)}
                 onEdit={() => setEditTarget(destination)}
@@ -259,7 +287,8 @@ export function AlertDestinationsPage() {
       </Panel>
 
       <CreateDestinationDialog
-        open={createOpen}
+        // Closes if the role is lost meanwhile; the refusal is shown as a toast.
+        open={createOpen && canManage !== false}
         onOpenChange={setCreateOpen}
         linearConnected={linearConnected}
         slack={slack}
@@ -278,7 +307,7 @@ export function AlertDestinationsPage() {
         }}
       />
 
-      {editTarget ? (
+      {editTarget && canManage !== false ? (
         <EditDestinationDialog
           key={editTarget.id}
           destination={editTarget}
@@ -303,7 +332,7 @@ export function AlertDestinationsPage() {
       ) : null}
 
       <ConfirmDialog
-        open={deleteTarget !== null}
+        open={deleteTarget !== null && canManage !== false}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
@@ -320,12 +349,14 @@ export function AlertDestinationsPage() {
 
 function DestinationRow({
   destination,
+  canManage,
   isTesting,
   onTest,
   onEdit,
   onDelete,
 }: {
   destination: AlertDestinationRecord
+  canManage: boolean
   isTesting: boolean
   onTest: () => void
   onEdit: () => void
@@ -392,10 +423,12 @@ function DestinationRow({
           >
             {isTesting ? 'Testing...' : 'Test'}
           </Button>
-          <Button type="button" variant="outline" size="xs" onClick={onEdit}>
-            Edit
-          </Button>
-          {inUse ? (
+          {canManage ? (
+            <Button type="button" variant="outline" size="xs" onClick={onEdit}>
+              Edit
+            </Button>
+          ) : null}
+          {!canManage ? null : inUse ? (
             <TooltipProvider delayDuration={200}>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -459,6 +492,8 @@ function CreateDestinationDialog({
   const [slackConfig, setSlackConfig] = useState<Partial<SlackDestinationConfig>>(
     DEFAULT_SLACK_DESTINATION_CONFIG
   )
+  const [routingKey, setRoutingKey] = useState('')
+  const [region, setRegion] = useState<PagerDutyRegion>('us')
   const entitlement = useEntitlement()
   const atLimit = entitlement.capacity('alerts.destinations').atLimit
   const lockedPlan = (candidate: AlertDestinationType) => {
@@ -482,6 +517,8 @@ function CreateDestinationDialog({
     setEmailTarget('')
     setLinearConfig({})
     setSlackConfig(DEFAULT_SLACK_DESTINATION_CONFIG)
+    setRoutingKey('')
+    setRegion('us')
   }
 
   async function handleSubmit() {
@@ -501,6 +538,13 @@ function CreateDestinationDialog({
         type: 'slack',
         name: name.trim() || slackDestinationName(slackConfig),
         config: { ...slackConfig, channelId: slackConfig.channelId },
+      })
+    } else if (type === 'pagerduty') {
+      await onCreate({
+        type: 'pagerduty',
+        name: name.trim() || 'PagerDuty',
+        routingKey: routingKey.trim(),
+        config: { region },
       })
     } else {
       await onCreate({ type: 'linear', name: name.trim(), config: linearConfig })
@@ -595,7 +639,9 @@ function CreateDestinationDialog({
                       ? 'Ops inbox'
                       : type === 'slack'
                         ? slackDestinationName(slackConfig)
-                        : 'Linear triage'
+                        : type === 'pagerduty'
+                          ? 'PagerDuty'
+                          : 'Linear triage'
                 }
               />
             </div>
@@ -646,6 +692,15 @@ function CreateDestinationDialog({
             {type === 'slack' ? (
               <SlackDestinationFields config={slackConfig} onChange={setSlackConfig} />
             ) : null}
+
+            {type === 'pagerduty' ? (
+              <PagerDutyDestinationFields
+                routingKey={routingKey}
+                onRoutingKeyChange={setRoutingKey}
+                region={region}
+                onRegionChange={setRegion}
+              />
+            ) : null}
           </div>
         )}
 
@@ -662,7 +717,11 @@ function CreateDestinationDialog({
             <Button
               type="button"
               onClick={() => void handleSubmit()}
-              disabled={isSaving || (type === 'slack' && !slackConfig.channelId)}
+              disabled={
+                isSaving ||
+                (type === 'slack' && !slackConfig.channelId) ||
+                (type === 'pagerduty' && !routingKey.trim())
+              }
             >
               {isSaving ? 'Creating...' : 'Create destination'}
             </Button>
@@ -699,6 +758,10 @@ function EditDestinationDialog({
   const [slackConfig, setSlackConfig] = useState<Partial<SlackDestinationConfig>>(
     () => destination.config as Partial<SlackDestinationConfig>
   )
+  const [routingKey, setRoutingKey] = useState('')
+  const [region, setRegion] = useState<PagerDutyRegion>(
+    destination.config.region === 'eu' ? 'eu' : 'us'
+  )
   const [enabled, setEnabled] = useState(destination.enabled)
 
   async function handleSubmit() {
@@ -715,6 +778,10 @@ function EditDestinationDialog({
     }
     if (destination.type === 'slack') {
       input.config = slackConfig as Record<string, unknown>
+    }
+    if (destination.type === 'pagerduty') {
+      input.config = { region }
+      if (routingKey.trim()) input.routingKey = routingKey.trim()
     }
     await onSave(input)
   }
@@ -789,6 +856,17 @@ function EditDestinationDialog({
               config={slackConfig}
               onChange={setSlackConfig}
               idPrefix="edit-slack-destination"
+            />
+          ) : null}
+
+          {destination.type === 'pagerduty' ? (
+            <PagerDutyDestinationFields
+              routingKey={routingKey}
+              onRoutingKeyChange={setRoutingKey}
+              region={region}
+              onRegionChange={setRegion}
+              savedKeyLast4={destination.secretLast4 ?? ''}
+              idPrefix="edit-pagerduty-destination"
             />
           ) : null}
 

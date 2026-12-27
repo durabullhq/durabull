@@ -12,6 +12,7 @@ function RedisKeysFallbackRoute() {
   return (
     <NoConnectionConfigured
       orgSlug={orgSlug}
+      connectionPage="redis-keys"
       area="KV Explorer"
       icon={Database}
       description="KV Explorer cannot enumerate keys until a connection is configured for this organization."

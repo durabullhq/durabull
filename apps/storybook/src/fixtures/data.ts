@@ -1,4 +1,5 @@
 import { createFixtures } from '@/demo/fixtures'
+import type { AlertRuleRecord } from '@/hooks/use-alerts'
 
 /** The demo's invented examples, frozen at one moment so stories never change. */
 export const timestamp = Date.parse('2026-10-08T12:00:00Z')
@@ -16,6 +17,27 @@ export const {
   scheduler,
   discovery,
 } = fixtures
+
+const watchesAll = { ...rule, queueFilterMode: 'exclude' as const, filterQueueNames: [] }
+export const rules: AlertRuleRecord[] = [
+  rule,
+  {
+    ...watchesAll,
+    id: 'demo-workers-rule',
+    name: 'Workers are gone',
+    type: 'workers_missing',
+    config: { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+    cannotCheck:
+      'Workers cannot be checked: the Redis user of this connection may not run CLIENT LIST and INFO.',
+  },
+  {
+    ...watchesAll,
+    id: 'demo-schedule-rule',
+    name: 'Missed scheduled job in any of the queues for nightly reports and billing',
+    type: 'schedule_missed',
+    config: { graceMinutes: 10 },
+  },
+]
 
 export const members = [
   {

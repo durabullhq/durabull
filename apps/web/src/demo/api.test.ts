@@ -42,6 +42,9 @@ const PAGES = [
   '/c/demo-redis/workers',
   '/c/demo-redis/scheduled-jobs',
   '/alerts/events',
+  `${RECEIPTS}/failed-groups`,
+  `${RECEIPTS}/history?windowMinutes=1440`,
+  '/c/demo-redis/metrics/queue-history?windowMinutes=10080&compare=true',
 ]
 
 describe('demo data', () => {
@@ -97,6 +100,49 @@ describe('demo actions', () => {
     expect(await status()).toBe('completed')
     expect((await get(RECEIPTS)).body.jobCounts.failed).toBe(6)
     expect((await send('POST', `${JOB}/retry`, {})).status).toBe(409)
+  })
+
+  it('groups the failures of a queue and retries one group', async () => {
+    const { get, send } = setup()
+    const { groups, total } = (await get(`${RECEIPTS}/failed-groups`)).body
+    expect(total).toBe(7)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]).toMatchObject({ count: 7, example: { jobId: 'job-1042' } })
+    const request = {
+      failures: groups[0].failures,
+      oldest: groups[0].firstSeen,
+      newest: groups[0].lastSeen,
+    }
+    const path = `${RECEIPTS}/failed-groups/retry`
+    expect((await send('POST', path, request)).body).toMatchObject({ requested: 7, retried: 7 })
+    expect((await get(`${RECEIPTS}/failed-groups`)).body.groups).toEqual([])
+    expect((await send('POST', path, request)).body).toMatchObject({ retried: 0, skipped: 7 })
+  })
+
+  it('has a history for one queue and for all, with an earlier week to compare', async () => {
+    const { get } = setup()
+    const one = (await get(`${RECEIPTS}/history?windowMinutes=60`)).body
+    expect(one.series).toHaveLength(12)
+    const failed = one.series.reduce(
+      (sum: number, point: { failedPerMinute: number }) => sum + point.failedPerMinute * 5,
+      0
+    )
+    expect(Math.round(failed)).toBe(7)
+    const all = (await get('/c/demo-redis/metrics/queue-history?windowMinutes=1440&compare=true'))
+      .body
+    expect(all.coverage.queueCount).toBe(6)
+    expect(all.previous.series).toHaveLength(all.series.length)
+  })
+
+  it('records a paused queue as the real sampler does', async () => {
+    const { get } = setup()
+    const invoices = '/c/demo-redis/queues/billing%3Ainvoices'
+    const { series } = (await get(`${invoices}/history?windowMinutes=1440`)).body
+    const last = series.at(-1)
+    expect(last.waiting).toBeGreaterThan(0)
+    expect(last.completedPerMinute).toBe(0)
+    expect(series[0].completedPerMinute).toBeGreaterThan(0)
+    expect(last.oldestWaitingSeconds - series.at(-2).oldestWaitingSeconds).toBe(300)
   })
 
   it('holds jobs back while the queue is paused', async () => {
@@ -495,6 +541,37 @@ describe('demo actions change what the real API would change', () => {
       const [event] = (await demo.get('/alerts/events')).body.events
       expect(event.status, JSON.stringify(change)).toBe(status)
     }
+  })
+
+  it('suggests alerts for the connection without rules and creates each one once', async () => {
+    const demo = setup()
+    const path = '/c/demo-staging/alerts'
+    expect((await demo.get(`${path}/rules`)).body.rules).toEqual([])
+    expect((await demo.get('/c/demo-redis/alerts/suggestions')).body.hasSchedules).toBe(true)
+    expect((await demo.get(`${path}/suggestions`)).body).toEqual({
+      hasSchedules: false,
+      mostWaiting: expect.any(Number),
+      mostFailuresLastHour: expect.any(Number),
+      mostFailuresTenMinutes: expect.any(Number),
+      failuresEstimated: false,
+      failuresUnclear: false,
+      problem: null,
+    })
+    const rule = {
+      name: 'Workers are gone',
+      type: 'workers_missing',
+      queueName: null,
+      queueFilterMode: 'exclude',
+      filterQueueNames: [],
+      config: { minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+      notificationChannels: [],
+      onlyIfMissing: true,
+    }
+    const first = await demo.send('POST', `${path}/rules`, rule)
+    expect([first.status, first.body.created]).toEqual([201, true])
+    const again = await demo.send('POST', `${path}/rules`, rule)
+    expect(again.body).toMatchObject({ created: false, rule: { id: first.body.rule.id } })
+    expect((await demo.get(`${path}/rules`)).body.rules).toHaveLength(1)
   })
 
   it('hides the threshold of a snoozed memory rule until it wakes', async () => {

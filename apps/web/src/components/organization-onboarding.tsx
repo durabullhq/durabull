@@ -7,7 +7,9 @@ import { ArrowUpRight, Check, CircleAlert, Eye, EyeOff, Github, Loader2 } from '
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { GoogleIcon } from '@/components/auth-layout'
+import { useConnection } from '@/components/connection-provider'
 import { DemoLink } from '@/components/demo-link'
+import { OutboundAddresses } from '@/components/outbound-addresses'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -73,9 +75,14 @@ export function OrganizationOnboarding({
   onSkip,
 }: OrganizationOnboardingProps) {
   const { envConnections, isAuthless } = useAppMode()
+  const { canManage: canManageConnections } = useConnection()
   const { user } = useAuth()
   const { data: activeOrg } = useActiveOrganization()
-  const { data: members = [], isLoading: membersLoading } = useOrganizationMembers()
+  const {
+    data: members = [],
+    isLoading: membersLoading,
+    isError: membersFailed,
+  } = useOrganizationMembers()
   const { data: invitations = [], isLoading: invitationsLoading } = useOrganizationInvitations()
   const inviteMember = useInviteMember()
 
@@ -174,6 +181,7 @@ export function OrganizationOnboarding({
     }
   }
 
+  const askAdmin = !envConnections && canManageConnections === false
   // Steps are numbered only when there is more than one of them.
   const numbered = !isAuthless
 
@@ -182,7 +190,8 @@ export function OrganizationOnboarding({
       {isAuthless ? null : (
         <p className="text-[13px] leading-5 text-muted-foreground">
           <span className="font-medium text-foreground">{organizationName}</span> needs one thing
-          before it can show queues: a Redis connection. The other steps can wait.
+          before it can show queues: a Redis connection.
+          {askAdmin ? null : ' The other steps can wait.'}
         </p>
       )}
 
@@ -190,6 +199,8 @@ export function OrganizationOnboarding({
         <StepHeader number={numbered ? 1 : undefined} title="Connect a Redis instance" />
         {envConnections ? (
           <EnvConnectionGuide orgSlug={orgSlug} />
+        ) : askAdmin ? (
+          <AskAdminToConnect orgSlug={orgSlug} />
         ) : (
           <ConnectRedisForm local={isAuthless} />
         )}
@@ -270,7 +281,9 @@ export function OrganizationOnboarding({
                 <p className="text-[13px] leading-5 text-muted-foreground">
                   {membersLoading
                     ? 'Loading team permissions…'
-                    : 'Only owners and admins can invite members to this organization.'}{' '}
+                    : membersFailed
+                      ? 'Team permissions could not be loaded.'
+                      : 'Only owners and admins can invite members to this organization.'}{' '}
                   <Link
                     to="/$orgSlug/team"
                     params={{ orgSlug }}
@@ -527,6 +540,7 @@ function ConnectRedisForm({ local }: { local: boolean }) {
             </p>
           )}
         </div>
+        <OutboundAddresses />
       </div>
 
       <details className="group rounded-md border">
@@ -605,6 +619,23 @@ function ConnectRedisForm({ local }: { local: boolean }) {
         </a>
       </div>
     </form>
+  )
+}
+
+/** Members cannot add connections, so they get the next step instead of a form that would fail. */
+function AskAdminToConnect({ orgSlug }: { orgSlug: string }) {
+  return (
+    <div className="space-y-4 p-4" data-testid="onboarding-ask-admin">
+      <p className="text-[13px] leading-5 text-muted-foreground">
+        Only owners and admins can add a Redis connection. Ask one of them to connect the Redis your
+        BullMQ workers use, and your queues will show up here.
+      </p>
+      <Button asChild variant="outline">
+        <Link to="/$orgSlug/team" params={{ orgSlug }}>
+          View team
+        </Link>
+      </Button>
+    </div>
   )
 }
 
