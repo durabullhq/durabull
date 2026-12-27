@@ -601,7 +601,7 @@ export function AlertRuleBuilder({
                   onBlur={() => markTouched('workersMissingMinutes')}
                   helper="Choose more than a deploy of your workers takes."
                 />
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <Label>Alert</Label>
                   <div className={cn(SEGMENTED_GROUP_CLASS, 'flex')}>
                     <button
