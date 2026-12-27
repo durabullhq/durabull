@@ -68,7 +68,9 @@ export class RespScanner {
   constructor(
     private readonly maxCost: number,
     /** Called at the first byte of a top-level value. */
-    private readonly onStart?: () => void
+    private readonly onStart?: () => void,
+    /** Called after the last byte of one. */
+    private readonly onEnd?: () => void
   ) {}
 
   push(chunk: Buffer): void {
@@ -193,5 +195,6 @@ export class RespScanner {
     }
     this.completed += 1
     this.cost = 0
+    this.onEnd?.()
   }
 }

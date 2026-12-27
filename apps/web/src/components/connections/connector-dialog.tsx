@@ -36,10 +36,14 @@ export function ConnectorDialog({
   const token = rotate.data?.token
   const revoked = status?.state === 'revoked'
   const error = rotate.error ?? revoke.error
+  // The new token is shown once, so nobody may leave before it is there.
+  const close = () => {
+    if (!rotate.isPending) onClose()
+  }
 
   return (
     <>
-      <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <Dialog open onOpenChange={(open) => !open && close()}>
         <DialogContent className="sm:max-w-[560px]">
           <DialogHeader>
             <DialogTitle>Connector of {connection.name}</DialogTitle>
@@ -48,7 +52,7 @@ export function ConnectorDialog({
             </DialogDescription>
           </DialogHeader>
           {token && !revoked ? (
-            <ConnectorSetup connectionId={connection.id} token={token} />
+            <ConnectorSetup connectionId={connection.id} token={token} replaces />
           ) : (
             <div className="space-y-3">
               <ConnectorProgress connectionId={connection.id} />
@@ -87,7 +91,9 @@ export function ConnectorDialog({
                 </Button>
               </>
             ) : null}
-            <Button onClick={onClose}>Done</Button>
+            <Button disabled={rotate.isPending} onClick={close}>
+              Done
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

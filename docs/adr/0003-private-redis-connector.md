@@ -98,7 +98,7 @@ sockets against the database, which also covers paths without a hook, such as de
 | Sockets per connection | 4; the oldest is replaced |
 | Streams per socket | 8. The connector allows 16 Redis connections, including ones being opened or closed |
 | Frame | 32 KiB payload |
-| Commands | 4 MiB per stream, 4 MiB waiting per socket, 8 MiB per process for both together. They count until they are answered. One that waits to be sent counts at least 512 bytes |
+| Commands | 4 MiB per stream, 4 MiB waiting per socket, 8 MiB per process for both together. They count until they are both sent and answered. One that waits to be sent counts at least 512 bytes |
 | One Redis reply | 16 MiB, counting 128 bytes of overhead per element, 1 KiB per error and at least 512 bytes per frame |
 | Replies in progress or unread | 20 MiB per stream, 24 MiB per process. Counts what is allocated, and what waits in the windows |
 | Replies without a turn | Every stream may always hold 256 KiB. Beyond that 768 KiB per organization and 4 MiB for all together, so one reply of 1 MiB |
@@ -141,6 +141,8 @@ availability of the shared container.
 | Many organizations send large replies that never end | Each delays large pages by about 3 s. With 20 of them a page of 10 MB waited up to 65 s, with 28 up to 84 s. From about 25 on, large pages of everybody can fail. Small ones still load. Only organizations on the list can do it during the trial |
 | Many organizations with one connector each fill all places | An organization that `DURABULL_CONNECTOR_ENABLED` does not name takes none. Without a list, the 401st is refused until one leaves. It says so, and tries again after a minute |
 | Many organizations hold streams whose replies never end, silent or with a byte now and then | When others need the place, one gives way 5 s after its command, whatever arrived since. Its organization is last in the line for 80 s, unless the data waited for this side. 64 organizations that send a byte every 4 s on 2 streams each keep the others out for those 5 s, before it was for good |
+| A connector answers a large command before it took all of it | The rest is still in memory here, so it counts until it is sent or the stream ends |
+| The end of one reply and the beginning of a large one arrive in one piece | The cost is noted where each reply ends, so the new one counts in full |
 | Many organizations add large jobs, and their connectors do not take or answer them | The commands count until they are answered. The requests themselves, up to 1 MiB each, take memory before they reach a connector. That is the same for direct connections |
 | A connector announces 16 MB and sends one byte, on many streams | A buffer grows with what arrives, and all of it counts |
 | Compromised Durabull floods the connector with pings | It answers none while congested and closes a socket that does not take its data |
@@ -284,10 +286,14 @@ process, or one filled with inert memory, and so showed too little. These are wi
 | The same when they take them and never answer | not measured | 93 MB |
 | The same requests without any Redis | | 61 MB |
 | Jobs that are not taken, together with the first row, seven runs | not measured | 92 to 172 MB |
+| 64 organizations answer such jobs after the first part and take no more | 235 MB | 64 MB |
+| 380 organizations, 8 streams each, whose large reply begins in the piece in which another one ends | 93 MB | 8 MB |
+
+In the last two rows "without" means without counting these two cases.
 
 - **96 streams**, because 96 windows of 256 KiB are the 24 MiB that all replies may hold. So nobody is ended for
   using what everybody may: with 128 streams and 24 MiB, 128 honest customers at once lost pages.
-- **Commands count until they are answered**, 8 MiB in all. A job of 0.9 MB is there about five times: as the
+- **Commands count until they are sent and answered**, 8 MiB in all. A job of 0.9 MB is there about five times: as the
   request, its text, what was read from it, and twice as a command. The limit counts it once, so 8 MiB are about
   40 MB. At first only commands that were not sent counted, up to 32 MiB.
 - **Collecting after 16 MiB, but at most every 2 s**, because everybody waits meanwhile. It takes 14 to 36 ms on
@@ -306,6 +312,10 @@ process, or one filled with inert memory, and so showed too little. These are wi
   or 9 organizations each have one such job without an answer. Then large writes of others are ended as well.
 - **A full server and slow pages.** While all 96 places stay taken, a page that needs more than 5 s can lose its place
   every time. In a simulation of the review with more than 100 quick customers, such a page did not load once in 10 minutes.
+- **Announced arrays slow everybody.** The rate of 32 MiB per second counts an array when it is announced, so 10 bytes
+  can use half a second of it. With 5 organizations that send such replies on 4 streams each, 20 customers still loaded
+  all their pages, the longest in 4 s. With 20 of them each page of 200 KB took about 10 s or more, and with 48 or more
+  that also take all places, hardly any page loaded. Nobody is blamed for it, because the data waits for this side.
 - **What the connector cannot limit.** The API reads a request of up to 1 MiB before anybody knows which Redis it is for.
   64 of them in the same instant took up to 325 MB without any Redis, so with direct connections too. Only the limit on
   requests per client address applies there.

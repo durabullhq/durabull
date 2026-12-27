@@ -49,6 +49,7 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import { appConfigQueryKey } from '@/hooks/use-app-config'
+import { useAppMode } from '@/hooks/use-app-mode'
 import { useAuth } from '@/hooks/use-auth'
 
 const CONSUMER_COUNT = 12
@@ -182,6 +183,45 @@ describe('useAuth app config sync', () => {
     await settle(queryClient)
 
     expect(configGetMock).toHaveBeenCalledTimes(requests)
+  })
+
+  it('does not show what the config said about another organization or user', async () => {
+    const answers: Array<() => void> = []
+    let connectors = true
+    configGetMock.mockImplementation(async () => {
+      const config = { authless: false, connectorsByOrganization: true, connectors }
+      if (!connectors) await new Promise<void>((resolve) => answers.push(resolve))
+      return { ok: true, json: async () => config }
+    })
+    function Option() {
+      const { connectors: offered } = useAppMode()
+      return <p>{offered ? 'offered' : 'not offered'}</p>
+    }
+    const queryClient = createQueryClient()
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <AuthConsumer />
+        <Option />
+      </QueryClientProvider>
+    )
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    expect(view.getByText('offered')).toBeInTheDocument()
+
+    connectors = false
+    await setSession(signedIn('user-1', 'org-2'))
+    // The answer for the new organization is not there yet.
+    expect(answers).toHaveLength(1)
+    expect(await view.findByText('not offered')).toBeInTheDocument()
+    await act(async () => answers.shift()?.())
+    await settle(queryClient)
+
+    connectors = true
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    expect(view.getByText('offered')).toBeInTheDocument()
+    await setSession(SIGNED_OUT)
+    expect(await view.findByText('not offered')).toBeInTheDocument()
   })
 
   it('syncs each query client on its own', async () => {

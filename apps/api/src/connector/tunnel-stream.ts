@@ -542,6 +542,8 @@ export class TunnelStream extends Duplex {
   /** Total cost of the replies when the current request began to be answered, and when that was. */
   private requestCost = 0
   private requestAt = Date.now()
+  /** Total cost at the end of each reply that ended in the last piece, which can also begin the next. */
+  private replyEnds: number[] = []
   /** Until when more of the reply has to arrive to be on time, see minBytesPerMs. */
   private dueAt = 0
   private blockedAt: number | null = null
@@ -564,9 +566,13 @@ export class TunnelStream extends Duplex {
   ) {
     super({ highWaterMark: 64 * 1024 })
     this.commands = new RespScanner(Number.POSITIVE_INFINITY)
-    this.replies = new RespScanner(budget.limits.replyCost, () => {
-      if (this.outstanding <= 0) throw new StreamAbortError('Redis sent a reply nobody asked for')
-    })
+    this.replies = new RespScanner(
+      budget.limits.replyCost,
+      () => {
+        if (this.outstanding <= 0) throw new StreamAbortError('Redis sent a reply nobody asked for')
+      },
+      () => this.replyEnds.push(this.replies.totalCost)
+    )
     budget.streams.add(this)
     // ioredis removes its listener after the first error; a later one must not be uncaught.
     this.on('error', () => {})
@@ -688,6 +694,7 @@ export class TunnelStream extends Duplex {
         this.lastProgress + patienceMs
       )
       const cost = this.replies.totalCost
+      this.replyEnds = []
       try {
         this.replies.push(piece)
         this.budget.spendDelivery(this.replies.totalCost - cost)
@@ -932,10 +939,17 @@ export class TunnelStream extends Duplex {
     this.trackUnsent()
   }
 
+  /**
+   * Commands count until they were sent and answered. A connector can answer one before it took all of it,
+   * and then the rest still waits here. Both are the end of what was written, so the longer one counts.
+   */
   private trackUnsent(): void {
     if (this.destroyed) return
-    const unanswered = this.writtenBytes - this.answeredBytes
-    const cost = Math.max(unanswered, this.pendingWrites * MIN_CHUNK_COST)
+    const cost = Math.max(
+      this.writtenBytes - this.answeredBytes,
+      this.writableLength,
+      this.pendingWrites * MIN_CHUNK_COST
+    )
     this.budget.unsent += cost - this.unsentCost
     this.unsentCost = cost
   }
@@ -961,7 +975,8 @@ export class TunnelStream extends Duplex {
       this.budget.discard((request.bytes - this.answeredBytes) * COMMAND_COPIES)
       this.answeredBytes = request.bytes
       this.trackUnsent()
-      this.requestCost = this.replies.totalCost
+      const endedBefore = this.replies.completed - this.replyEnds.length
+      this.requestCost = this.replyEnds[request.commands - endedBefore - 1] ?? this.requestCost
       this.requestAt = Date.now()
       this.budget.endTurn(this)
     }

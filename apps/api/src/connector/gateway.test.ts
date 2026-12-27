@@ -2,6 +2,9 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import type net from 'node:net'
 import {
   CONNECT_PATH,
+  encodeFrame,
+  encodeJson,
+  FrameType,
   HEADER_HAVE,
   HEADER_PROTOCOL,
   SocketClose,
@@ -300,6 +303,39 @@ describe('login', () => {
       await Bun.sleep(40)
     }
     expect(session?.isOpen).toBe(true)
+  })
+
+  test('a connector that is told to wait does so, also when it was about to connect again', async () => {
+    const token = new MemoryRepository().allow(CONNECTION_A)
+    // Every wait is as long as it can be.
+    const random = spyOn(Math, 'random').mockReturnValue(1)
+    cleanup.push(() => random.mockRestore())
+    const sockets: Bun.ServerWebSocket<undefined>[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: (request, bun) =>
+        bun.upgrade(request, { data: undefined }) ? undefined : new Response(null, { status: 400 }),
+      websocket: {
+        message() {},
+        open(ws) {
+          sockets.push(ws)
+          ws.sendBinary(encodeJson(FrameType.Welcome, { instance: 'only' }))
+        },
+      },
+    })
+    cleanup.push(() => server.stop(true))
+    const { log } = connect(`http://127.0.0.1:${server.port}`, token, 'redis://unused', {
+      retryBaseMs: 400,
+      refusedRetryMs: 60_000,
+    })
+    await until(() => log.some((line) => line.includes('Connected')), 'connected')
+    // Now it plans to connect again in 400 ms.
+    sockets[0]?.sendBinary(encodeFrame(FrameType.Drain, 0))
+    sockets[0]?.close(SocketClose.Full)
+    await until(() => log.some((line) => line.includes('no room')), 'told to wait')
+    await Bun.sleep(600)
+    expect(sockets.length).toBe(1)
   })
 
   test('a token that is replaced during the login does not stay connected', async () => {

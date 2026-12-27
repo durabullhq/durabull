@@ -3,7 +3,7 @@ import { authClient } from '@durabull/auth/client'
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
-import { appConfigQueryKey } from './use-app-config'
+import { type AppConfigResponse, appConfigQueryKey } from './use-app-config'
 import { useAppMode } from './use-app-mode'
 
 /**
@@ -103,7 +103,18 @@ export function hasAuthError(result: AuthResponse): boolean {
  * The user and organization each query client last refetched the app config for. Many components
  * call useAuth at once, so a per-component ref would refetch once for each of them.
  */
-const appConfigSyncedFor = new WeakMap<QueryClient, string>()
+const appConfigSyncedFor = new WeakMap<
+  QueryClient,
+  { userId: string; organizationId: string | null }
+>()
+
+/** What the config says about one organization must not be shown to the next one until it is fetched. */
+function forgetOrganizationConfig(queryClient: QueryClient) {
+  queryClient.setQueryData<AppConfigResponse>(
+    appConfigQueryKey,
+    (config) => config && { ...config, connectors: false }
+  )
+}
 
 /**
  * Convenience hook that provides the session with loading state
@@ -146,17 +157,17 @@ export function useAuth() {
   // depends on that.
   // The server updates user.lastSignInAt during this request.
   useEffect(() => {
+    const synced = appConfigSyncedFor.get(queryClient)
+    if (user && synced?.userId === user.id && synced.organizationId === configOrganizationId) {
+      return
+    }
+    if (synced?.organizationId) forgetOrganizationConfig(queryClient)
     if (!user) {
       appConfigSyncedFor.delete(queryClient)
       return
     }
 
-    const syncedFor = JSON.stringify([user.id, configOrganizationId])
-    if (appConfigSyncedFor.get(queryClient) === syncedFor) {
-      return
-    }
-
-    appConfigSyncedFor.set(queryClient, syncedFor)
+    appConfigSyncedFor.set(queryClient, { userId: user.id, organizationId: configOrganizationId })
     void queryClient.invalidateQueries({ queryKey: appConfigQueryKey })
   }, [queryClient, user, configOrganizationId])
 

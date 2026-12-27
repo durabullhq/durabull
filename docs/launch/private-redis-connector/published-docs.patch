@@ -100,7 +100,7 @@ diff --git a/apps/web/content/documentation/reference/http-api.mdx b/apps/web/co
 index 302fca4..e5edaf1 100644
 --- a/apps/web/content/documentation/reference/http-api.mdx
 +++ b/apps/web/content/documentation/reference/http-api.mdx
-@@ -139,6 +139,22 @@ When `DURABULL_ENV_CONNECTIONS=true`, create/update/delete routes return `403`.
+@@ -139,6 +139,26 @@ When `DURABULL_ENV_CONNECTIONS=true`, create/update/delete routes return `403`.
  still available. Connection payloads support `name`, `url`, `environment`, `isDefault`, `prefix`,
  and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (default `bull`).
  
@@ -118,7 +118,11 @@ index 302fca4..e5edaf1 100644
 +Creating, replacing and revoking need the owner or admin role. The connector itself uses the WebSocket
 +at `/api/connector/v1/connect`. Requests for a connection whose connector is away return `503` with the
 +code `connector_offline`; `connector_redis_unreachable` and `connector_redis_auth` mean that the
-+connector is there, but Redis is not usable. `connector_limit` means that a reply was too large.
++connector is there, but Redis is not usable. `connector_limit` means that one of its
++limits was reached: a reply or all replies of one request were too large, a large reply arrived too slowly
++while others waited, or the connector did not take the commands. The organization is then refused for a few
++seconds with the same code. `message` says which it was. `connector_busy` means that no place was free, so
++try again in a moment.
 +
  ### Organization resources
  

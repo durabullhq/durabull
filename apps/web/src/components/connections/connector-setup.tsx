@@ -3,21 +3,24 @@ import { ConnectorDocsLink } from '@/components/connections/connector-docs-link'
 import { ConnectorProgress } from '@/components/connections/connector-progress'
 import { CopyButton } from '@/components/settings/settings-layout'
 import { SEGMENTED_GROUP_CLASS, segmentedItemClass } from '@/components/ui/segmented'
-import { connectorCommand } from '@/lib/connector-command'
+import { connectorCommand, connectorContainer } from '@/lib/connector-command'
 
 /** The new token inside a command to copy, and what the connector is doing. */
 export function ConnectorSetup({
   connectionId,
   token,
+  replaces = false,
   onReady,
 }: {
   connectionId: string
   token: string
+  /** There was a token before, so there can be a container with it. */
+  replaces?: boolean
   /** Redis answered through the connector. */
   onReady?: () => void
 }) {
   const [runner, setRunner] = useState<'docker' | 'bunx'>('docker')
-  const command = connectorCommand(runner, token)
+  const command = connectorCommand(runner, connectionId, token)
   return (
     <div className="space-y-3">
       <p className="text-[13px] text-muted-foreground">
@@ -47,6 +50,12 @@ export function ConnectorSetup({
       >
         {command}
       </pre>
+      {replaces && runner === 'docker' ? (
+        <p className="text-xs text-muted-foreground">
+          The old container has the same name. Note its Redis address, then remove it before you run
+          this: <code className="font-mono">docker rm -f {connectorContainer(connectionId)}</code>
+        </p>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         The token is shown once. Keep it like a password: whoever has it can act as this Redis.{' '}
         <ConnectorDocsLink />

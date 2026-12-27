@@ -171,6 +171,9 @@ export class Connector {
     } else if (code === SocketClose.Replaced || code === SocketClose.Full) {
       this.notBefore = Date.now() + this.timings.refusedRetryMs * (0.75 + Math.random() * 0.5)
     }
+    // The time of a retry that was planned before can be too early now.
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
     // A socket that never got a welcome counts as a failure, or a crash loop would hammer.
     if (state.instance === null) this.failures += 1
     this.schedule(this.backoff())

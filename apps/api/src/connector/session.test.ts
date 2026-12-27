@@ -12,6 +12,7 @@ import {
   STREAM_WINDOW_BYTES,
 } from '@durabull/redis-connector/protocol'
 import { CONNECTOR_LIMITS, type ConnectorLimits } from './limits'
+import { ELEMENT_COST, ERROR_COST, MIN_CHUNK_COST } from './resp-scanner'
 import { ConnectorSession } from './session'
 import { until } from './testing'
 import { TunnelBudget, type TunnelStream } from './tunnel-stream'
@@ -214,6 +215,97 @@ describe('a hostile or broken Redis', () => {
     expect(stream.destroyed).toBe(true)
     expect(errors[0]?.message).toBe(message as string)
     expect(stream.refusal?.message).toBe(message as string)
+  })
+
+  test('a reply that begins in the piece in which the one before ends counts in full', async () => {
+    const { open, data } = setup()
+    const { stream } = open()
+    stream.resume()
+    for (let i = 0; i < 2; i += 1) {
+      stream.write(PING)
+      await tick()
+    }
+    data(stream, '+OK\r\n*10000\r\n')
+    await tick()
+    data(stream, ':1\r\n')
+    expect(stream.heldCost).toBeGreaterThan(10_000 * ELEMENT_COST)
+  })
+
+  test('any replies in any pieces cost what a simple count over all bytes says', async () => {
+    let seed = 7
+    const next = (below: number) => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff
+      return (seed >>> 12) % below
+    }
+    interface Extra {
+      at: number
+      cost: number
+    }
+    /** A random reply, and where in it something costs more than its bytes. */
+    const reply = (depth: number): { bytes: string; extra: Extra[] } => {
+      const kind = next(depth > 2 ? 5 : 7)
+      if (kind === 0) return { bytes: '+OK\r\n', extra: [] }
+      if (kind === 1) return { bytes: `:${next(1_000)}\r\n`, extra: [] }
+      if (kind === 2) return { bytes: '$-1\r\n', extra: [] }
+      if (kind === 3) return { bytes: '-ERR\r\n', extra: [{ at: 6, cost: ERROR_COST }] }
+      if (kind === 4) {
+        const text = '\r\nx'.repeat(next(next(4) === 0 ? 3_000 : 8))
+        return { bytes: `$${text.length}\r\n${text}\r\n`, extra: [] }
+      }
+      const count = next(8)
+      let bytes = `*${count}\r\n`
+      const extra = [{ at: bytes.length, cost: count * ELEMENT_COST }]
+      for (let i = 0; i < count; i += 1) {
+        const element = reply(depth + 1)
+        for (const { at, cost } of element.extra) extra.push({ at: at + bytes.length, cost })
+        bytes += element.bytes
+      }
+      return { bytes, extra }
+    }
+    for (let round = 0; round < 150; round += 1) {
+      // Nothing waits for a turn.
+      const { open, data } = setup({ alwaysHeld: CONNECTOR_LIMITS.heldPerStream })
+      const { stream, errors } = open()
+      stream.resume()
+      let bytes = ''
+      const extra: Extra[] = []
+      /** Where the last reply of each request ends. */
+      const ends: number[] = []
+      for (let requests = 1 + next(5); requests > 0; requests -= 1) {
+        for (let commands = 1 + next(4); commands > 0; commands -= 1) {
+          stream.write(PING)
+          const one = reply(0)
+          for (const { at, cost } of one.extra) extra.push({ at: at + bytes.length, cost })
+          bytes += one.bytes
+        }
+        ends.push(bytes.length)
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+      const most = [8, 200, 3_000, 10_000][next(4)] as number
+      for (let at = 0; at < bytes.length; ) {
+        const until = Math.min(at + 1 + next(most), bytes.length)
+        data(stream, bytes.slice(at, until))
+        // What the reader has not taken counts too, so let it take everything and count again.
+        await new Promise((resolve) => setImmediate(resolve))
+        stream.deliverQueued()
+        // A frame is measured in pieces of 4 KiB, and a small piece costs more than its bytes.
+        for (let from = at; from < until; from += 4_096) {
+          const size = Math.min(4_096, until - from)
+          extra.push({ at: from + 0.5, cost: Math.max(0, MIN_CHUNK_COST - size) })
+        }
+        at = until
+        const begin = ends.findLast((end) => end <= at) ?? 0
+        let expected = 0
+        if (at < bytes.length) {
+          expected = at - begin
+          for (const { at: where, cost } of extra)
+            if (where > begin && where <= at) expected += cost
+        }
+        const cost = stream.repliesCost - stream.spare
+        expect({ round, at, cost }).toEqual({ round, at, cost: expected })
+      }
+      expect(errors).toEqual([])
+    }
   })
 
   test('over the shared limit the largest stream goes', () => {
@@ -530,6 +622,26 @@ describe('a hostile or broken Redis', () => {
     await tick()
     expect(waiting.errors[0]?.message).toContain('did not answer')
     expect(idle.stream.destroyed).toBe(false)
+  })
+})
+
+describe('a ping of a session', () => {
+  test('that was answered is followed by another one, however fast the answer was', () => {
+    const { session, socket } = setup({ probeMs: 1_000 })
+    let pings = 0
+    socket.ping = () => {
+      pings += 1
+      return 1
+    }
+    // The answer comes in the same millisecond, or the clock was set back in between.
+    const now = Date.now() + 10
+    expect(session.isDead(now)).toBe(false)
+    session.receiveControl()
+    expect(session.isDead(now + 5_000)).toBe(false)
+    expect(pings).toBe(2)
+    expect(session.isDead(now + 5_999)).toBe(false)
+    expect(session.isDead(now + 6_000)).toBe(true)
+    expect(pings).toBe(2)
   })
 })
 
@@ -1184,6 +1296,43 @@ describe('flow control', () => {
     await tick()
     expect([...first.errors, ...second.errors].length).toBe(1)
     expect(budget.unsent).toBe(command.length)
+  })
+
+  test('a command answered before it was sent counts until it is sent or the stream ends', () => {
+    const { session, open, data, budget } = setup()
+    const { stream, errors } = open()
+    const command = `*1\r\n$900000\r\n${'x'.repeat(900_000)}\r\n`
+    stream.write(command)
+    data(stream, '+OK\r\n')
+    expect(errors).toEqual([])
+    // Only a part of it was sent, but the buffer is in memory as a whole.
+    while (stream.writableLength > 0) {
+      expect(budget.unsent).toBe(command.length)
+      session.receive(encodeWindow(stream.id, STREAM_WINDOW_BYTES))
+    }
+    expect(budget.unsent).toBe(0)
+
+    stream.write(command)
+    data(stream, '+OK\r\n')
+    expect(budget.unsent).toBe(command.length)
+    stream.destroy()
+    expect(budget.unsent).toBe(0)
+  })
+
+  test('so many of them together have the same limit as others', () => {
+    const budget = new TunnelBudget(CONNECTOR_LIMITS)
+    const command = `*1\r\n$900000\r\n${'x'.repeat(900_000)}\r\n`
+    const streams: TunnelStream[] = []
+    for (let i = 0; i < 20; i += 1) {
+      const { open, data } = setup({}, budget, `organization-${i}`)
+      const { stream } = open()
+      stream.write(command)
+      if (!stream.destroyed) data(stream, '+OK\r\n')
+      streams.push(stream)
+    }
+    const alive = streams.filter(({ destroyed }) => !destroyed)
+    expect(alive.length).toBeGreaterThan(0)
+    expect(alive.length * command.length).toBeLessThanOrEqual(CONNECTOR_LIMITS.unsentTotal)
   })
 
   test('returns credit only for what the reader took', async () => {

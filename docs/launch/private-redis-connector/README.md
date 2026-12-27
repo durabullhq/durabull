@@ -25,7 +25,10 @@ Do these in order. Each step depends on the one before.
 
       The patch adds the page to `meta.json` and the links and settings to six other pages and
       `.env.example`. In the same pull request, remove `DURABULL_PUBLIC_CATALOG` from
-      `apps/storybook`, and this folder. The app links to the page, so it has to be live before the next step.
+      `apps/storybook`, and `published-docs.patch`. Keep this file: the steps below and
+      `tooling/unified-app/RENDER.md` need it until the last box is ticked. The app links to the page, so it
+      has to be live before the next step.
+
 ### Before the first trial
 
 - [ ] **Hard gate.** The attack series of `docs/adr/0003-private-redis-connector.md` ran on the released code in a container
@@ -59,7 +62,10 @@ Do these in order. Each step depends on the one before.
 - [ ] Several large jobs can be added at once. Now about 4 MB of writes without an answer fit on one connection, so one of
       five jobs of 900 KB was refused, with a message that blames the connector.
 - [ ] A few organizations cannot block large writes of all others. Now 8 or 9 with one unanswered job of 900 KB each can.
+- [ ] About 20 organizations cannot slow everybody down with replies that announce large arrays. Now a page of 200 KB then
+      takes 10 seconds or more. Five of them do little harm: the longest page took 4 seconds.
 - [ ] **Everybody.** Only then `DURABULL_CONNECTOR_ENABLED=true`.
+- [ ] Nothing refers to this folder any more, and it is removed.
 
 ## How many customers fit
 

@@ -13,7 +13,7 @@ const { status, check, rotate, revoke } = vi.hoisted(() => ({
     hold: false,
     answer: () => {},
   },
-  rotate: vi.fn(),
+  rotate: Object.assign(vi.fn(), { hold: false, answer: () => {} }),
   revoke: vi.fn(),
 }))
 
@@ -45,14 +45,20 @@ vi.mock('@/hooks/use-connector', async () => {
     },
     useRotateConnectorToken: () => {
       const [data, setData] = useState<{ token: string }>()
+      const [isPending, setPending] = useState(false)
       return {
         data,
         error: null,
-        isPending: false,
+        isPending,
         mutate: (_: unknown, options?: { onSettled?: () => void }) => {
           rotate()
-          setData({ token: 'dbrc_new' })
-          options?.onSettled?.()
+          setPending(true)
+          rotate.answer = () => {
+            setPending(false)
+            setData({ token: 'dbrc_new' })
+            options?.onSettled?.()
+          }
+          if (!rotate.hold) rotate.answer()
         },
       }
     },
@@ -79,17 +85,26 @@ beforeEach(() => {
   check.calls = 0
   check.hold = false
   rotate.mockClear()
+  rotate.hold = false
   revoke.mockClear()
 })
 
 describe('connectorCommand', () => {
   it('names the Durabull address only when it is not the default', () => {
-    const hosted = connectorCommand('docker', 'dbrc_x', 'https://app.durabull.io')
+    const hosted = connectorCommand('docker', '0b9ff4a1-7c1e', 'dbrc_x', 'https://app.durabull.io')
     expect(hosted).toContain('-e DURABULL_CONNECTOR_TOKEN=dbrc_x')
     expect(hosted).not.toContain('DURABULL_URL')
-    expect(connectorCommand('bunx', 'dbrc_x', 'https://jobs.example.com')).toBe(
+    expect(connectorCommand('bunx', '0b9ff4a1-7c1e', 'dbrc_x', 'https://jobs.example.com')).toBe(
       'DURABULL_CONNECTOR_TOKEN=dbrc_x \\\nREDIS_URL=redis://your-redis:6379 \\\nDURABULL_URL=https://jobs.example.com \\\nbunx @durabull/redis-connector@1'
     )
+  })
+
+  it('gives the container of each connection its own name', () => {
+    const [first, second] = ['0b9ff4a1-7c1e', '5d20c3aa-91b2'].map((id) =>
+      connectorCommand('docker', id, 'dbrc_x')
+    )
+    expect(first).toContain('--name durabull-connector-0b9ff4a1 ')
+    expect(second).toContain('--name durabull-connector-5d20c3aa ')
   })
 })
 
@@ -108,6 +123,7 @@ describe('ConnectorSetup', () => {
     const view = render(<ConnectorSetup connectionId="c1" token="dbrc_x" onReady={onReady} />)
     expect(screen.getByText('Waiting for the connector')).toBeInTheDocument()
     expect(screen.getByTestId('connector-command')).toHaveTextContent('docker run')
+    expect(screen.queryByText(/docker rm/)).not.toBeInTheDocument()
     expect(check.calls).toBe(0)
 
     status.value = connector('online', new Date().toISOString())
@@ -155,6 +171,28 @@ describe('ConnectorDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
     expect(rotate).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('connector-command')).toHaveTextContent('dbrc_new')
+    // The container with the old token has the same name.
+    expect(screen.getByText('docker rm -f durabull-connector-c1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Bun' }))
+    expect(screen.queryByText(/docker rm/)).not.toBeInTheDocument()
+  })
+
+  it('cannot be closed while the new token is on its way, because it is shown once', () => {
+    status.value = connector('revoked')
+    rotate.hold = true
+    const onClose = vi.fn()
+    render(<ConnectorDialog {...props} onClose={onClose} canManage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Create token' }))
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose).not.toHaveBeenCalled()
+
+    status.value = connector('waiting')
+    act(() => rotate.answer())
+    expect(screen.getByTestId('connector-command')).toHaveTextContent('dbrc_new')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('asks before revoking', () => {
