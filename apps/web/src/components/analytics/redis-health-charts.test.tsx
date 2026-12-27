@@ -38,8 +38,14 @@ vi.mock('recharts', () => {
   }
 })
 
-import { formatRedisHealthChartTick } from './redis-health-chart-format'
+import { formatRedisHealthChartTick, timeAxisFor } from './redis-health-chart-format'
 import { RedisHealthCharts } from './redis-health-charts'
+
+const MINUTE_MS = 60_000
+const DAY_MS = 24 * 60 * MINUTE_MS
+
+const timeOf = (timestamp: number) =>
+  new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
 function point(capturedAt: string): RedisHealthHistoryPoint {
   return {
@@ -112,9 +118,28 @@ describe('RedisHealthCharts', () => {
     )
   })
 
-  it('includes the final bucket width when formatting an inclusive 24-hour series', () => {
-    const timestamp = Date.parse('2026-09-02T18:30:00.000Z')
+  it('labels a 24-hour range with times, also when it comes out a little longer', () => {
+    const start = Date.parse('2026-09-01T10:00:00.000Z')
+    const axisOver = (rangeMs: number, bucketMinutes: number) =>
+      timeAxisFor(
+        [{ timestamp: start }, { timestamp: start + rangeMs - bucketMinutes * MINUTE_MS }],
+        bucketMinutes
+      )
+    // Exactly a day, a live range that grew by seconds, and hourly buckets at both ends.
+    for (const [rangeMs, bucketMinutes] of [
+      [DAY_MS, 5],
+      [DAY_MS + 7_000, 5],
+      [DAY_MS + 2 * 60 * MINUTE_MS, 60],
+    ]) {
+      const axis = axisOver(rangeMs, bucketMinutes)
+      expect(axis).toEqual({ rangeDurationMs: rangeMs, ticks: undefined })
+      expect(formatRedisHealthChartTick(start, axis.rangeDurationMs)).toBe(timeOf(start))
+    }
+    expect(axisOver(1.5 * DAY_MS - 1, 5).ticks).toBeUndefined()
+    expect(axisOver(1.5 * DAY_MS, 5).ticks).toHaveLength(2)
+  })
 
+  it('shows times on every chart of a 24-hour range', () => {
     render(
       <RedisHealthCharts
         series={[point('2026-09-01T00:00:00.000Z'), point('2026-09-01T23:56:00.000Z')]}
@@ -122,13 +147,8 @@ describe('RedisHealthCharts', () => {
         bucketMinutes={4}
       />
     )
-
-    const expected = new Date(timestamp).toLocaleDateString([], {
-      month: 'short',
-      day: 'numeric',
-    })
     for (const axis of screen.getAllByTestId('time-axis')) {
-      expect(axis).toHaveTextContent(expected)
+      expect(axis).toHaveTextContent(timeOf(Date.parse('2026-09-02T18:30:00.000Z')))
     }
   })
 })

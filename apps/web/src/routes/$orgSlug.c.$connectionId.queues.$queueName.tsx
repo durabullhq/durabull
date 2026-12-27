@@ -36,6 +36,7 @@ import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { z } from 'zod'
 import { AddJobDialog } from '@/components/add-job-dialog'
 import { SERIES_COLOR } from '@/components/analytics/chart-series'
+import { QueueHistory } from '@/components/analytics/queue-history'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PlanBadge } from '@/components/billing/plan-access'
 import { DeleteQueueDialog } from '@/components/delete-queue-dialog'
@@ -1123,6 +1124,13 @@ function QueueDetailPage() {
               ) : null}
             </div>
           </Panel>
+
+          <QueueHistory
+            connectionId={connectionId}
+            queueName={queueName}
+            // Durabull keeps at most 30 days, so that is all there is to "ALL".
+            windowMinutes={metricsWindowMinutes ?? 43_200}
+          />
 
           <div className="grid items-start gap-4 lg:grid-cols-3">
             <div className="space-y-4">

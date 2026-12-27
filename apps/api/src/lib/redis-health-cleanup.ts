@@ -1,7 +1,12 @@
-import { redisConnectionRepository, redisHealthSampleRepository } from '@durabull/dal'
+import {
+  queueHistoryRepository,
+  redisConnectionRepository,
+  redisHealthSampleRepository,
+} from '@durabull/dal'
 import { isBillingEnabled } from '../billing/config'
 import { getEntitlement, getStorageRetentionDays } from '../billing/entitlements'
-import { trackBackgroundTask } from './background-tasks'
+import { mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
+import { maintainQueueHistory, QUEUE_HISTORY_DELETE_BATCH } from './queue-history'
 import { getRedisHealthRetentionDays, pruneRedisHealthHistory } from './redis-health-history'
 
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
@@ -39,6 +44,12 @@ export function stopRedisHealthCleanupJob(): void {
 async function runRedisHealthCleanup(): Promise<void> {
   if (cleanupInProgress) return
   cleanupInProgress = true
+
+  try {
+    await maintainQueueHistory(getRedisHealthRetentionDays())
+  } catch (error) {
+    console.error('[queue-history] Maintenance failed:', error)
+  }
 
   try {
     const result = await pruneRedisHealthHistory({
@@ -96,6 +107,13 @@ async function prunePlanRetention(): Promise<{ deleted: number; limitReached: bo
     const retentionDays = getStorageRetentionDays(entitlement, deploymentMaxDays)
     if (retentionDays >= deploymentMaxDays) continue
     const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000)
+    // A handful of rows per connection and hour, so this needs no share of the budget below.
+    let expired: number
+    do {
+      expired = await queueHistoryRepository.deleteOlderThan(cutoff, QUEUE_HISTORY_DELETE_BATCH, {
+        connectionIds: ids,
+      })
+    } while (expired === QUEUE_HISTORY_DELETE_BATCH && mayContinueBackgroundWork())
     while (budget > 0) {
       const batch = await redisHealthSampleRepository.deleteOlderThanForConnections(
         ids,

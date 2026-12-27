@@ -19,6 +19,7 @@ import {
   workers,
 } from './data'
 import { jobDependenciesFixture } from './job-dependencies'
+import { queueHistoryFixture } from './queue-history'
 
 export type FixtureState = 'ready' | 'empty' | 'empty-connections' | 'loading' | 'error'
 let state: FixtureState = 'ready'
@@ -360,6 +361,12 @@ function readFixture(path: string, url: URL): unknown {
           range: { ...redisHealth.range, sampledBuckets: 0, coveragePercent: 0 },
         }
       : redisHealth
+  if (path.endsWith('/metrics/queue-history') || /\/queues\/[^/]+\/history$/.test(path))
+    return queueHistoryFixture({
+      windowMinutes: Number(url.searchParams.get('windowMinutes') ?? 1_440),
+      compare: url.searchParams.get('compare') === 'true',
+      empty: state === 'empty',
+    })
   if (path.endsWith('/metrics') && path.includes('/queues/')) return metrics
   if (path.endsWith('/metrics'))
     return {

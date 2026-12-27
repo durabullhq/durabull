@@ -52,7 +52,7 @@ const capabilities: ContentSection[] = [
   {
     title: 'Throughput trends across queues',
     description:
-      'Visualize throughput and backlog across queues. Throughput charts require BullMQ worker metrics.',
+      'Visualize throughput and backlog across queues. Durabull records both every five minutes; per-minute throughput charts require BullMQ worker metrics.',
   },
   {
     title: 'Developer-first security posture',

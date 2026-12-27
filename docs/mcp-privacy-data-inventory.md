@@ -64,6 +64,7 @@ configuration; batches are HMAC-signed only when `DURABULL_TELEMETRY_COLLECT_SEC
 | OAuth tokens and consent | Stored token expiry; consent/client records persist until removed | OAuth schema and auth configuration |
 | Original jobs, logs, results and schedules | Customer's Redis/BullMQ retention; MCP reads do not create a separate durable result archive | MCP handlers; customer BullMQ configuration |
 | Redis health history | Default 30 days, configurable 1–30; periodic bounded cleanup | `apps/api/src/lib/redis-health-history.ts`; `redis-health-cleanup.ts` |
+| Queue history (counts and ages per queue, under a hash of its name; the name of the last recorded queue, `sampled_through`, when not all are recorded; a hash of the Redis host, database and prefix; no job data) | Same retention as Redis health history; five-minute rows for 27 hours, hourly rows after that; deleted with the connection | `apps/api/src/lib/queue-history.ts`; `redis-health-cleanup.ts` |
 | Non-firing alert events and deliveries | Eligible after 90 days from `firedAt`; pending Linear sync exceptions up to 365 days; open incidents retained; cleanup periodic | `apps/api/src/lib/alert-monitor.ts`; `packages/dal/src/repositories/alert-event.ts`; alert-delivery cascade schema |
 | Completed Linear resolution deduplication | Eligible after 365 days | Alert monitor and Linear issue resolution repository |
 | MCP audit | No automatic expiry or account-deletion cascade | `packages/dal/src/db/schemas/mcp-policy/schema.ts`; MCP policy repository |
