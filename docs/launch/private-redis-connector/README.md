@@ -27,8 +27,9 @@ Do these in order. Each step depends on the one before.
       `.env.example`. In the same pull request, remove `DURABULL_PUBLIC_CATALOG` from
       `apps/storybook`, and this folder. The app links to the page, so it has to be live before the next step.
 - [ ] The attack series of `docs/adr/0003-private-redis-connector.md` ran on the released code in a container
-      with 0.5 CPU and 512 MB, including stalled replies next to honest traffic, and none of the runs was
-      killed.
+      with 0.5 CPU and 512 MB, including stalled replies next to honest traffic and commands that are not taken
+      (alone and together with stalled replies). None of the runs was killed, and none was above 480 MB. Collecting
+      garbage took less than half a second each time, or `collectEveryMs` was raised and the series repeated.
 - [ ] **One organization.** The owner names it. `DURABULL_CONNECTOR_ENABLED=<organization id>` is set in the
       Render dashboard (`tooling/unified-app/RENDER.md`). Only it sees the connector and only its connectors
       are let in; the server checks both. The id is in the `organization` table and has 32 characters. A
@@ -50,7 +51,7 @@ until the attack series has run in the container.
 | What | Fits | What ends first |
 | --- | --- | --- |
 | Connectors that are online | 400 | Places. They take 4 MB, and a customer with two servers needs two |
-| Connections that load a page in the same moment | 128 | Places. The others try again for about a second, then show an error |
+| Connections that load a page in the same moment | 96 | Places. The others try again for about a second, then show an error |
 | Customers who each load a page of 200 KB every 5 seconds | about 150 | CPU. All 390 loaded on a Mac, with 14 % of one core for the tunnel alone |
 | Queues opened within 5 minutes, direct connections included | about 1,000, for example 50 customers with 20 each | Memory, about 47 KB each |
 | Customers who read pages above 1 MB at the same time | about 10 | Such pages load one at a time. With ten customers and 5 MB each: half within 3 to 4 s, the longest 4 to 15 s |
@@ -65,8 +66,9 @@ Take a bigger plan (1 CPU, 2 GB) when one of these is true:
 A bigger plan alone changes nothing for the connector: raise `sessions`, `streams` and `heldTotal` in
 `apps/api/src/connector/limits.ts` with it, and repeat the attack series.
 
-When there is no room, the organization with the most connectors or open connections gives way first. Nobody
-loses the last two. Organizations that are not on the list of `DURABULL_CONNECTOR_ENABLED` take no place, however
+When there is no room, the organization with the most connectors or open connections gives way first, but
+not its last two. After that only a connection goes that is idle, or has waited more than 5 seconds for an answer.
+Organizations that are not on the list of `DURABULL_CONNECTOR_ENABLED` take no place, however
 many try. With `true` there is no list, so 400 organizations with one connector each fill the server and the
 next one is refused until one leaves.
 
