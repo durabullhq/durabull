@@ -1861,6 +1861,7 @@ describe('alerts routes', () => {
       mostWaiting: null,
       mostFailuresLastHour: null,
       failuresEstimated: false,
+      problem: null,
     }
 
     async function getSuggestions() {
@@ -1888,6 +1889,7 @@ describe('alerts routes', () => {
         mostWaiting: 301,
         mostFailuresLastHour: 0,
         failuresEstimated: false,
+        problem: null,
       })
       expect(asked.length).toBeLessThanOrEqual(2 * 9)
     })

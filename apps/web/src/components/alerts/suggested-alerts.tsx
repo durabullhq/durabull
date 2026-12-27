@@ -457,6 +457,7 @@ function SuggestedAlertsForm({
     mostWaiting: null,
     mostFailuresLastHour: null,
     failuresEstimated: false,
+    problem: null,
   }
   const suggestions = buildSuggestedAlerts(facts)
   const isDone = (key: string) => {
@@ -624,6 +625,11 @@ function SuggestedAlertsForm({
           )
         })}
       </fieldset>
+      {facts.problem ? (
+        <p className="text-[13px] leading-5">
+          Not everything could be checked. {facts.problem} Rules may need it as well.
+        </p>
+      ) : null}
       {facts.hasSchedules === null ? (
         <p className="text-xs leading-5 text-muted-foreground">
           Whether this connection has scheduled jobs could not be checked. If it has, add a rule for

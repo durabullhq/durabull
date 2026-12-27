@@ -324,6 +324,7 @@ function readFixture(path: string, url: URL): unknown {
       mostWaiting: 4200,
       mostFailuresLastHour: 7,
       failuresEstimated: false,
+      problem: null,
     }
   if (path.endsWith('/alerts/rules'))
     return { rules: state.startsWith('no-alerts') ? [] : list([rule]) }

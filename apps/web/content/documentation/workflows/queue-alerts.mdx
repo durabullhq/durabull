@@ -34,6 +34,7 @@ before you confirm.
   limits are used, and the suggestion asks you to review them.
 - A suggestion cannot be selected if its limit would exceed the maximum: 10,000 failures in 5 minutes, or
   10,000,000 waiting jobs.
+- If the Redis user lacks a permission, the offer names it.
 - If Durabull cannot tell whether there are job schedulers, it says so instead of suggesting the rule.
 - Messages go to a saved destination or to your own email. Without either, incidents only show in
   Durabull. On some teams, only owners and admins can add destinations. Self-hosted installs need [`RESEND_API_KEY`](/documentation/getting-started/environment-variables)

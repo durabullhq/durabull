@@ -267,12 +267,16 @@ async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
     const facts = await readSuggestionFacts(redis, c.get('connectionPrefix') || 'bull', names)
     if (found.length === names.length) return facts
     // Some queues say nothing about the ones that were left out, except that there are schedules.
-    return { ...UNKNOWN_FACTS, hasSchedules: facts.hasSchedules || null }
+    return {
+      ...UNKNOWN_FACTS,
+      hasSchedules: facts.hasSchedules || null,
+      problem: facts.problem,
+    }
   }
   try {
     return await withTimeout(read(), SUGGESTION_TIMEOUT_MS)
-  } catch {
-    return UNKNOWN_FACTS
+  } catch (error) {
+    return { ...UNKNOWN_FACTS, problem: describeRefusal(error) }
   }
 }
 

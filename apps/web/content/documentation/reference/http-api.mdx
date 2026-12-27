@@ -362,10 +362,11 @@ same metric) keeps it: the response is `200` with that rule and `"created": fals
 channels are not changed.
 
 `GET /alerts/suggestions` returns `hasSchedules`, `mostWaiting` (jobs waiting in the fullest queue, as the
-Backlog rule counts them), `mostFailuresLastHour` (failed jobs of the last hour in one queue), and
-`failuresEstimated`. That is `true` if Redis only has failures from less than an hour and no BullMQ metrics:
-the number is then projected from them. A value that is not known is `null`, for example the two numbers
-with more than 500 queues.
+Backlog rule counts them), `mostFailuresLastHour` (failed jobs of the last hour in one queue),
+`failuresEstimated`, and `problem`. `failuresEstimated` is `true` if Redis only has failures from less than
+an hour and no BullMQ metrics: the number is then projected from them. A value that is not known is `null`,
+for example the two numbers with more than 500 queues. `problem` names a permission that the Redis user
+lacks, and is `null` otherwise.
 
 Snooze requests use `{ "minutes": N }` with `1`–`10080` minutes. Rules support job failures,
 queue thresholds, failure rates, stalled queues, missing workers, backlogs, missed schedules, and Redis

@@ -52,6 +52,7 @@ const server = {
   destinations: [] as Array<Record<string, unknown>>,
   hasSchedules: false as boolean | null,
   mostWaiting: 0 as number | null,
+  problem: null as string | null,
   canManage: undefined as boolean | undefined,
   posted: [] as RuleBody[],
   /** Decides about one create request; undefined creates the rule. */
@@ -72,6 +73,7 @@ async function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<
       mostWaiting: server.mostWaiting,
       mostFailuresLastHour: 0,
       failuresEstimated: false,
+      problem: server.problem,
     })
   if (path.endsWith('/alerts/destinations'))
     return json({ destinations: server.destinations, canManage: server.canManage })
@@ -139,6 +141,7 @@ beforeEach(() => {
   toastMock.success.mockReset()
   toastMock.warning.mockReset()
   Object.assign(server, {
+    problem: null,
     rules: [],
     destinations: [],
     hasSchedules: false,
@@ -225,6 +228,12 @@ describe('SuggestedAlerts', () => {
     server.mostWaiting = 4000
     show({}, queryClient)
     expect(await screen.findByText(/^8,000 or more jobs/)).toBeInTheDocument()
+  })
+
+  it('names a permission that Redis refused', async () => {
+    server.problem = 'The Redis user is not allowed to run ZCOUNT.'
+    show()
+    expect(await screen.findByText(/Not everything could be checked.*ZCOUNT/)).toBeInTheDocument()
   })
 
   it('measures once while the choices are open', async () => {

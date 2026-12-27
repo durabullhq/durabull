@@ -14,7 +14,7 @@ import { Hono } from 'hono'
 import { Redis } from 'ioredis'
 import alertsRoutes from '../routes/alerts'
 import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
-import { readSuggestionFacts } from './alert-suggestions'
+import { readSuggestionFacts, type SuggestionFacts } from './alert-suggestions'
 import { closeRedisConnection } from './redis'
 
 const url = process.env.DURABULL_TEST_REDIS_URL
@@ -49,7 +49,7 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       backlogs: [{ minWaiting: 1, backlogMinutes: 1 }],
       graceMinutes: null,
     }
-    return (await readQueueSignals(queue, signals, createWorkerNames()))?.waiting
+    return (await readQueueSignals(queue, signals, createWorkerNames())).signals?.waiting
   }
 
   it('counts waiting jobs like the Backlog rule', async () => {
@@ -66,6 +66,7 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       mostWaiting: 7,
       mostFailuresLastHour: 0,
       failuresEstimated: false,
+      problem: null,
     })
 
     await queue.pause()
@@ -73,7 +74,8 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
     expect((await facts()).mostWaiting).toBe(1)
   })
 
-  it('answers GET /alerts/suggestions with what the Backlog rule counts', async () => {
+  /** Asks the route, with its own database and Redis connection. */
+  async function askEndpoint(connectionUrl: string) {
     const connectionId = randomUUID()
     const directory = await mkdtemp(join(tmpdir(), 'durabull-suggestions-'))
     const previous = process.env.DURABULL_PGLITE_DIR
@@ -87,7 +89,7 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       await db.insert(redisConnection).values({
         id: connectionId,
         name: 'Redis',
-        url: url ?? '',
+        url: connectionUrl,
         organizationId: 'org',
         ...dates,
       })
@@ -100,28 +102,18 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
           ...dates,
         }))
       )
-      const [busy, quiet] = queues
-      await busy.addBulk(Array.from({ length: 40 }, () => ({ name: 'waiting', data: {} })))
-      await busy.addBulk([1, 2, 3].map((priority) => ({ name: 'p', data: {}, opts: { priority } })))
-      await busy.addBulk([1, 2].map((delay) => ({ name: 'due', data: {}, opts: { delay } })))
-      await busy.add('later', {}, { delay: 3_600_000 })
-      await quiet.add('one', {})
-      await new Promise((resolve) => setTimeout(resolve, 20))
-
       const app = new Hono()
         .use('*', async (c, next) => {
           c.set('connectionId', connectionId)
-          c.set('connectionUrl', url ?? '')
+          c.set('connectionUrl', connectionUrl)
           c.set('connectionName', 'Redis')
           c.set('organizationId', 'org')
           await next()
         })
         .route('/', alertsRoutes)
       const response = await app.request('/suggestions')
-      const { mostWaiting } = (await response.json()) as { mostWaiting: number }
-      const counted = await Promise.all(queues.map(backlogOf))
-      expect(counted).toEqual([45, 1])
-      expect(mostWaiting).toBe(Math.max(...counted.map(Number)))
+      expect(response.status).toBe(200)
+      return (await response.json()) as SuggestionFacts
     } finally {
       closeRedisConnection(connectionId)
       await closeDb()
@@ -129,6 +121,68 @@ describe.skipIf(!url)('facts behind the suggested alerts, from a real Redis', ()
       else process.env.DURABULL_PGLITE_DIR = previous
       await rm(directory, { recursive: true, force: true })
     }
+  }
+
+  /** Asks it as a Redis user with only these rights. */
+  async function askAs(...rights: string[]) {
+    const name = `limited-${randomUUID()}`
+    await redis.call('ACL', 'SETUSER', name, 'on', '>secret', '&*', '-@all', ...rights)
+    const address = new URL(url ?? '')
+    address.username = name
+    address.password = 'secret'
+    try {
+      return await askEndpoint(address.href)
+    } finally {
+      await redis.call('ACL', 'DELUSER', name)
+    }
+  }
+
+  it('answers GET /alerts/suggestions with what the Backlog rule counts', async () => {
+    const [busy, quiet] = queues
+    await busy.addBulk(Array.from({ length: 40 }, () => ({ name: 'waiting', data: {} })))
+    await busy.addBulk([1, 2, 3].map((priority) => ({ name: 'p', data: {}, opts: { priority } })))
+    await busy.addBulk([1, 2].map((delay) => ({ name: 'due', data: {}, opts: { delay } })))
+    await busy.add('later', {}, { delay: 3_600_000 })
+    await quiet.add('one', {})
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const { mostWaiting } = await askEndpoint(url ?? '')
+    const counted = await Promise.all(queues.map(backlogOf))
+    expect(counted).toEqual([45, 1])
+    expect(mostWaiting).toBe(Math.max(...counted.map(Number)))
+  })
+
+  it('works with the rights that BullMQ itself needs, and names a missing one', async () => {
+    const [queue] = queues
+    await queue.addBulk(Array.from({ length: 5 }, () => ({ name: 'waiting', data: {} })))
+    await queue.upsertJobScheduler('nightly', { every: 3_600_000 })
+    const forBullMq = [
+      '+@read',
+      '+@write',
+      '+@blocking',
+      '+@transaction',
+      '+@scripting',
+      '+@connection',
+      '+@pubsub',
+      '+info',
+    ]
+    const complete = await askAs('~*', ...forBullMq)
+    expect(complete).toEqual(await askEndpoint(url ?? ''))
+    expect(complete).toMatchObject({ hasSchedules: true, mostFailuresLastHour: 0, problem: null })
+
+    expect(await askAs('~*', ...forBullMq, '-zcount')).toEqual({
+      ...complete,
+      mostWaiting: null,
+      mostFailuresLastHour: null,
+      problem: 'The Redis user is not allowed to run ZCOUNT.',
+    })
+    expect(await askAs('~other:*', ...forBullMq)).toEqual({
+      hasSchedules: null,
+      mostWaiting: null,
+      mostFailuresLastHour: null,
+      failuresEstimated: false,
+      problem: 'The Redis user lacks a permission.',
+    })
   })
 
   it('sees schedules and the failures of the last hour', async () => {

@@ -1,5 +1,6 @@
 import type { Redis } from 'ioredis'
 import { countMetrics } from './alert-evaluator'
+import { describeRefusal } from './alert-queue-sample'
 
 /** What the suggested alerts are built from. Null is "not known", never zero or "no". */
 export interface SuggestionFacts {
@@ -10,6 +11,8 @@ export interface SuggestionFacts {
   mostFailuresLastHour: number | null
   /** That number was projected from less than an hour, see `failuresOf`. */
   failuresEstimated: boolean
+  /** For users to read: the permission that is missing to know more. */
+  problem: string | null
 }
 
 export const UNKNOWN_FACTS: SuggestionFacts = {
@@ -17,6 +20,7 @@ export const UNKNOWN_FACTS: SuggestionFacts = {
   mostWaiting: null,
   mostFailuresLastHour: null,
   failuresEstimated: false,
+  problem: null,
 }
 
 const MINUTE_MS = 60_000
@@ -92,6 +96,7 @@ export async function readSuggestionFacts(
     mostWaiting: 0,
     mostFailuresLastHour: 0,
     failuresEstimated: false,
+    problem: null,
   }
   for (let index = 0; index < queueNames.length; index += 1) {
     const at = index * COMMANDS_PER_QUEUE
@@ -99,6 +104,7 @@ export async function readSuggestionFacts(
       { length: COMMANDS_PER_QUEUE },
       (_, offset): Reply => replies[at + offset] ?? [new Error('No reply'), null]
     )
+    for (const [error] of answers) facts.problem ??= describeRefusal(error)
     const [schedules, paused, waiting, prioritized, overdue] = answers
       .slice(0, 5)
       .map(([error, value]) => (error ? null : Number(value)))
