@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   CloseReason,
   decodeFrame,
@@ -534,6 +534,23 @@ describe('a hostile or broken Redis', () => {
 })
 
 describe('when all streams are taken', () => {
+  // The clock stands still, however long a test really takes.
+  const clock = Date.now
+  let at = 0
+  beforeEach(() => {
+    const began = clock()
+    at = 0
+    Date.now = () => began + at
+  })
+  afterEach(() => {
+    Date.now = clock
+  })
+  /** Runs `ms` after the test began. */
+  function later(ms: number, run: () => void) {
+    at = ms
+    run()
+  }
+
   /** Opens streams the way the hub does. */
   function room(streams: number) {
     const budget = new TunnelBudget({ ...CONNECTOR_LIMITS, streams })
@@ -548,18 +565,6 @@ describe('when all streams are taken', () => {
       })
     const ended = (all: TunnelStream[]) => all.filter(({ destroyed }) => destroyed).length
     return { budget, open, take, ended }
-  }
-
-  /** Runs with the clock stopped, `ms` from now. */
-  function later(ms: number, run: () => void) {
-    const clock = Date.now
-    const now = clock() + ms
-    Date.now = () => now
-    try {
-      run()
-    } finally {
-      Date.now = clock
-    }
   }
 
   test('the organization with the most gives way, until both have about the same', () => {
@@ -621,7 +626,7 @@ describe('when all streams are taken', () => {
       expect(stuck.destroyed).toBe(true)
       expect(open('one more')).toBeNull()
       // It wasted a place while others needed one, so now it waits until there is a free one.
-      later(CONNECTOR_LIMITS.idleMs, () => {
+      later(CONNECTOR_LIMITS.stuckMs + 600, () => {
         for (const stream of another) answer(stream)
       })
     })

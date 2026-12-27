@@ -116,8 +116,11 @@ app shows a command that downloads the connector, which is not published yet.
   Cloudflare ends sockets that are silent for 100 seconds; Durabull pings after about 56.
 - During a deploy a connector connects to both releases, so the jobs of the old one keep their
   tunnel. The old release tells connectors to leave when it gets `SIGTERM`.
-- An idle connector costs about 10 KB of memory. At most 1,000 are accepted, and all data in transit
-  is limited to 32 MB of commands and 32 MB of replies, which take up to three times as much memory.
+- An idle connector costs about 10 KB of memory. At most 400 are accepted and 128 connections to Redis are open
+  through them at a time, which is what 512 MB can carry. All data in transit is limited to 32 MB of commands
+  and 32 MB of replies, which take up to three times as much memory.
+- The log line `[connector] No room: refused …`, at most one a minute, means that this server is too small. How
+  many customers fit is in `docs/launch/private-redis-connector/README.md`.
   Replies are read at 32 MB per second for all connectors together, and those above 1 MB one at a time. The
   measured peaks under attack are in `docs/adr/0003-private-redis-connector.md`.
 - Setting the variable to `false` ends all sockets at the next start. Connections, tokens and alert

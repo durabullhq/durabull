@@ -114,6 +114,9 @@ update of Durabull it is connected to the old and the new version for a moment. 
   connections still load pages of up to 256 KB at once. Fewer jobs per page avoid the wait.
 - While others wait, a large page needs at least 2 Mbit/s from your network to Durabull. A slower one is
   stopped with a message.
+- When Durabull has no room for more connectors, the log of the connector says so, and it tries again about
+  every minute. When too many connections to Redis are open at a time, a page says that there is no room right
+  now. Load it again after a few seconds.
 
 ## Self-hosted
 

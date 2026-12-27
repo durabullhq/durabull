@@ -92,7 +92,9 @@ sockets against the database, which also covers paths without a hook, such as de
 
 | What | Limit |
 | --- | --- |
-| Sockets per instance | 1,000 |
+| Sockets per instance | 400 |
+| Streams per instance | 128, see "Why 128 streams and 400 sockets" |
+| When either is full | an organization with the most gives way, if it still has more than the newcomer's afterwards. Two of each are never taken. Then streams that are idle for 0.5 s, the longest first, and those without an answer for 5 s. Otherwise the newcomer is refused |
 | Sockets per connection | 4; the oldest is replaced |
 | Streams per socket | 8. The connector allows 16 Redis connections, including ones being opened or closed |
 | Frame | 32 KiB payload |
@@ -103,6 +105,7 @@ sockets against the database, which also covers paths without a hook, such as de
 | Larger replies | one at a time in the process, see "Why large replies take turns" |
 | Rate while others wait for that reply | 2 Mbit/s, and at most 3 s behind |
 | Waiting for a turn | 80 s, then the page says so. Cloudflare ends a request after 100 s |
+| Collecting garbage | after every 16 MiB that was passed on or thrown away |
 | Replies passed on to ioredis | 32 MiB of cost per second for the process, burst 16 MiB. When that is used up, organizations are served one after another. The rest waits in its window, which counts as held |
 | Over a limit per process | the organization that uses the most loses its largest stream or socket. For replies, organizations that wasted a turn in the last 80 s go first, and the reply that has its turn is safe |
 | After a stream ended for a limit | its organization gets no new stream for 5 s |
@@ -136,6 +139,8 @@ availability of the shared container.
 | A few organizations hold replies that never end, so that honest large pages do not fit | They lose the turn after 3 s without data and are last in the line for 80 s. Pages up to 1 MiB need no turn, and those up to 256 KiB never wait for others |
 | One sends a large reply at just over 2 Mbit/s | It can keep the turn for up to 100 s, and a large page that waits for 80 s fails with a message. The next turn is somebody else's |
 | Many organizations send large replies that never end | Each delays large pages by about 3 s. With 20 of them a page of 10 MB waited up to 65 s, with 28 up to 84 s. From about 25 on, large pages of everybody can fail. Small ones still load. Only organizations on the list can do it during the trial |
+| Many organizations with one connector each fill all places | An organization that `DURABULL_CONNECTOR_ENABLED` does not name takes none. Without a list, the 401st is refused until one leaves. It says so, and tries again after a minute |
+| Many organizations hold a stream each that never ends | It gives way after 5 s when others need the place, and its organization is last in the line for 80 s |
 | A connector announces 16 MB and sends one byte, on many streams | A buffer grows with what arrives, and all of it counts |
 | Compromised Durabull floods the connector with pings | It answers none while congested and closes a socket that does not take its data |
 | Slow Redis or connector | Credit per stream, bounded queues, stall timeout |
@@ -210,14 +215,13 @@ that never ended filled the room for all, below the size from which a slow reply
 hold 256 KiB, like its window, and only the part beyond that counts. All that can fill the shared room is
 therefore also large enough to be cut.
 
-This relaxes a bound: 8,000 streams with 256 KiB would be 2 GB. The hard stop is the limit for the process, which
-did not change. Replies, buffers and windows together stay at 32 MiB, and above that the organization that uses
+This relaxes a bound, but 128 streams with 256 KiB are 32 MiB, the limit for the process, which did not change. Replies, buffers and windows together stay at 32 MiB, and above that the organization that uses
 the most loses a stream. While a buffer grows, the old and the new one exist for a moment before that check, so
 the most there can be is 32 MiB plus one reply of 16 MiB. The old buffer counts towards the rate, as garbage.
 
 **Alert checks have a client of their own** for connections through a connector. Replies on one client arrive in
 order, so a page that waited for its turn also held up the checks behind it until they timed out after 30 s. The
-cost is one more stream per connection with queue rules. Direct connections still share one client.
+cost is one more stream per connection with queue rules, which gives way while it is idle. Direct connections still share one client.
 
 Replies now add up only for commands written in the same turn of the event loop, which is how a pipeline and
 the jobs of one page are sent. Before, two people who opened large pages of one connection at the same time
@@ -246,15 +250,63 @@ And what the first version of the turns got wrong:
 | The same behind the turn of another organization | 23 loaded, longest 33 s | 186 loaded, longest 0.01 s |
 | 300 KB while 17 organizations hold 250 KB that never end | 3 loaded, longest 53 s | 154 loaded, longest 0.13 s |
 | 20 KB while 20 organizations hold 2.5 MB on 4 streams each and an own large page waits, 100 s | longest 61 s | longest 0.01 s |
-| Memory above the start: 96 replies announce 16 MB and stall, three customers load 4 MB pages | 167 MB | 30 MB |
-| Memory above the start: 3,200 streams hold 250 KB | 540 to 590 MB | 260 to 290 MB |
 
-The memory figures come from a Mac without a limit, with the engine told that it has 512 MB. The last one would
-not fit next to the 300 MB of the application. It takes 400 organizations with 8 streams each.
+### Why 128 streams and 400 sockets
+
+At first 1,000 sockets with 8 streams each were allowed. With 3,200 stalled streams the server took more memory than
+it has. What one of each costs, with the peers in another process:
+
+| What | Memory |
+| --- | --- |
+| Socket without streams | too little to measure among 1,000; 10 KiB in Linux |
+| Stream | 2.6 KB |
+| The same with its ioredis client | 8 KB, 18 KB resident |
+| BullMQ queue on it, which a direct connection needs as well | about 50 KB |
+
+So 3,200 idle streams are about 50 MB. The rest was garbage: every new stream may send 256 KB at once, most were
+ended because all together were over 32 MiB, and the next one began. The engine collects when there is about as much
+garbage as live data, and the live data of the whole application is large. Earlier measurements used a small
+process, or one filled with inert memory, and so showed too little. These are with the whole application loaded,
+20 honest customers next to the attack, 12 s, on a Mac without a memory limit, with the engine told that it has
+512 MB:
+
+| Highest memory above the start | Without these limits | Now |
+| --- | --- | --- |
+| 380 organizations, 8 streams each, stalled at 250 KB, three runs | 352 to 445 MB | 51 to 78 MB |
+| Values of 1 MB, one after another, 40 connectors with 4 streams | 202 MB | 19 MB |
+| Values of 16 MB, one after another, 10 connectors | 183 MB | 32 MB |
+| 60 organizations, 8 streams each, stalled at 2.5 MB | 150 MB | 15 MB |
+| Replies of tiny errors that end | 114 MB | 1 MB |
+| Replies of tiny errors that never end | 75 MB | 0 MB |
+| The others: integers, one byte per frame, 16 MB announced, no attack | 1 to 18 MB | 1 to 2 MB |
+
+- **128 streams**, because 128 windows of 256 KiB are the 32 MiB that all replies may hold. So nobody is ended for
+  using what everybody may. In the same attack 256 streams took up to 217 MB.
+- **Collecting after 16 MiB.** It takes 13 to 23 ms on average, 103 ms at most, on a Mac, and more on half a CPU.
+  Under a flood it runs up to twice a second. A page of 200 KB does not cause it.
+- **400 sockets.** They are cheap, so this is not about memory. The runs above had up to 400 of
+  them, and more has only been tested without traffic.
+- **The sum.** The application takes 235 to 300 MB at rest. The highest run with the final rules was 91 MB, and
+  144 MB with the same limits before stalled organizations went last. Commands that wait can add 32 MB, which no run
+  covers. 300 + 144 + 32 = 476 MB, so 36 MB are left in the worst case and 89 MB with the final rules. **This is not
+  proven in a container yet.**
+
+What honest customers notice, with the same setup:
+
+| Load | Result |
+| --- | --- |
+| 390 customers, each a page of 200 KB every 5 s, 30 s | 2,273 of 2,273, longest 0.02 s |
+| 128 customers, each one page after another | 3,260 of 3,260, median 1.0 s, longest 2.7 s |
+| 200 customers in the same millisecond | 128 at once, 72 are refused and load 5 s later |
+| 20 customers while 380 organizations stall 8 streams each, 40 s, two runs | 335 and 371 loaded, 17 and 2 refused |
+
+How many customers fit, and when a bigger server is needed, is in
+`docs/launch/private-redis-connector/README.md`.
 
 ### Measured under attack
 
-**These figures are from before large replies took turns. The series has to be repeated for the current code,
+**These figures are from before large replies took turns and before there was a limit on streams, and the 300 MB
+were inert, which makes the engine collect sooner than it does in the application. The series has to be repeated for the current code,
 with five more patterns: stalled replies, announced or held, next to honest traffic. The 31 below did not have that.**
 
 The gateway ran in a container with 0.5 CPU and 512 MB that already used 300 MB, 31 patterns, five runs of

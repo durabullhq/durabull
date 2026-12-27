@@ -41,5 +41,34 @@ Do these in order. Each step depends on the one before.
       The same conditions hold.
 - [ ] **Everybody.** Only then `DURABULL_CONNECTOR_ENABLED=true`.
 
+## How many customers fit
+
+For one container with 0.5 CPU and 512 MB, of which the application uses 235 to 300 MB at rest. Measured on a Mac
+with the whole application loaded, so the first two rows are limits in the code, and the others are estimates
+until the attack series has run in the container.
+
+| What | Fits | What ends first |
+| --- | --- | --- |
+| Connectors that are online | 400 | Places. They take 4 MB, and a customer with two servers needs two |
+| Connections that load a page in the same moment | 128 | Places. The others try again for about a second, then show an error |
+| Customers who each load a page of 200 KB every 5 seconds | about 150 | CPU. All 390 loaded on a Mac, with 14 % of one core for the tunnel alone |
+| Queues opened within 5 minutes, direct connections included | about 1,000, for example 50 customers with 20 each | Memory, about 47 KB each |
+| Customers who read pages above 1 MB at the same time | about 10 | Such pages load one at a time. With ten customers and 5 MB each: half within 3 to 4 s, the longest 4 to 15 s |
+
+Take a bigger plan (1 CPU, 2 GB) when one of these is true:
+
+- More than 200 connectors are online, or more than 50 customers use them at the same time.
+- The container uses more than 400 MB for longer than a few minutes.
+- The log has a line `[connector] No room: refused …`.
+- Customers report that large pages wait, and none of them sends replies that never end.
+
+A bigger plan alone changes nothing for the connector: raise `sessions`, `streams` and `heldTotal` in
+`apps/api/src/connector/limits.ts` with it, and repeat the attack series.
+
+When there is no room, the organization with the most connectors or open connections gives way first. Nobody
+loses the last two. Organizations that are not on the list of `DURABULL_CONNECTOR_ENABLED` take no place, however
+many try. With `true` there is no list, so 400 organizations with one connector each fill the server and the
+next one is refused until one leaves.
+
 To stop at any time, take an organization off the list, or set `false`. Its connections, tokens and rules
 stay, and the connections are shown as unreachable.
