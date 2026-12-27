@@ -333,6 +333,30 @@ describe('a hostile or broken Redis', () => {
     expect(budget.held).toBeLessThanOrEqual(64_000)
   })
 
+  test('data that waits does not count twice when there is room for it in the buffer', () => {
+    // The rate is used up after the first piece, so everything after it waits.
+    const budget = new TunnelBudget({
+      ...CONNECTOR_LIMITS,
+      heldTotal: 200_000,
+      replyRate: { capacity: 1, refillPerSecond: 1 },
+    })
+    const start = (organization: string, bytes: number) => {
+      const { open, data } = setup({}, budget, organization)
+      const { stream } = open()
+      stream.resume()
+      stream.write(PING)
+      data(stream, `$60000\r\n${'x'.repeat(bytes)}`)
+      return stream
+    }
+    const honest = start('honest', 29_000)
+    expect(honest.heldCost).toBeGreaterThan(40_000)
+    const others = Array.from({ length: 6 }, (_, i) => start(`other ${i}`, 32_000))
+    expect(others.some(({ destroyed }) => destroyed)).toBe(true)
+    expect(honest.destroyed).toBe(false)
+    for (const stream of [...budget.streams]) stream.destroy()
+    expect(budget.held).toBe(0)
+  })
+
   test('an organization that went over a limit waits before its next stream', async () => {
     const { open, data, budget } = setup({ replyCost: 1_000 })
     const { stream, errors } = open()

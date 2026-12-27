@@ -199,6 +199,9 @@ export class TunnelBudget {
     if (this.turn === stream) return true
     const { alwaysHeld, heldWithoutTurn, heldWithoutTurnTotal } = this.limits
     if (stream.repliesCost < alwaysHeld) return true
+    // The next piece was counted when the buffer for it was allocated.
+    const received = stream.repliesCost - stream.spare
+    if (stream.spare >= PIECE_BYTES && received < alwaysHeld + heldWithoutTurn) return true
     const own = this.heldBy.get(stream.owner) ?? 0
     return own < heldWithoutTurn && this.heldWithoutTurn < heldWithoutTurnTotal
   }
@@ -327,7 +330,7 @@ export class TunnelBudget {
    */
   enforceHeld(): void {
     const now = Date.now()
-    const cost = (stream: TunnelStream) => (stream === this.turn ? 0 : stream.heldCost)
+    const cost = (stream: TunnelStream) => (stream === this.turn ? 0 : stream.finalCost)
     const isLast = ({ owner }: TunnelStream) => (this.turnAt.get(owner) ?? 0) > now
     while (this.held > this.limits.heldTotal) {
       const stream =
@@ -454,6 +457,16 @@ export class TunnelStream extends Duplex {
 
   get owner(): string {
     return this.transport.owner
+  }
+
+  /** What is allocated for the rest of a string. It counts before it arrives. */
+  get spare(): number {
+    return this.partial ? this.partial.length - this.partialBytes : 0
+  }
+
+  /** To compare streams: data that waits, for which there is room in the buffer, does not count twice. */
+  get finalCost(): number {
+    return this.heldCost - Math.min(this.spare, this.queuedCost)
   }
 
   private get outstanding(): number {
@@ -813,10 +826,8 @@ export class TunnelStream extends Duplex {
     const replies = this.outstanding === 0 ? 0 : this.replies.totalCost - this.requestCost
     // A finished reply still takes memory until somebody reads it.
     const unread = Math.max(this.replies.totalCost - this.readUpTo, this.readableLength)
-    // What is allocated for the rest of a string counts before it arrives.
-    const spare = this.partial ? this.partial.length - this.partialBytes : 0
     const before = this.repliesCost
-    this.setHeld(Math.max(replies, unread) + spare)
+    this.setHeld(Math.max(replies, unread) + this.spare)
     // From here on its speed can matter to others.
     if (before < alwaysHeld && !this.budget.hasTurn(this)) {
       this.dueAt = Date.now() + patienceMs

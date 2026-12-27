@@ -209,7 +209,7 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
       other.receive(encodeFrame(FrameType.Opened, stalled.id))
       stalled.write('*1\r\n$4\r\nPING\r\n')
       other.receive(encodeFrame(FrameType.Data, stalled.id, Buffer.from('$9000000\r\n')))
-      for (let i = 0; i < 16; i += 1) {
+      for (let i = 0; i < 40; i += 1) {
         other.receive(encodeFrame(FrameType.Data, stalled.id, Buffer.alloc(30_000, 'x')))
         await Bun.sleep(1)
       }
