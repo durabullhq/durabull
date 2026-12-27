@@ -23,11 +23,12 @@ export const CONNECTOR_LIMITS = {
   replyRate: { capacity: 16 * MiB, refillPerSecond: 32 * MiB },
   /**
    * Replies above these sizes take turns, one at a time in the process, so that they cannot add up to
-   * more than there is. An organization always gets the first, and the second while there is room.
+   * more than there is. Every stream may hold the first, as much as its window. Only what it holds beyond
+   * that counts for the other two: together 1 MiB for one reply of an organization. heldTotal is the
+   * hard stop for all of it.
    */
   alwaysHeld: MiB / 4,
-  heldWithoutTurn: 1 * MiB,
-  /** Room for all replies without a turn. With one of heldPerStream it leaves 4 MiB for the windows. */
+  heldWithoutTurn: (3 * MiB) / 4,
   heldWithoutTurnTotal: 4 * MiB,
   /** While others wait, a reply that takes up their room must arrive at 2 Mbit/s. */
   minBytesPerMs: 250,

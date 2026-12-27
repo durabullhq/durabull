@@ -11,7 +11,7 @@ import {
   WINDOW_UPDATE_BYTES,
 } from '@durabull/redis-connector/protocol'
 import type { ConnectorLimits } from './limits'
-import { MIN_CHUNK_COST, RespScanner, StreamAbortError } from './resp-scanner'
+import { LINE_LIMIT, MIN_CHUNK_COST, RespScanner, StreamAbortError } from './resp-scanner'
 
 export type ConnectorProblem =
   | 'connector_offline'
@@ -132,7 +132,10 @@ export class TunnelBudget {
   private paceTimer: ReturnType<typeof setTimeout> | null = null
   private serving: TunnelStream | null = null
 
-  /** Replies held by organization and in total, without that of the stream whose turn it is. */
+  /**
+   * What streams hold beyond alwaysHeld, by organization and in total, without the stream whose turn it
+   * is. A stream that waits can so never keep a small reply waiting, whoever it belongs to.
+   */
   private readonly heldBy = new Map<string, number>()
   private heldWithoutTurn = 0
   private turn: TunnelStream | null = null
@@ -174,17 +177,19 @@ export class TunnelBudget {
     const missing = PACE_SLICE - this.delivery.tokens
     this.paceTimer = setTimeout(
       () => {
-        const waiting = longestAgo(this.paced, this.servedAt)
-        for (const stream of waiting) {
-          if (refill(this.delivery, this.limits.replyRate, Date.now()) <= 0) break
-          if (!this.paced.delete(stream)) continue
-          this.servedAt.set(stream.owner, Date.now())
-          this.serving = stream
-          stream.deliverQueued()
+        try {
+          for (const stream of longestAgo(this.paced, this.servedAt)) {
+            if (refill(this.delivery, this.limits.replyRate, Date.now()) <= 0) break
+            if (!this.paced.delete(stream)) continue
+            this.servedAt.set(stream.owner, Date.now())
+            this.serving = stream
+            stream.deliverQueued()
+          }
+        } finally {
           this.serving = null
+          this.paceTimer = null
+          this.pace()
         }
-        this.paceTimer = null
-        this.pace()
       },
       Math.max(5, (missing / this.limits.replyRate.refillPerSecond) * 1000)
     )
@@ -193,14 +198,15 @@ export class TunnelBudget {
   private hasRoom(stream: TunnelStream): boolean {
     if (this.turn === stream) return true
     const { alwaysHeld, heldWithoutTurn, heldWithoutTurnTotal } = this.limits
+    if (stream.repliesCost < alwaysHeld) return true
     const own = this.heldBy.get(stream.owner) ?? 0
-    return (
-      own < alwaysHeld || (own < heldWithoutTurn && this.heldWithoutTurn < heldWithoutTurnTotal)
-    )
+    return own < heldWithoutTurn && this.heldWithoutTurn < heldWithoutTurnTotal
   }
 
   /** The replies a stream holds have changed. What waits in its window is not among them. */
-  trackReplies(stream: TunnelStream, change: number): void {
+  trackReplies(stream: TunnelStream, before: number, after: number): void {
+    const { alwaysHeld } = this.limits
+    const change = Math.max(0, after - alwaysHeld) - Math.max(0, before - alwaysHeld)
     if (this.turn === stream || change === 0) return
     this.heldWithoutTurn += change
     const own = (this.heldBy.get(stream.owner) ?? 0) + change
@@ -217,14 +223,23 @@ export class TunnelBudget {
     if (this.turn !== stream) return
     this.turn = null
     this.turnAt.set(stream.owner, Date.now())
-    this.trackReplies(stream, stream.repliesCost)
+    this.trackReplies(stream, 0, stream.repliesCost)
     if (this.turnTimer) clearTimeout(this.turnTimer)
     this.turnTimer = setTimeout(() => this.manageTurns(), 0)
   }
 
   private manageTurns(): void {
     this.turnTimer = null
-    const now = Date.now()
+    try {
+      this.giveTurns(Date.now())
+    } finally {
+      if (this.queued.size > 0) {
+        this.turnTimer ??= setTimeout(() => this.manageTurns(), TURN_CHECK_MS)
+      }
+    }
+  }
+
+  private giveTurns(now: number): void {
     let longest = 0
     for (const [stream, since] of [...this.queued]) {
       if (now - since >= this.limits.turnWaitMs) stream.destroy(noTurn())
@@ -245,21 +260,18 @@ export class TunnelBudget {
     if (!this.turn) {
       const [next] = longestAgo(this.queued.keys(), this.turnAt)
       if (next) {
-        this.trackReplies(next, -next.repliesCost)
+        this.trackReplies(next, next.repliesCost, 0)
         this.turn = next
       }
     }
     for (const stream of [...this.queued.keys()]) {
       if (this.hasRoom(stream)) stream.deliverQueued()
     }
-    if (this.queued.size > 0) {
-      this.turnTimer ??= setTimeout(() => this.manageTurns(), TURN_CHECK_MS)
-    }
   }
 
   forget(stream: TunnelStream): void {
     this.endTurn(stream)
-    this.trackReplies(stream, -stream.repliesCost)
+    this.trackReplies(stream, stream.repliesCost, 0)
     this.streams.delete(stream)
     this.paced.delete(stream)
     this.queued.delete(stream)
@@ -531,13 +543,13 @@ export class TunnelStream extends Duplex {
       const cost = this.replies.totalCost
       try {
         this.replies.push(piece)
+        this.budget.spendDelivery(this.replies.totalCost - cost)
+        this.deliver(piece)
       } catch (error) {
-        if (!(error instanceof StreamAbortError)) throw error
-        this.destroy(error)
+        // Also what the reader throws. Often a timer runs this, which has to go on for everybody else.
+        this.destroy(error instanceof Error ? error : new Error('The reader failed'))
         return
       }
-      this.budget.spendDelivery(this.replies.totalCost - cost)
-      this.deliver(piece)
       this.trackHeld()
     }
     if (this.destroyed) return
@@ -558,7 +570,7 @@ export class TunnelStream extends Duplex {
     let rest = 0
     if (this.partial) {
       rest = firstEnd < 0 ? payload.length : firstEnd - start
-      this.keep(payload.subarray(0, rest), firstEnd < 0 ? elementSize : 0)
+      this.keep(payload.subarray(0, rest), firstEnd < 0 ? elementSize : this.partialBytes + rest)
       if (firstEnd < 0) return
       const whole = this.partial.subarray(0, this.partialBytes)
       this.partial = null
@@ -570,12 +582,23 @@ export class TunnelStream extends Duplex {
     if (end < payload.length) this.keep(payload.subarray(end), elementSize)
   }
 
-  /** `size` is that of the whole string when it is known. Memory is only used once it is filled. */
+  /**
+   * `size` is that of the whole string, or 0 while it is unknown. It is only what the sender says, so the
+   * buffer grows with what arrives: the engine counts all of it as used and collects garbage later.
+   */
   private keep(piece: Buffer, size: number): void {
     const needed = this.partialBytes + piece.length
-    if (!this.partial || this.partial.length < Math.max(needed, size)) {
-      const grown = Buffer.allocUnsafeSlow(Math.max(needed, size || needed * 2))
-      this.partial?.copy(grown, 0, 0, this.partialBytes)
+    if (!this.partial || this.partial.length < needed) {
+      // Not past the next limit, so that it does not take room before it is needed.
+      const { alwaysHeld, heldWithoutTurn } = this.budget.limits
+      const limit = [alwaysHeld, alwaysHeld + heldWithoutTurn].find((bytes) => needed < bytes)
+      const most = Math.min(size || LINE_LIMIT, limit ?? size)
+      const grown = Buffer.allocUnsafeSlow(Math.max(needed, Math.min(most, needed * 4)))
+      if (this.partial) {
+        this.partial.copy(grown, 0, 0, this.partialBytes)
+        // Garbage now, like a finished reply.
+        this.budget.spendDelivery(this.partial.length)
+      }
       this.partial = grown
     }
     piece.copy(this.partial, this.partialBytes)
@@ -772,7 +795,7 @@ export class TunnelStream extends Duplex {
     const cost = replies + this.queuedCost
     this.budget.held += cost - this.heldCost
     this.heldCost = cost
-    this.budget.trackReplies(this, replies - this.repliesCost)
+    this.budget.trackReplies(this, this.repliesCost, replies)
     this.repliesCost = replies
   }
 
@@ -790,9 +813,12 @@ export class TunnelStream extends Duplex {
     const replies = this.outstanding === 0 ? 0 : this.replies.totalCost - this.requestCost
     // A finished reply still takes memory until somebody reads it.
     const unread = Math.max(this.replies.totalCost - this.readUpTo, this.readableLength)
-    this.setHeld(Math.max(replies, unread))
+    // What is allocated for the rest of a string counts before it arrives.
+    const spare = this.partial ? this.partial.length - this.partialBytes : 0
+    const before = this.repliesCost
+    this.setHeld(Math.max(replies, unread) + spare)
     // From here on its speed can matter to others.
-    if (this.repliesCost < alwaysHeld && !this.budget.hasTurn(this)) {
+    if (before < alwaysHeld && !this.budget.hasTurn(this)) {
       this.dueAt = Date.now() + patienceMs
     }
     if (this.heldCost > heldPerStream) this.destroy(tooMuchData())

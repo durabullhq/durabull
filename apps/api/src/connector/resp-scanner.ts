@@ -1,7 +1,7 @@
 const CR = 0x0d
 const LF = 0x0a
 const HEADER_LIMIT = 32
-const LINE_LIMIT = 64 * 1024
+export const LINE_LIMIT = 64 * 1024
 const DEPTH_LIMIT = 32
 /** What one parsed element costs in memory beyond its bytes. */
 export const ELEMENT_COST = 128
