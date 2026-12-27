@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -317,13 +317,13 @@ describe('ConnectionRulesView', () => {
       },
     })
     render(<ConnectionRulesView orgSlug="acme" connectionId="conn-1" />)
-    const badges = screen.getAllByRole('button', { name: `Cannot be checked. ${cannotCheck}` })
-    expect(badges).toHaveLength(1)
-    // The reason also shows without a mouse, and asking for it does not open the rule.
-    act(() => badges[0]?.focus())
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(cannotCheck)
-    await user.keyboard('{Enter}')
-    expect(navigateMock).not.toHaveBeenCalled()
+    expect(screen.getAllByText('Cannot be checked')).toHaveLength(1)
+    // Readable at once, on touch screens too, and a tap on it does what a tap on the row does.
+    const reason = screen.getByText(cannotCheck)
+    expect(reason).toBeVisible()
+    await user.pointer([{ keys: '[TouchA]', target: reason }])
+    expect(reason).toBeVisible()
+    expect(navigateMock).toHaveBeenCalledTimes(1)
   })
 
   it('does not offer to edit or copy a rule of an unknown type', async () => {

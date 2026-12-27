@@ -21,7 +21,7 @@ import { PausedBadge } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
-import { badgeVariants } from '@/components/ui/badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -345,13 +345,19 @@ function RulesTable({
                         <span>{rule.name}</span>
                         {isPaused('alert_rule', rule.id) ? <PausedBadge /> : null}
                         {rule.cannotCheck && rule.state === 'active' ? (
-                          <CannotCheckBadge reason={rule.cannotCheck} />
+                          <Badge variant="warning" className="shrink-0">
+                            Cannot be checked
+                          </Badge>
                         ) : null}
                       </div>
                       <div className="mt-0.5 text-xs text-muted-foreground">
                         {condition ?? meta.description}
                         {cooldown ? <span className="text-faint"> · {cooldown}</span> : null}
                       </div>
+                      {/* As text, because a tooltip never opens on a touch screen. */}
+                      {rule.cannotCheck && rule.state === 'active' ? (
+                        <p className="mt-0.5 text-xs text-status-warning">{rule.cannotCheck}</p>
+                      ) : null}
                     </div>
                   </div>
                 </TableCell>
@@ -467,26 +473,6 @@ function RulesTable({
         </TableBody>
       </Table>
     </Panel>
-  )
-}
-
-function CannotCheckBadge({ reason }: { reason: string }) {
-  return (
-    <TooltipProvider delayDuration={200}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            className={badgeVariants({ variant: 'warning' })}
-            aria-label={`Cannot be checked. ${reason}`}
-            onClick={(event) => event.stopPropagation()}
-          >
-            Cannot be checked
-          </button>
-        </TooltipTrigger>
-        <TooltipContent className="max-w-64">{reason}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
   )
 }
 
