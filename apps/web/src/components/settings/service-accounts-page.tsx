@@ -42,6 +42,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useAppMode } from '@/hooks/use-app-mode'
 import { useAuth } from '@/hooks/use-auth'
 import { useEntitlement } from '@/hooks/use-entitlement'
 import { useOrganizationMembers } from '@/hooks/use-organization'
@@ -96,7 +97,9 @@ export function ServiceAccountsPage() {
   const { user } = useAuth()
   const { data: members } = useOrganizationMembers()
   const role = members?.find((m) => m.userId === user?.id)?.role
-  const canManage = isOwnerOrAdminRole(role)
+  // Without accounts there is no member list to look the local user up in.
+  const { isAuthless } = useAppMode()
+  const canManage = isAuthless || isOwnerOrAdminRole(role)
   const { data, isLoading } = useServiceAccounts()
   const entitlement = useEntitlement()
   // The plan check runs on every MCP call; show it here so an account is

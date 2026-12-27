@@ -1,10 +1,5 @@
 import {
   alertCheckCursorRepository,
-  and,
-  eq,
-  getDb,
-  isOwnerOrAdminRole,
-  member,
   redisConnectionRepository,
   redisDiscoveredQueueRepository,
   shouldUseEnvConnections,
@@ -12,6 +7,7 @@ import {
 import { env } from '@durabull/env'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { createMiddleware } from 'hono/factory'
 import { Redis } from 'ioredis'
 import { z } from 'zod'
 import {
@@ -26,20 +22,27 @@ import { resetQueueDiscoveryState } from '../lib/queue-discovery'
 import { assertHostnameResolves, closeRedisConnection } from '../lib/redis'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
+import { isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 import { connectionTestRateLimiter } from '../middleware/rate-limit'
-
-async function isOrgAdmin(userId: string, organizationId: string): Promise<boolean> {
-  const db = await getDb()
-  const rows = await db
-    .select({ role: member.role })
-    .from(member)
-    .where(and(eq(member.userId, userId), eq(member.organizationId, organizationId)))
-    .limit(1)
-  return isOwnerOrAdminRole(rows[0]?.role)
-}
 
 const CONNECTION_TEST_TIMEOUT_MS = 15_000
 const connectionPrefixSchema = z.string().trim().min(1)
+
+const adminOnly = requireOrgAdmin(
+  'Only organization owners and admins can manage Redis connections. Ask one of them to make this change.'
+)
+
+/** Comes before the role check: with connections set by the environment, nobody can edit them here. */
+const rejectEnvConnections = createMiddleware(async (c, next) => {
+  if (!shouldUseEnvConnections()) return next()
+  return c.json(
+    {
+      error:
+        'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
+    },
+    403
+  )
+})
 
 const app = new Hono()
   // Apply organization middleware to all routes
@@ -48,9 +51,10 @@ const app = new Hono()
   // List all available Redis connections for the organization
   .get('/', async (c) => {
     const organizationId = c.get('organizationId')!
-    const [dbConnections, suspended] = await Promise.all([
+    const [dbConnections, suspended, canManage] = await Promise.all([
       redisConnectionRepository.findAll(organizationId),
       suspendedResourceIds(organizationId, 'connection'),
+      isOrgAdmin(c),
     ])
 
     // Map database connections to API response format
@@ -66,21 +70,21 @@ const app = new Hono()
       suspended: suspended.has(conn.id),
     }))
 
-    return c.json({ connections })
+    // Travels with the list so the UI knows what to offer as soon as it can show anything.
+    return c.json({ connections, canManage })
   })
 
   // Get a single connection by ID (includes sensitive URL for org admins/owners only)
   .get('/:id', async (c) => {
     const { id } = c.req.param()
     const organizationId = c.get('organizationId')!
-    const user = c.get('user')
 
     const conn = await redisConnectionRepository.findById(id, organizationId)
     if (!conn) {
       return c.json({ error: 'Connection not found' }, 404)
     }
 
-    const canViewSecret = user ? await isOrgAdmin(user.id, organizationId) : false
+    const canViewSecret = await isOrgAdmin(c)
 
     return c.json({
       connection: {
@@ -102,6 +106,8 @@ const app = new Hono()
   // Create a new connection for the organization
   .post(
     '/',
+    rejectEnvConnections,
+    adminOnly,
     zValidator(
       'json',
       z.object({
@@ -115,16 +121,6 @@ const app = new Hono()
       })
     ),
     async (c) => {
-      if (shouldUseEnvConnections()) {
-        return c.json(
-          {
-            error:
-              'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
-          },
-          403
-        )
-      }
-
       const body = c.req.valid('json')
       const organizationId = c.get('organizationId')!
 
@@ -193,6 +189,8 @@ const app = new Hono()
   // Update an existing connection
   .patch(
     '/:id',
+    rejectEnvConnections,
+    adminOnly,
     zValidator(
       'json',
       z.object({
@@ -206,16 +204,6 @@ const app = new Hono()
       })
     ),
     async (c) => {
-      if (shouldUseEnvConnections()) {
-        return c.json(
-          {
-            error:
-              'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
-          },
-          403
-        )
-      }
-
       const { id } = c.req.param()
       const body = c.req.valid('json')
       const organizationId = c.get('organizationId')!
@@ -315,17 +303,7 @@ const app = new Hono()
   )
 
   // Delete a connection
-  .delete('/:id', async (c) => {
-    if (shouldUseEnvConnections()) {
-      return c.json(
-        {
-          error:
-            'Connection management is disabled when DURABULL_ENV_CONNECTIONS=true. Configure connections via DURABULL_REDIS_URL_* environment variables.',
-        },
-        403
-      )
-    }
-
+  .delete('/:id', rejectEnvConnections, adminOnly, async (c) => {
     const { id } = c.req.param()
     const organizationId = c.get('organizationId')!
 
@@ -361,9 +339,11 @@ const app = new Hono()
   })
 
   // Test a connection URL
-  // Rate limited to prevent SSRF scanning attacks
+  // Dials whatever host it is given, so it is limited to the people who can save
+  // a connection, and rate limited to prevent SSRF scanning attacks
   .post(
     '/test',
+    adminOnly,
     connectionTestRateLimiter,
     zValidator(
       'json',

@@ -1,4 +1,5 @@
 import { organization } from '@durabull/auth/client'
+import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate, useParams } from '@tanstack/react-router'
 import { Loader2, MailX } from 'lucide-react'
 import { useState } from 'react'
@@ -21,6 +22,7 @@ import { Input } from '@/components/ui/input'
 import { getAuthErrorMessage, useAuth } from '@/hooks/use-auth'
 import {
   type InvitationDetails,
+  resetActiveOrganizationData,
   useAcceptInvitation,
   useInvitationById,
   useRejectInvitation,
@@ -46,6 +48,7 @@ function InviteSignInForm({
   onError: (error: string) => void
 }) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { signIn, refetch } = useAuth()
   const acceptInvitation = useAcceptInvitation()
   const [isLoading, setIsLoading] = useState(false)
@@ -74,6 +77,7 @@ function InviteSignInForm({
 
       // Set the new org as active
       await organization.setActive({ organizationId: inviteData.organization.id })
+      resetActiveOrganizationData(queryClient)
 
       // Skip org setup page by setting a flag
       sessionStorage.setItem('skipOrgSetup', 'true')
@@ -137,6 +141,7 @@ function InviteSignUpForm({
   onError: (error: string) => void
 }) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { signUp, refetch } = useAuth()
   const acceptInvitation = useAcceptInvitation()
   const [isLoading, setIsLoading] = useState(false)
@@ -187,6 +192,7 @@ function InviteSignUpForm({
 
       // Set the new org as active
       await organization.setActive({ organizationId: inviteData.organization.id })
+      resetActiveOrganizationData(queryClient)
 
       // Skip org setup page by setting a flag
       sessionStorage.setItem('skipOrgSetup', 'true')
@@ -263,6 +269,7 @@ function InviteSignUpForm({
 function InviteAcceptPage() {
   const { invitationId } = useParams({ from: '/invite/$invitationId' })
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { isAuthenticated, isLoading: sessionLoading, user, signIn, signOut } = useAuth()
 
   const {
@@ -334,6 +341,7 @@ function InviteAcceptPage() {
       await acceptInvitation.mutateAsync(invitationId)
       // After accepting, set the new org as active and redirect to dashboard
       await organization.setActive({ organizationId: inviteData.organization.id })
+      resetActiveOrganizationData(queryClient)
       navigate({ to: '/$orgSlug', params: { orgSlug: inviteData.organization.slug } })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to accept invitation')

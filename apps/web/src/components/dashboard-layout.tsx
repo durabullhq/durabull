@@ -105,7 +105,7 @@ export function DashboardLayout() {
 
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <AppTopBar onOpenMobileNav={() => setMobileNavOpen(true)} />
-            <div className="min-h-0 flex-1 overflow-auto">
+            <div className="min-h-0 flex-1 overflow-auto has-[[data-stable-scrollbar]]:[scrollbar-gutter:stable]">
               <div className="h-full p-4 md:p-5">
                 <Outlet />
               </div>

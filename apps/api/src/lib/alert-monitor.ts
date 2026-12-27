@@ -41,14 +41,28 @@ import {
   type NotificationChannel,
   processAlertDeliveries,
 } from './alert-notifier'
-import { confirmWithEvents, createScanBudget, readQueueSnapshot } from './alert-queue-sample'
+import {
+  confirmWithEvents,
+  createScanBudget,
+  describeRefusal,
+  readQueueSnapshot,
+} from './alert-queue-sample'
+import { isRuleApplicableToQueue, REFUSALS_CURSOR_SCOPE, RefusalLog } from './alert-refusals'
 import {
   finalizePendingAlertRuleDeletion,
   syncLinearIssuesForResolvedEvents,
 } from './alert-resolution'
+import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
+import { compactSignals, planAnnouncement, restoreQueueSignals } from './alert-signals'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
 import { isPageMissing, PagerDutyJobPages } from './pagerduty/pages'
+import {
+  isQueueHistoryDue,
+  isQueueHistoryEnabled,
+  type QueueHistoryProbe,
+  sampleQueueHistory,
+} from './queue-history-sampler'
 import { getQueue, getRedis, RedisUnavailableError } from './redis'
 import {
   buildRedisHealthSnapshot,
@@ -64,12 +78,14 @@ import {
 } from './redis-health-history'
 import { forgetOldScans, settleFailedJob, withoutSettledJobs } from './settled-failed-jobs'
 import { syncSlackAlertMessages } from './slack/alerts'
+import { storableText } from './storable-text'
 
 const DEFAULT_DELIVERY_SWEEP_INTERVAL_MS = 15_000
 const MAX_STARTUP_JITTER_MS = 30_000
 const CONNECTION_TIMEOUT_MS = 30_000
 const REDIS_INFO_TIMEOUT_MS = 20_000
 const MAX_CONCURRENT_CONNECTIONS = 3
+const MAX_FAILURES_IN_A_ROW = 10
 const MAX_CONCURRENT_QUEUES = 5
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 const EVENT_RETENTION_DAYS = 90
@@ -188,6 +204,7 @@ function restoreQueueSnapshot(value: unknown): QueueSnapshot | null {
     failedMetrics: failedMetrics as unknown as QueueSnapshot['failedMetrics'],
     completedMetrics: completedMetrics as unknown as QueueSnapshot['completedMetrics'],
     history: restoreHistory(source.history) ?? undefined,
+    signals: restoreQueueSignals(source.signals),
   }
 }
 
@@ -257,23 +274,31 @@ function getUniqueQueueNames(rules: AlertRule[], discoveredQueueNames: string[])
   return Array.from(queueNames)
 }
 
-function isRuleApplicableToQueue(rule: AlertRule, queueName: string): boolean {
-  if (rule.queueFilterMode === 'include') {
-    const included = Array.isArray(rule.filterQueueNames) ? rule.filterQueueNames : []
-    if (included.length > 0) return included.includes(queueName)
-    return rule.queueName === queueName
-  }
+const QUEUE_IS_GONE: AlertEvaluation = {
+  triggered: false,
+  available: true,
+  summary: '',
+  context: {},
+}
 
-  if (rule.queueFilterMode === 'exclude') {
-    const excluded = Array.isArray(rule.filterQueueNames) ? rule.filterQueueNames : []
-    return !excluded.includes(queueName)
+/**
+ * BullMQ keeps the `meta` key as long as the queue is there, also when it is empty. Ask before
+ * `getQueue`, which writes that key and so brings a deleted queue back.
+ */
+async function queueExists(connection: RedisConnection, queueName: string): Promise<boolean> {
+  const redis = await getRedis(
+    connection.id,
+    connection.url,
+    undefined,
+    toRedisConnectionOptions(connection.allowSelfSignedCerts)
+  )
+  try {
+    return (await redis.exists(`${connection.prefix}:${queueName}:meta`)) > 0
+  } catch (error) {
+    // Not allowed to ask, so go on as if it were there.
+    if (describeRefusal(error)) return true
+    throw error
   }
-
-  if (rule.queueName !== null) {
-    return rule.queueName === queueName
-  }
-
-  return true
 }
 
 async function loadDiscoveredQueueNames(connectionId: string): Promise<string[]> {
@@ -300,6 +325,8 @@ function describeMonitorError(error: unknown): unknown {
   return error instanceof RedisUnavailableError ? error.message : error
 }
 
+class TimeoutError extends Error {}
+
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -308,7 +335,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
       promise,
       new Promise<T>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
+          () => reject(new TimeoutError(`${label} timed out after ${timeoutMs}ms`)),
           timeoutMs
         )
       }),
@@ -322,19 +349,20 @@ export function startAlertMonitor(): void {
   if (isRunning) return
   const alertsEnabled = isAlertMonitorEnabled()
   const redisHealthHistoryEnabled = isRedisHealthHistoryEnabled()
+  const queueHistoryEnabled = isQueueHistoryEnabled()
 
   isRunning = true
   const pollIntervalMs = getPollIntervalMs()
   const deliverySweepIntervalMs = getDeliverySweepIntervalMs()
   const jitter = Math.floor(Math.random() * MAX_STARTUP_JITTER_MS)
   console.log(
-    `[alert-monitor] Starting in ${(jitter / 1000).toFixed(0)}s, poll interval ${Math.round(pollIntervalMs / 1000)}s, alerts ${alertsEnabled ? 'enabled' : 'disabled'}, Redis health history ${redisHealthHistoryEnabled ? `enabled (${getRedisHealthRetentionDays()}d retention)` : 'disabled'}`
+    `[alert-monitor] Starting in ${(jitter / 1000).toFixed(0)}s, poll interval ${Math.round(pollIntervalMs / 1000)}s, alerts ${alertsEnabled ? 'enabled' : 'disabled'}, Redis health history ${redisHealthHistoryEnabled ? `enabled (${getRedisHealthRetentionDays()}d retention)` : 'disabled'}, queue history ${queueHistoryEnabled ? 'enabled' : 'disabled'}`
   )
 
   startupTimer = setTimeout(() => {
     void trackBackgroundTask(runCleanup)
     cleanupTimer = setInterval(() => void trackBackgroundTask(runCleanup), CLEANUP_INTERVAL_MS)
-    if (alertsEnabled || redisHealthHistoryEnabled) {
+    if (alertsEnabled || redisHealthHistoryEnabled || queueHistoryEnabled) {
       void trackBackgroundTask(runPollCycle)
       pollTimer = setInterval(() => void trackBackgroundTask(runPollCycle), pollIntervalMs)
     }
@@ -409,10 +437,11 @@ async function runPollCycle(): Promise<void> {
     // resume automatically on the first poll after the timestamp passes.
     const evaluateAlerts = isAlertMonitorEnabled()
     const collectRedisHealth = isRedisHealthHistoryEnabled()
+    const collectQueueHistory = isQueueHistoryEnabled()
     const filterEnvConnections = evaluateAlerts && shouldUseEnvConnections()
     const [rules, allConnections, suspended] = await Promise.all([
       evaluateAlerts ? alertRuleRepository.findAllActive() : Promise.resolve([]),
-      collectRedisHealth || filterEnvConnections
+      collectRedisHealth || collectQueueHistory || filterEnvConnections
         ? redisConnectionRepository.findAllIdsUnsafe()
         : Promise.resolve([]),
       loadBillingSuspensions(),
@@ -432,8 +461,9 @@ async function runPollCycle(): Promise<void> {
       existing.push(rule)
       rulesByConnection.set(rule.connectionId, existing)
     }
-    if (collectRedisHealth) {
+    if (collectRedisHealth || collectQueueHistory) {
       for (const connectionId of connections) {
+        if (!collectRedisHealth && !isQueueHistoryDue(connectionId)) continue
         if (!rulesByConnection.has(connectionId)) rulesByConnection.set(connectionId, [])
       }
     }
@@ -443,9 +473,16 @@ async function runPollCycle(): Promise<void> {
       MAX_CONCURRENT_CONNECTIONS,
       async ([connectionId, connectionRules]) => {
         if (!mayContinueBackgroundWork()) return
-        await runConnectionPollOnce(connectionId, () =>
-          processConnection(connectionId, connectionRules, { collectRedisHealth })
-        )
+        await runConnectionPollOnce(connectionId, async () => {
+          const queueHistory: QueueHistoryProbe | undefined = isQueueHistoryDue(connectionId)
+            ? {}
+            : undefined
+          await processConnection(connectionId, connectionRules, {
+            collectRedisHealth,
+            queueHistory,
+          })
+          if (queueHistory) await sampleQueueHistory(queueHistory)
+        })
       }
     )
   } catch (error) {
@@ -616,7 +653,7 @@ async function markDeliveryFailedForRetry(delivery: AlertDelivery, error: string
 async function processConnection(
   connectionId: string,
   rules: AlertRule[],
-  options: { collectRedisHealth?: boolean } = {}
+  options: { collectRedisHealth?: boolean; queueHistory?: QueueHistoryProbe } = {}
 ): Promise<void> {
   try {
     // findByIdUnsafe bypasses org-scoping because this internal worker monitors
@@ -625,6 +662,7 @@ async function processConnection(
     const connection = await redisConnectionRepository.findByIdUnsafe(connectionId)
     // Disabled connections get no background polling or alert evaluation.
     if (!connection || !connection.enabled) return
+    if (options.queueHistory) options.queueHistory.connection = connection
 
     const cursors = await alertCheckCursorRepository.findByConnection(connectionId)
     const cursorMap = new Map(cursors.map((cursor) => [cursor.queueName, cursor]))
@@ -651,6 +689,7 @@ async function processConnection(
         // The queues below keep one client open anyway; a second connection would only cost.
         shareClient: queueRules.length > 0,
         activeScopes,
+        queueHistory: options.queueHistory,
       })
     }
 
@@ -658,6 +697,19 @@ async function processConnection(
 
     const discoveredQueueNames = await loadDiscoveredQueueNames(connectionId)
     const queueNames = getUniqueQueueNames(queueRules, discoveredQueueNames)
+    // Rules for all queues lose sight of a queue that is deleted. Its incidents must still end.
+    const watched = new Set(queueNames)
+    const undiscovered = new Set<string>()
+    const rulesById = new Map(queueRules.map((rule) => [rule.id, rule]))
+    for (const scope of activeScopes.keys()) {
+      const separator = scope.indexOf(':')
+      const rule = rulesById.get(scope.slice(0, separator))
+      const queueName = scope.slice(separator + 1)
+      if (rule && !watched.has(queueName) && isRuleApplicableToQueue(rule, queueName)) {
+        undiscovered.add(queueName)
+      }
+    }
+    queueNames.push(...undiscovered)
     if (queueNames.length === 0) return
 
     const source = historySource(connection)
@@ -671,12 +723,32 @@ async function processConnection(
       lastScanAt(objectValue(cursorMap.get(queueName)?.lastMetricsSnapshot)?.history)
     queueNames.sort((a, b) => scannedAt(a) - scannedAt(b))
 
+    const scheduleRuleIds = queueRules
+      .filter((rule) => rule.type === 'schedule_missed')
+      .map((rule) => rule.id)
+    const lastAnnouncements =
+      activeScopes.size > 0
+        ? await alertEventRepository.findActiveAnnouncements(scheduleRuleIds)
+        : new Map<string, unknown>()
+
     const quietObservations: QuietObservation[] = []
     const pagerDutyPages = new PagerDutyJobPages()
     const scanBudget = createScanBudget()
+    const workerNames = createWorkerNames()
     const announcements = new AnnouncementLimit()
+    const refusals = new RefusalLog()
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
+      refusals.start(queueName)
+      if (undiscovered.has(queueName) && !(await queueExists(connection, queueName))) {
+        for (const rule of queueRules) {
+          if (!activeScopes.has(`${rule.id}:${queueName}`)) continue
+          await processAlertEvaluation(rule, queueName, QUEUE_IS_GONE, connection)
+        }
+        refusals.clear(queueName)
+        return
+      }
+
       const queue = await getQueue(
         connectionId,
         connection.url,
@@ -750,10 +822,29 @@ async function processConnection(
       const replayableRules = applicableRules.filter((rule) => rule.type !== 'job_failed')
       const plan = planHistory(replayableRules)
       const previous = restoreHistory(objectValue(cursorRow?.lastMetricsSnapshot)?.history)
-      const sampled = await readQueueSnapshot(queue, queueName, connection.name, {
+      let sampled = await readQueueSnapshot(queue, queueName, connection.name, {
         plan,
         newestFailure: previous?.newestFailure ?? null,
+      }).catch((error) => {
+        const reason = describeRefusal(error)
+        if (reason) refusals.add({ queueName, reason, isTotal: true })
+        throw error
       })
+      if (plan.signals) {
+        const open = replayableRules.flatMap(
+          (rule) => lastAnnouncements.get(`${rule.id}:${queueName}`) ?? []
+        )
+        const read = await readQueueSignals(queue, plan.signals, workerNames, {
+          follow: open.flatMap(followedSchedules),
+          followsAll: open.length > 0 && open.every(followsAllSchedules),
+          stopped: open.flatMap(stoppedSchedules),
+        })
+        if (read.signalsError?.isRefused) {
+          refusals.add({ queueName, reason: read.signalsError.reason, isTotal: false })
+        }
+        sampled = { ...sampled, ...read }
+      }
+      if (!sampled.signalsError) refusals.clear(queueName)
       // Counter deltas must use the time the values were actually observed,
       // not the start of a potentially slow Redis round trip.
       const capturedAt = new Date()
@@ -780,6 +871,13 @@ async function processConnection(
       }
       const storedHistory = snapshot.history && serializeHistory(snapshot.history)
 
+      for (const rule of replayableRules) {
+        const scope = `${rule.id}:${queueName}`
+        if (!lastAnnouncements.has(scope)) continue
+        const evaluation = evaluateRule(rule, snapshot, cursor, capturedAt)
+        // Another schedule missed its run, so the open incident is not the whole story any more.
+        if (hasNews(rule, evaluation, lastAnnouncements.get(scope))) activeScopes.set(scope, false)
+      }
       const isQuiet = replayableRules.every((rule) =>
         isUneventful(
           rule,
@@ -814,6 +912,7 @@ async function processConnection(
           failedMetrics: snapshot.failedMetrics,
           completedMetrics: snapshot.completedMetrics,
           history: storedHistory,
+          signals: snapshot.signals && compactSignals(snapshot.signals),
           evaluationApplied: false,
           evaluationBaseline,
           applicableRuleRevisions: capturedRuleRevisions(replayableRules),
@@ -874,6 +973,11 @@ async function processConnection(
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
       await finishPagerDutyPages(pagerDutyPages, connection)
+      await refusals.store(
+        connectionId,
+        queueNames,
+        cursorMap.get(REFUSALS_CURSOR_SCOPE)?.lastMetricsSnapshot
+      )
       if (mayContinueBackgroundWork()) {
         await announcements.sendSummaries(connection, markLegacyNotificationSentIfComplete)
       }
@@ -891,6 +995,7 @@ async function processRedisHealthRules(
     persistHistory?: boolean
     shareClient?: boolean
     activeScopes?: Map<string, boolean>
+    queueHistory?: QueueHistoryProbe
   } = {}
 ): Promise<void> {
   try {
@@ -956,8 +1061,15 @@ async function processRedisHealthRules(
       connection.name,
       toRedisConnectionOptions(connection.allowSelfSignedCerts),
       { cache: options.shareClient === true }
-    )
+    ).catch((error) => {
+      if (options.queueHistory) options.queueHistory.unreachable = true
+      throw error
+    })
     const observationToken = randomUUID()
+    if (options.queueHistory) {
+      options.queueHistory.redis = redis
+      options.queueHistory.shared = options.shareClient === true
+    }
     let info: string
     try {
       info = await withTimeout(
@@ -965,11 +1077,18 @@ async function processRedisHealthRules(
         REDIS_INFO_TIMEOUT_MS,
         `Redis INFO for ${connection.id}`
       )
+    } catch (error) {
+      // Any other answer, such as a forbidden INFO, still leaves queues to be sampled.
+      if (options.queueHistory && error instanceof TimeoutError) {
+        options.queueHistory.unreachable = true
+      }
+      throw error
     } finally {
       // History collection is enabled by default for every connection. A
       // caller-owned probe prevents that from retaining one socket forever
       // per tenant connection and bounds live probes by monitor concurrency.
-      if (!options.shareClient) redis.disconnect?.(false)
+      // A due queue history sample still needs it and closes it afterwards.
+      if (!options.shareClient && !options.queueHistory) redis.disconnect?.(false)
     }
     // INFO counters represent the completed response. Timestamping here keeps
     // CPU/eviction/rejection rates accurate even when Redis responds slowly.
@@ -1118,6 +1237,11 @@ async function processAlertEvaluation(
   // Preserve an open incident until a later sample can actually evaluate it.
   if (evaluation.available === false) return
 
+  const latestEvaluation =
+    capturedAt && cursorScope && observationToken
+      ? { connectionId: rule.connectionId, queueName: cursorScope, capturedAt, observationToken }
+      : undefined
+
   if (!evaluation.triggered) {
     const activeEvent = await alertEventRepository.findActiveFiring(rule.id, eventScope)
     if (activeEvent) {
@@ -1125,14 +1249,8 @@ async function processAlertEvaluation(
         activeEvent.id,
         rule.organizationId,
         rule,
-        capturedAt && cursorScope && observationToken
-          ? {
-              connectionId: rule.connectionId,
-              queueName: cursorScope,
-              capturedAt,
-              observationToken,
-            }
-          : undefined
+        latestEvaluation,
+        evaluation === QUEUE_IS_GONE ? 'queue_not_found' : undefined
       )
       // Resolution atomically enqueues external cleanup. The bounded recovery
       // worker owns network I/O so polling cannot stall on provider outages.
@@ -1141,7 +1259,17 @@ async function processAlertEvaluation(
   }
 
   const activeEvent = await alertEventRepository.findActiveFiring(rule.id, eventScope)
-  if (activeEvent) {
+  if (activeEvent && hasNews(rule, evaluation, announcementOf(activeEvent))) {
+    // If the process stops before the new incident is stored, the repeated evaluation creates it.
+    const { event } = await alertEventRepository.resolveActiveIfRuleCurrent(
+      activeEvent.id,
+      rule.organizationId,
+      rule,
+      latestEvaluation,
+      'replaced'
+    )
+    if (!event) return
+  } else if (activeEvent) {
     await announceOpenIncident(activeEvent, rule, connection, announcements)
     return
   }
@@ -1151,7 +1279,16 @@ async function processAlertEvaluation(
   const recentEvent = await alertEventRepository.findMostRecentFiredForRule(rule.id, eventScope)
   const recentMetric = redisHealthMetricFromContext(recentEvent?.context)
   const evaluatedMetric = redisHealthMetricFromContext(evaluation.context)
+  const plan =
+    evaluation.missed &&
+    planAnnouncement(
+      evaluation.missed,
+      announcementOf(recentEvent),
+      Date.now(),
+      rule.cooldownMinutes * 60_000
+    )
   const cooldownApplies =
+    !plan?.isNews &&
     !wasInvalidatedByRuleChange(recentEvent?.context) &&
     (rule.type !== 'redis_health' ||
       (recentMetric !== null && evaluatedMetric !== null && recentMetric === evaluatedMetric))
@@ -1175,15 +1312,7 @@ async function processAlertEvaluation(
         },
         {
           expectedRule: rule,
-          latestEvaluation:
-            capturedAt && cursorScope && observationToken
-              ? {
-                  connectionId: rule.connectionId,
-                  queueName: cursorScope,
-                  capturedAt,
-                  observationToken,
-                }
-              : undefined,
+          latestEvaluation,
         }
       )
       console.log(`[alert-monitor] Suppressed alert for rule "${rule.name}" on ${eventScope}`)
@@ -1199,20 +1328,14 @@ async function processAlertEvaluation(
       queueName: eventScope,
       type: rule.type,
       summary: evaluation.summary,
-      context: evaluation.context,
+      context: plan
+        ? { ...evaluation.context, announcement: plan.announcement }
+        : evaluation.context,
       firedAt: new Date(),
     },
     {
       expectedRule: rule,
-      latestEvaluation:
-        capturedAt && cursorScope && observationToken
-          ? {
-              connectionId: rule.connectionId,
-              queueName: cursorScope,
-              capturedAt,
-              observationToken,
-            }
-          : undefined,
+      latestEvaluation,
     }
   )
 
@@ -1234,6 +1357,29 @@ async function processAlertEvaluation(
   } catch (error) {
     console.error('[alert-monitor] Notification dispatch failed:', error)
   }
+}
+
+const announcementOf = (event: Pick<AlertEvent, 'context'> | null): unknown =>
+  objectValue(event?.context)?.announcement
+
+function followedSchedules(announcement: unknown): string[] {
+  const follow = objectValue(announcement)?.follow
+  return Array.isArray(follow) ? follow.filter((id) => typeof id === 'string') : []
+}
+
+function stoppedSchedules(announcement: unknown): string[] {
+  const stopped = objectValue(announcement)?.stopped
+  return Array.isArray(stopped) ? stopped.filter((entry) => typeof entry === 'string') : []
+}
+
+const followsAllSchedules = (announcement: unknown): boolean =>
+  followedSchedules(announcement).length > 0 && objectValue(announcement)?.followsSome !== true
+
+function hasNews(rule: AlertRule, evaluation: AlertEvaluation, last: unknown): boolean {
+  return (
+    evaluation.missed !== undefined &&
+    planAnnouncement(evaluation.missed, last, Date.now(), rule.cooldownMinutes * 60_000).isNews
+  )
 }
 
 /** Sends what is missing for an incident that an earlier evaluation opened. */
@@ -1324,7 +1470,7 @@ async function scanFailedJobsAndMaybeAlert(
     Math.max(1, requestedMax)
   )
 
-  const toDedupeKey = (jobId: string) => `job:${connection.id}:${queueName}:${jobId}`
+  const toDedupeKey = (jobId: string) => `job:${connection.id}:${queueName}:${storableText(jobId)}`
   const jobIds = await queue.getRanges(['failed'], 0, maxIssuesPerPoll - 1, false)
   const openJobIds = await withoutSettledJobs(rule, queueName, jobIds, {
     toDedupeKey,
@@ -1454,10 +1600,13 @@ function normalizeFailedJob(rawJob: unknown): {
         : null
 
   return {
-    id: typeof source.id === 'string' || typeof source.id === 'number' ? String(source.id) : null,
-    name: typeof source.name === 'string' ? source.name : null,
+    id:
+      typeof source.id === 'string' || typeof source.id === 'number'
+        ? storableText(String(source.id))
+        : null,
+    name: typeof source.name === 'string' ? storableText(source.name) : null,
     failedReason:
-      typeof source.failedReason === 'string' ? source.failedReason.slice(0, 500) : null,
+      typeof source.failedReason === 'string' ? storableText(source.failedReason, 500) : null,
     attemptsMade: typeof source.attemptsMade === 'number' ? source.attemptsMade : null,
     attempts: typeof opts.attempts === 'number' ? opts.attempts : null,
     failedAt: failedAtMs ? new Date(failedAtMs).toISOString() : null,
@@ -1536,10 +1685,15 @@ async function autoResolveCompletedJobEvents(
   if (!connection) return []
 
   const resolved: AlertEvent[] = []
+  const existing = new Map<string, boolean>()
   for (const event of events) {
     if (!mayContinueBackgroundWork()) break
     const jobId = getEventJobId(event.context)
     if (!jobId) continue
+
+    const exists = existing.get(event.queueName) ?? (await queueExists(connection, event.queueName))
+    existing.set(event.queueName, exists)
+    if (!exists) continue
 
     const queue = await getQueue(
       connectionId,
@@ -1653,19 +1807,30 @@ async function processWithConcurrency<T>(
   if (items.length === 0) return
 
   const queue = [...items]
+  let failure: { reason: unknown } | undefined
+  let failuresInARow = 0
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (queue.length > 0) {
       const item = queue.shift()
       if (!item) return
-      await worker(item)
+      try {
+        await worker(item)
+        failuresInARow = 0
+      } catch (reason) {
+        failure ??= { reason }
+        failuresInARow += 1
+        // One bad item must not hold up the others. If everything fails, trying the rest is no use.
+        if (reason instanceof RedisUnavailableError || failuresInARow >= MAX_FAILURES_IN_A_ROW) {
+          queue.length = 0
+        }
+      }
     }
   })
 
   // Keep ownership of the cycle until every sibling worker settles, even if
   // one fails; releasing it early can overlap a later cycle with live siblings.
-  const results = await Promise.allSettled(workers)
-  const failure = results.find((result) => result.status === 'rejected')
-  if (failure?.status === 'rejected') throw failure.reason
+  await Promise.all(workers)
+  if (failure) throw failure.reason
 }
 
 export const __alertMonitorTestUtils = {

@@ -9,6 +9,18 @@ import {
   type QueueHistory,
 } from './alert-history'
 import {
+  backlogConfigSchema,
+  evaluateBacklog,
+  evaluateScheduleMissed,
+  evaluateWorkersMissing,
+  type MissedRuns,
+  planSignals,
+  type QueueSignals,
+  type SignalsError,
+  scheduleMissedConfigSchema,
+  workersMissingConfigSchema,
+} from './alert-signals'
+import {
   type RedisHealthConfig,
   type RedisHealthMetric,
   type RedisHealthSnapshot,
@@ -23,6 +35,8 @@ export interface AlertEvaluation {
   /** Waiting does not make it available: the queue or its workers have to be set up differently. */
   needsSetup?: boolean
   context: Record<string, unknown>
+  /** Set by missed schedules, for `planAnnouncement`. Not stored. */
+  missed?: MissedRuns
 }
 
 export interface QueueSnapshot {
@@ -42,6 +56,9 @@ export interface QueueSnapshot {
   eventsError?: string
   /** What earlier polls add to this one. Without it, only the cursor's totals are known. */
   history?: QueueHistory
+  /** Only read for the rules in `alert-signals.ts`; null if Redis did not answer. */
+  signals?: QueueSignals | null
+  signalsError?: SignalsError
 }
 
 /** BullMQ's metrics of one kind; all zero and empty unless the workers collect them. */
@@ -211,7 +228,8 @@ const NO_PLAN: HistoryPlan = { failureMinutes: 0, countCompletions: false, track
 
 /** What has to be remembered about a queue for these rules. */
 export function planHistory(rules: AlertRule[]): HistoryPlan {
-  const plan = { ...NO_PLAN }
+  const signals = planSignals(rules)
+  const plan: HistoryPlan = signals ? { ...NO_PLAN, signals } : { ...NO_PLAN }
   for (const rule of rules) {
     if (rule.type === 'queue_stalled') plan.trackWork = true
     if (rule.type !== 'failure_threshold' && rule.type !== 'failure_rate') continue
@@ -233,7 +251,7 @@ const effectiveWindow = (minutes: number) => Math.min(minutes, MAX_WINDOW_MINUTE
  * So does the oldest point: after a silence longer than `maxDataPoints`, BullMQ stores all jobs from
  * before it there, however old they are.
  */
-function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
+export function countMetrics(series: MetricSeries, now: number, windowMinutes: number) {
   const minuteOf = (time: number) => Math.floor(time / MINUTE_MS)
   const first = minuteOf(now - windowMinutes * MINUTE_MS)
   if (!series.prevTS) return { count: 0, atMost: 0, active: false, covered: false }
@@ -480,11 +498,12 @@ export function evaluateQueueStalled(
   const stillFor = work === null || work === 'idle' ? 0 : now - work.since
   const overdue = stillFor >= windowMs
   const { scan } = history
-  // Without any events, metrics have to do. They moved `since` on with every finished job.
+  // Metrics have to do if there are no events, or if new jobs pushed the older ones out of the
+  // stream. They moved `since` on with every finished job.
   const confirmed =
     scan !== null &&
     scan.to === now &&
-    (scan.from <= now - windowMs || (scan.empty && hasMetrics(snapshot, now)))
+    (scan.from <= now - windowMs || ((scan.empty || scan.trimmed) && hasMetrics(snapshot, now)))
   const triggered = overdue && confirmed
   const available = work === 'idle' || (overdue ? confirmed : work?.known === true)
   const needsSetup = !available && overdue && isBlind(history, snapshot, now)
@@ -575,6 +594,15 @@ export function windowToConfirm(
   return null
 }
 
+function invalidConfig(rule: AlertRule, error: z.ZodError): AlertEvaluation {
+  return {
+    triggered: false,
+    available: false,
+    summary: `Invalid config for rule ${rule.id}: ${error.message}`,
+    context: {},
+  }
+}
+
 export function evaluateRule(
   rule: AlertRule,
   snapshot: QueueSnapshot,
@@ -586,39 +614,33 @@ export function evaluateRule(
   switch (rule.type) {
     case 'failure_threshold': {
       const parsed = failureThresholdConfigSchema.safeParse(config)
-      if (!parsed.success) {
-        return {
-          triggered: false,
-          available: false,
-          summary: `Invalid config for rule ${rule.id}: ${parsed.error.message}`,
-          context: {},
-        }
-      }
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
       return evaluateFailureThreshold(parsed.data, snapshot, cursor, capturedAt)
     }
     case 'failure_rate': {
       const parsed = failureRateConfigSchema.safeParse(config)
-      if (!parsed.success) {
-        return {
-          triggered: false,
-          available: false,
-          summary: `Invalid config for rule ${rule.id}: ${parsed.error.message}`,
-          context: {},
-        }
-      }
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
       return evaluateFailureRate(parsed.data, snapshot, cursor, capturedAt)
     }
     case 'queue_stalled': {
       const parsed = queueStalledConfigSchema.safeParse(config)
-      if (!parsed.success) {
-        return {
-          triggered: false,
-          available: false,
-          summary: `Invalid config for rule ${rule.id}: ${parsed.error.message}`,
-          context: {},
-        }
-      }
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
       return evaluateQueueStalled(parsed.data, snapshot, cursor, capturedAt)
+    }
+    case 'workers_missing': {
+      const parsed = workersMissingConfigSchema.safeParse(config)
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
+      return evaluateWorkersMissing(parsed.data, snapshot, capturedAt.getTime())
+    }
+    case 'backlog': {
+      const parsed = backlogConfigSchema.safeParse(config)
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
+      return evaluateBacklog(parsed.data, snapshot, capturedAt.getTime())
+    }
+    case 'schedule_missed': {
+      const parsed = scheduleMissedConfigSchema.safeParse(config)
+      if (!parsed.success) return invalidConfig(rule, parsed.error)
+      return evaluateScheduleMissed(parsed.data, snapshot, capturedAt.getTime())
     }
     case 'job_failed':
       return {

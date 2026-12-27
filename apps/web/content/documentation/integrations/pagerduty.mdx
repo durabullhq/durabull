@@ -24,7 +24,8 @@ In Durabull:
 2. Paste the integration key and choose the **Service region**. Choose EU if your PagerDuty address
    ends in `.eu.pagerduty.com`, otherwise US.
 3. Use **Test**. It opens a low-severity incident and closes it right away. Depending on the
-   service's urgency settings, PagerDuty may still notify someone.
+   service's urgency settings, PagerDuty may still notify someone. Durabull only learns that PagerDuty
+   accepted the test, so check that the incident appeared on the right service.
 4. Select the destination in your alert rules under **Saved destinations**.
 
 Self-hosted instances need `DURABULL_SECRET_ENCRYPTION_KEY` to store the key, and outbound HTTPS to
@@ -39,8 +40,8 @@ resolved, that is a new incident with a new key.
 
 | Alert condition | PagerDuty severity |
 | --- | --- |
-| Redis health, queue stalled | `critical` |
-| Failure threshold, failure rate, failed job | `error` |
+| Redis health, queue stalled, workers missing | `critical` |
+| Failure threshold, failure rate, failed job, backlog, scheduled job missed | `error` |
 | Test | `info` |
 
 ### Failed-job rules
@@ -73,6 +74,9 @@ Durabull closes the PagerDuty incident whenever its own incident is resolved: by
 or because the rule was edited, disabled or deleted. This also works after the destination was
 changed or removed, or your plan no longer includes PagerDuty, because Durabull uses the key the
 incident was opened with.
+
+Deleting an organization deletes its alerts at once and closes nothing in PagerDuty. Resolve open
+incidents first.
 
 Acknowledging or resolving in PagerDuty does not change the incident in Durabull. An alert rule that
 is paused by a plan limit is not evaluated, so its open incidents stay open until you resolve them.

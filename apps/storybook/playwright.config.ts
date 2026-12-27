@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test'
 export default defineConfig({
   testDir: './tests',
-  testMatch: 'catalog.spec.ts',
+  testMatch: ['catalog.spec.ts', 'late-offer.spec.ts', 'suggested-alerts.spec.ts'],
   timeout: 30000,
   fullyParallel: true,
   workers: 4,

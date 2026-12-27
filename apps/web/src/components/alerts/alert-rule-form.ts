@@ -3,8 +3,10 @@ import type {
   AlertRuleMutationInput,
   AlertRuleRecord,
   AlertRuleType,
+  EditableAlertRule,
   QueueFilterMode,
 } from '@/hooks/use-alerts'
+import { formatNumber } from '@/lib/utils'
 
 const emailSchema = z.string().email()
 
@@ -114,11 +116,21 @@ export interface AlertRuleDraft {
   failureRateMinSample: string
   stalledMinutes: string
   jobFailedMaxIssuesPerPoll: string
+  workersMissingMinWorkers: string
+  workersMissingMinutes: string
+  workersMissingOnlyWhenWaiting: boolean
+  backlogMinWaiting: string
+  backlogMinutes: string
+  scheduleMissedGraceMinutes: string
   redisHealthMetric: RedisHealthMetric
   redisHealthThreshold: string
 }
 
-export function createAlertRuleDraft(rule?: AlertRuleRecord | null): AlertRuleDraft {
+export function isEditableRule(rule: AlertRuleRecord): rule is EditableAlertRule {
+  return rule.type !== 'unknown'
+}
+
+export function createAlertRuleDraft(rule?: EditableAlertRule | null): AlertRuleDraft {
   const config = (rule?.config ?? {}) as Record<string, unknown>
 
   let queueFilterMode: QueueFilterMode = 'include'
@@ -151,12 +163,18 @@ export function createAlertRuleDraft(rule?: AlertRuleRecord | null): AlertRuleDr
     failureRateMinSample: stringifyNumber(config.minSample, 100),
     stalledMinutes: stringifyNumber(config.stalledMinutes, 10),
     jobFailedMaxIssuesPerPoll: stringifyNumber(config.maxIssuesPerPoll, 100),
+    workersMissingMinWorkers: stringifyNumber(config.minWorkers, 1),
+    workersMissingMinutes: stringifyNumber(config.missingMinutes, 5),
+    workersMissingOnlyWhenWaiting: config.onlyWhenWaiting !== false,
+    backlogMinWaiting: stringifyNumber(config.minWaiting, 1000),
+    backlogMinutes: stringifyNumber(config.backlogMinutes, 10),
+    scheduleMissedGraceMinutes: stringifyNumber(config.graceMinutes, 10),
     redisHealthMetric: isRedisHealthMetric(config.metric) ? config.metric : 'memory_usage_percent',
     redisHealthThreshold: stringifyNumber(config.threshold, 80),
   }
 }
 
-function extractNotificationRoutes(rule?: AlertRuleRecord | null): NotificationRouteDraft[] {
+function extractNotificationRoutes(rule?: EditableAlertRule | null): NotificationRouteDraft[] {
   if (!rule?.notificationChannels || !Array.isArray(rule.notificationChannels)) {
     return [createNotificationRouteDraft()]
   }
@@ -306,6 +324,11 @@ export type AlertRuleDraftField =
   | 'failureRateMinSample'
   | 'stalledMinutes'
   | 'jobFailedMaxIssuesPerPoll'
+  | 'workersMissingMinWorkers'
+  | 'workersMissingMinutes'
+  | 'backlogMinWaiting'
+  | 'backlogMinutes'
+  | 'scheduleMissedGraceMinutes'
   | 'redisHealthThreshold'
   | 'routes'
   | `route:${string}`
@@ -483,6 +506,47 @@ export function validateAlertRuleDraftFields(
         setError(
           'jobFailedMaxIssuesPerPoll',
           'Max Linear issues per poll must be a whole number between 1 and 500.'
+        )
+      }
+      break
+    }
+    case 'workers_missing': {
+      const minWorkers = parseWholeNumber(draft.workersMissingMinWorkers)
+      const minutes = parseWholeNumber(draft.workersMissingMinutes)
+      if (!minWorkers || minWorkers > 1000) {
+        setError(
+          'workersMissingMinWorkers',
+          'Expected workers must be a whole number between 1 and 1000.'
+        )
+      }
+      if (!minutes || minutes > 1440) {
+        setError(
+          'workersMissingMinutes',
+          'Missing time must be a whole number between 1 and 1440 minutes.'
+        )
+      }
+      break
+    }
+    case 'backlog': {
+      const minWaiting = parseWholeNumber(draft.backlogMinWaiting)
+      const minutes = parseWholeNumber(draft.backlogMinutes)
+      if (!minWaiting || minWaiting > 10_000_000) {
+        setError('backlogMinWaiting', 'Waiting jobs must be a whole number between 1 and 10000000.')
+      }
+      if (!minutes || minutes > 1440) {
+        setError(
+          'backlogMinutes',
+          'Backlog time must be a whole number between 1 and 1440 minutes.'
+        )
+      }
+      break
+    }
+    case 'schedule_missed': {
+      const graceMinutes = parseWholeNumber(draft.scheduleMissedGraceMinutes)
+      if (!graceMinutes || graceMinutes > 1440) {
+        setError(
+          'scheduleMissedGraceMinutes',
+          'Grace period must be a whole number between 1 and 1440 minutes.'
         )
       }
       break
@@ -687,6 +751,21 @@ function buildAlertRuleConfig(type: AlertRuleType, draft: AlertRuleDraft): Recor
       return {
         maxIssuesPerPoll: parseWholeNumber(draft.jobFailedMaxIssuesPerPoll) ?? 100,
       }
+    case 'workers_missing':
+      return {
+        minWorkers: parseWholeNumber(draft.workersMissingMinWorkers) ?? 1,
+        missingMinutes: parseWholeNumber(draft.workersMissingMinutes) ?? 5,
+        onlyWhenWaiting: draft.workersMissingOnlyWhenWaiting,
+      }
+    case 'backlog':
+      return {
+        minWaiting: parseWholeNumber(draft.backlogMinWaiting) ?? 1000,
+        backlogMinutes: parseWholeNumber(draft.backlogMinutes) ?? 10,
+      }
+    case 'schedule_missed':
+      return {
+        graceMinutes: parseWholeNumber(draft.scheduleMissedGraceMinutes) ?? 10,
+      }
     case 'redis_health':
       return {
         metric: draft.redisHealthMetric,
@@ -729,13 +808,15 @@ export interface SentenceToken {
   label: string
   set: boolean
   invalid?: boolean
-  /** The queues are more than one, for the verb that follows. */
-  plural?: boolean
+  /** Comes before the condition: one queue "has no workers", but "records failures". */
+  verb?: 'has' | 'records'
   targetId: string
 }
 
 function displayValue(value: string): string {
   const trimmed = value.trim()
+  // What is still being typed, such as "1e" or "-", stays as it is.
+  if (/^\d{1,15}$/.test(trimmed)) return formatNumber(Number(trimmed))
   return trimmed ? trimmed : '?'
 }
 
@@ -749,6 +830,14 @@ function buildConditionFragment(draft: AlertRuleDraft): string {
       return `no completions for ${displayValue(draft.stalledMinutes)} min while jobs wait`
     case 'job_failed':
       return 'any job failure (one Linear issue per job)'
+    case 'workers_missing': {
+      const minWorkers = displayValue(draft.workersMissingMinWorkers)
+      return `${minWorkers === '1' ? 'no workers' : `fewer than ${minWorkers} workers`} for ${displayValue(draft.workersMissingMinutes)} min${draft.workersMissingOnlyWhenWaiting ? ' while jobs wait' : ''}`
+    }
+    case 'backlog':
+      return `≥ ${displayValue(draft.backlogMinWaiting)} waiting jobs for ${displayValue(draft.backlogMinutes)} min`
+    case 'schedule_missed':
+      return `a scheduled job that is ${displayValue(draft.scheduleMissedGraceMinutes)} min late`
     case 'redis_health': {
       const metric = REDIS_HEALTH_METRIC_OPTIONS.find(
         (option) => option.value === draft.redisHealthMetric
@@ -765,11 +854,16 @@ const CONDITION_FIELDS: Record<AlertRuleType, AlertRuleDraftField[]> = {
   failure_rate: ['failureRatePercent', 'failureRateWindowMinutes', 'failureRateMinSample'],
   queue_stalled: ['stalledMinutes'],
   job_failed: ['jobFailedMaxIssuesPerPoll'],
+  workers_missing: ['workersMissingMinWorkers', 'workersMissingMinutes'],
+  backlog: ['backlogMinWaiting', 'backlogMinutes'],
+  schedule_missed: ['scheduleMissedGraceMinutes'],
   redis_health: ['redisHealthThreshold'],
 }
 
+const HAS_CONDITION = new Set<AlertRuleType>(['workers_missing', 'backlog', 'schedule_missed'])
+
 /**
- * Pure sentence-model for the builder: "When [queues] records [condition],
+ * Pure sentence-model for the builder: "When [queues] [verb] [condition],
  * notify [routes] — [cooldown]." Pass the org destinations so saved-destination
  * routes read by name instead of by count.
  */
@@ -787,15 +881,15 @@ export function buildSentenceTokens(
   } else if (draft.queueFilterMode === 'exclude') {
     queuesLabel =
       selectedQueueNames.length === 0
-        ? 'all queues'
-        : `all queues except ${selectedQueueNames.length}`
+        ? 'any queue'
+        : `any queue except ${selectedQueueNames.length}`
   } else if (selectedQueueNames.length === 0) {
     queuesLabel = 'choose queues'
     queuesSet = false
   } else if (selectedQueueNames.length <= 2) {
-    queuesLabel = selectedQueueNames.join(', ')
+    queuesLabel = selectedQueueNames.join(' or ')
   } else {
-    queuesLabel = `${selectedQueueNames.length} queues`
+    queuesLabel = `any of ${selectedQueueNames.length} queues`
   }
 
   const conditionInvalid = (CONDITION_FIELDS[draft.type] ?? []).some(
@@ -842,15 +936,13 @@ export function buildSentenceTokens(
       key: 'queues',
       label: queuesLabel,
       set: queuesSet,
-      plural:
-        draft.type !== 'redis_health' &&
-        (draft.queueFilterMode === 'exclude' || selectedQueueNames.length !== 1),
       invalid: queuesSet && errors.queues !== undefined,
       targetId: ALERT_RULE_PANEL_IDS.queues,
     },
     {
       key: 'condition',
       label: buildConditionFragment(draft),
+      verb: HAS_CONDITION.has(draft.type) ? 'has' : 'records',
       set: true,
       invalid: conditionInvalid,
       targetId: ALERT_RULE_PANEL_IDS.condition,
@@ -873,7 +965,15 @@ export function buildSentenceTokens(
 }
 
 export interface AlertRuleTemplate {
-  key: 'failure-spike' | 'error-rate' | 'stalled' | 'redis-memory' | 'linear-triage'
+  key:
+    | 'failure-spike'
+    | 'error-rate'
+    | 'stalled'
+    | 'workers-gone'
+    | 'growing-backlog'
+    | 'missed-schedule'
+    | 'redis-memory'
+    | 'linear-triage'
   name: string
   description: string
   type: AlertRuleType
@@ -921,6 +1021,51 @@ export const ALERT_RULE_TEMPLATES: AlertRuleTemplate[] = [
       ...base,
       type: 'queue_stalled',
       stalledMinutes: '10',
+      cooldownMinutes: '30',
+      queueFilterMode: 'exclude',
+      selectedQueueNames: [],
+    }),
+  },
+  {
+    key: 'workers-gone',
+    name: 'Workers are gone',
+    description: 'Alert when jobs wait and no worker has been connected for 5 minutes.',
+    type: 'workers_missing',
+    apply: (base) => ({
+      ...base,
+      type: 'workers_missing',
+      workersMissingMinWorkers: '1',
+      workersMissingMinutes: '5',
+      workersMissingOnlyWhenWaiting: true,
+      cooldownMinutes: '30',
+      queueFilterMode: 'exclude',
+      selectedQueueNames: [],
+    }),
+  },
+  {
+    key: 'growing-backlog',
+    name: 'Growing backlog',
+    description: 'Alert when at least 1,000 jobs have been waiting for 10 minutes.',
+    type: 'backlog',
+    apply: (base) => ({
+      ...base,
+      type: 'backlog',
+      backlogMinWaiting: '1000',
+      backlogMinutes: '10',
+      cooldownMinutes: '30',
+      queueFilterMode: 'exclude',
+      selectedQueueNames: [],
+    }),
+  },
+  {
+    key: 'missed-schedule',
+    name: 'Missed scheduled job',
+    description: 'Alert when a scheduled job has not started 10 minutes after it was due.',
+    type: 'schedule_missed',
+    apply: (base) => ({
+      ...base,
+      type: 'schedule_missed',
+      scheduleMissedGraceMinutes: '10',
       cooldownMinutes: '30',
       queueFilterMode: 'exclude',
       selectedQueueNames: [],

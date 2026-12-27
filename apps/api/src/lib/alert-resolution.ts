@@ -432,9 +432,13 @@ function buildResolutionComment({
         ? 'Durabull auto-resolved this incident because the alert condition is no longer met.'
         : reason.kind === 'rule_changed'
           ? 'Durabull resolved this incident because its alert rule was disabled, edited, or deleted.'
-          : reason.kind === 'legacy'
-            ? 'This incident was previously resolved in Durabull; its original resolution reason was not recorded.'
-            : 'This incident was marked resolved by an operator in Durabull.'
+          : reason.kind === 'replaced'
+            ? 'Another scheduled job missed its run. A newer incident in Durabull covers all of them.'
+            : reason.kind === 'queue_not_found'
+              ? "Durabull auto-resolved this incident because the queue is no longer found in Redis under this connection's prefix."
+              : reason.kind === 'legacy'
+                ? 'This incident was previously resolved in Durabull; its original resolution reason was not recorded.'
+                : 'This incident was marked resolved by an operator in Durabull.'
 
   const lines = [
     '✅ **Incident resolved in Durabull**',

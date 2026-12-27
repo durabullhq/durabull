@@ -172,6 +172,34 @@ describe.skipIf(!postgresUrl)('alert locks on PostgreSQL', () => {
     expect(covered.filter(({ sentAt }) => sentAt !== null)).toHaveLength(3)
   }, 20_000)
 
+  it('opens a new incident if someone resolves the old one meanwhile', async () => {
+    const { rule, ids } = await setUp()
+    const db = await getDb()
+    const running = await db.transaction(async (person) => {
+      await person
+        .update(alertEvent)
+        .set({ status: 'resolved', resolvedAt: new Date() })
+        .where(sql`${alertEvent.id} = ${ids[0]}`)
+      const creating = alertEventRepository.createOrGetActive(
+        {
+          alertRuleId: rule.id,
+          organizationId: ORG,
+          connectionId,
+          queueName: 'a',
+          type: rule.type,
+          summary: 'again',
+          firedAt: new Date(),
+        },
+        { expectedRule: rule }
+      )
+      await Promise.race([creating, waiting(1)])
+      return { creating }
+    })
+    const { created, event } = await running.creating
+    expect(created).toBe(true)
+    expect(event?.id).not.toBe(ids[0])
+  }, 20_000)
+
   for (const [backgroundName, prepare] of Object.entries(background)) {
     for (const [peopleName, act] of Object.entries(people)) {
       it(`${peopleName} while ${backgroundName}`, async () => {

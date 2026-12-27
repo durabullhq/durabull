@@ -13,9 +13,12 @@ import {
   closeDb,
   getDb,
   organization,
+  queueHistoryRepository,
+  queueHistorySource,
   type RedisConnection,
   redisConnectionRepository,
   redisDiscoveredQueue,
+  redisDiscoveredQueueRepository,
   redisHealthSampleRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
@@ -23,6 +26,7 @@ import { inArray } from 'drizzle-orm'
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
 import type { NotificationChannel } from './alert-notifier'
 import * as alertNotifierModule from './alert-notifier'
+import { __queueHistorySamplerTestUtils } from './queue-history-sampler'
 import * as redisModule from './redis'
 import { buildRedisHealthSnapshot } from './redis-health'
 import { __redisHealthCleanupTestUtils } from './redis-health-cleanup'
@@ -1251,6 +1255,97 @@ describe('alert monitor', () => {
     expect(history.range.sampledBuckets).toBe(1)
   })
 
+  it('samples queues with the client of the health probe, after which it is closed', async () => {
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(
+      testConnectionId,
+      ['email-send'],
+      new Date()
+    )
+    const order: string[] = []
+    const getRedis = mock(async () => ({
+      info: mock(async () => {
+        order.push('info')
+        return ['used_memory:1', 'maxmemory:100'].join('\r\n')
+      }),
+      pipeline: () => ({
+        evalsha: () => {},
+        exec: async () => {
+          order.push('queues')
+          return [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 0 0 0 60']]]
+        },
+      }),
+      disconnect: () => order.push('closed'),
+    }))
+    mock.module('./redis', () => ({ ...realRedisModule, getRedis }))
+    __queueHistorySamplerTestUtils.reset()
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual(['info', 'queues', 'closed'])
+    expect(getRedis).toHaveBeenCalledTimes(1)
+    const stored = await queueHistoryRepository.findLatest(
+      testConnectionId,
+      queueHistorySource('redis://localhost:6379/0', 'bull')
+    )
+    expect(stored).toMatchObject({ waiting: 3, active: 1, oldestWaitingSeconds: 60 })
+
+    // The next poll belongs to the same five minutes.
+    order.length = 0
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual(['info', 'closed'])
+
+    // A disabled connection is not even contacted.
+    __queueHistorySamplerTestUtils.reset()
+    await redisConnectionRepository.update(testConnectionId, TEST_ORG_ID, { enabled: false })
+    order.length = 0
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual([])
+  })
+
+  it('samples queues when INFO is refused, but not when Redis does not answer', async () => {
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(
+      testConnectionId,
+      ['email-send'],
+      new Date()
+    )
+    const exec = mock(async () => [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 0 0 0 60']]])
+    let failure = new Error("NOPERM this user has no permissions to run the 'info' command")
+    let connects = true
+    const getRedis = mock(async () => {
+      if (!connects) throw new Error('connect ECONNREFUSED')
+      return {
+        info: async () => {
+          throw failure
+        },
+        pipeline: () => ({ evalsha: () => {}, exec }),
+        disconnect: () => {},
+      }
+    })
+    mock.module('./redis', () => ({ ...realRedisModule, getRedis }))
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const errors = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(1)
+
+      // Another failure of the check, for instance of the database, does not matter either.
+      failure = new Error('cursor write failed')
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(2)
+
+      connects = false
+      getRedis.mockClear()
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(2)
+      expect(getRedis).toHaveBeenCalledTimes(1)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   it('continues pruning expired history when collection is disabled', async () => {
     const oldSnapshot = buildRedisHealthSnapshot(
       ['used_memory:1', 'maxmemory:100', 'used_cpu_sys:1', 'used_cpu_user:1'].join('\r\n'),
@@ -1348,6 +1443,51 @@ describe('alert monitor', () => {
       'email-send'
     )
     expect(await listRuleEvents(rule.id)).toHaveLength(0)
+  })
+
+  it('stores failed jobs with texts that Postgres would refuse', async () => {
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: testConnectionId,
+      queueName: 'email-send',
+      name: 'Failed jobs',
+      type: 'job_failed',
+      config: {},
+      notificationChannels: [],
+    })
+    const jobs = new Map([
+      ['nul', { id: 'nul', name: 'a\0b', failedReason: 'bad\0input' }],
+      ['emoji', { id: 'emoji', name: 'mail', failedReason: `${'x'.repeat(499)}😀` }],
+    ])
+    await __alertMonitorTestUtils.scanFailedJobsAndMaybeAlert(
+      rule,
+      { getRanges: async () => [...jobs.keys()], getJob: async (id) => jobs.get(id) },
+      createConnection(),
+      'email-send'
+    )
+    const events = await listRuleEvents(rule.id)
+    expect(events).toHaveLength(2)
+    expect(events.map((event) => event.context)).toContainEqual(
+      expect.objectContaining({ jobName: 'ab', failedReason: 'badinput' })
+    )
+  })
+
+  it('gives up on the rest only if everything fails', async () => {
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const items = Array.from({ length: 100 }, (_, index) => index + 1)
+    const attempt = async (isBad: (item: number) => boolean) => {
+      const tried: number[] = []
+      const result = __alertMonitorTestUtils.processWithConcurrency(items, 5, async (item) => {
+        tried.push(item)
+        await Promise.resolve()
+        if (isBad(item)) throw new Error(`Item ${item} failed`)
+      })
+      await expect(result).rejects.toThrow('failed')
+      return tried.length
+    }
+    expect(await attempt((item) => item % 3 === 0)).toBe(100)
+    expect(await attempt(() => true)).toBeLessThan(20)
   })
 
   it('creates at most one job_failed event per failed job id', async () => {
@@ -1701,6 +1841,7 @@ describe('alert monitor', () => {
     )
     mock.module('./redis', () => ({
       ...realRedisModule,
+      getRedis: async () => ({ exists: async () => 1 }),
       getQueue: mock(async () => ({ getJobState: getJobStateMock })),
     }))
 
@@ -1757,6 +1898,7 @@ describe('alert monitor', () => {
   it('job auto-resolve cycle only touches firing events that carry a job id', async () => {
     mock.module('./redis', () => ({
       ...realRedisModule,
+      getRedis: async () => ({ exists: async () => 1 }),
       getQueue: mock(async () => ({ getJobState: mock(async () => 'completed') })),
     }))
 

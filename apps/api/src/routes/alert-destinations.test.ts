@@ -7,13 +7,16 @@ import {
   alertRuleRepository,
   closeDb,
   getDb,
+  member,
   organization,
   redisConnectionRepository,
+  user,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { Hono } from 'hono'
 
 const TEST_ORG_ID = 'alert-destination-route-org'
+const OWNER_ID = 'destination-owner'
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
 const mutableEnv = env as {
@@ -43,6 +46,10 @@ async function seedOrganization() {
     createdAt: now,
     updatedAt: now,
   })
+  await db.insert(user).values({ id: OWNER_ID, name: 'Owner', email: 'owner@example.com' })
+  await db
+    .insert(member)
+    .values({ id: 'm-owner', organizationId: TEST_ORG_ID, userId: OWNER_ID, role: 'owner' })
 }
 
 async function createRouteApp() {
@@ -50,6 +57,14 @@ async function createRouteApp() {
   const app = new Hono()
   app.use('*', async (c, next) => {
     c.set('organizationId', TEST_ORG_ID)
+    c.set('user', {
+      id: OWNER_ID,
+      email: 'owner@example.com',
+      name: 'Owner',
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
     await next()
   })
   return app.route('/', destinationRoutes)
@@ -60,6 +75,14 @@ async function createLegacyRouteApp() {
   const app = new Hono()
   app.use('*', async (c, next) => {
     c.set('organizationId', TEST_ORG_ID)
+    c.set('user', {
+      id: OWNER_ID,
+      email: 'owner@example.com',
+      name: 'Owner',
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
     await next()
   })
   return app.route('/', webhookDestinationRoutes)

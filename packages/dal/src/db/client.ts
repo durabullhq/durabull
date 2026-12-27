@@ -9,6 +9,7 @@ import { drizzle as drizzlePglite } from 'drizzle-orm/pglite'
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator'
 import pg from 'pg'
 import { shouldUseEnvConnections, syncEnvConnectionsForOrganization } from './env-redis-connections'
+import { applyLateMigrations } from './late-migrations'
 import { withMigrationLock } from './migration-lock'
 import * as schema from './schemas'
 import { organization } from './schemas/organization/schema'
@@ -102,6 +103,7 @@ export async function getDb(): Promise<Database> {
             // Run on the lock-owning session so connection loss cannot release
             // the lock while a different pool connection continues migrating.
             const migrationDb = drizzleNodePg({ client: migrationLockClient, schema, relations })
+            await applyLateMigrations(migrationDb, migrationsDir)
             await migrateNodePg(migrationDb, { migrationsFolder: migrationsDir })
           })
         } finally {
@@ -133,6 +135,7 @@ export async function getDb(): Promise<Database> {
 
     try {
       console.log(`🪶 Using PGlite at ${dataDir}`)
+      await applyLateMigrations(pgliteDb, migrationsDir)
       await migratePglite(pgliteDb, { migrationsFolder: migrationsDir })
 
       if (shouldUseEnvConnections()) {

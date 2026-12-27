@@ -343,6 +343,29 @@ describe('PagerDuty alerts', () => {
       })
     })
 
+    it('never sends half an emoji when a name is cut', () => {
+      const connectionName = `${'x'.repeat(98)}😀 and more`
+      const body = JSON.stringify(
+        buildPagerDutyTrigger({
+          event: {
+            id: 'event',
+            connectionId: 'connection',
+            alertRuleId: 'rule',
+            type: 'queue_stalled',
+            queueName: `${'q'.repeat(253)}😀😀`,
+            summary: 'stalled',
+            context: {},
+            firedAt: new Date(),
+          } as unknown as AlertEvent,
+          ruleName: 'Rule',
+          connectionName,
+          organizationSlug: 'acme',
+        })
+      )
+      expect(body).toContain('x'.repeat(98))
+      expect(body).not.toMatch(/\\ud[89a-f]/i)
+    })
+
     it('uses the EU host for EU destinations, also to resolve', async () => {
       const { event } = await fire(await createDestination({ config: { region: 'eu' } }))
       await deliver(event)
@@ -1739,6 +1762,9 @@ describe('PagerDuty alerts', () => {
     it.each([
       ['redis_health', 'critical'],
       ['queue_stalled', 'critical'],
+      ['workers_missing', 'critical'],
+      ['backlog', 'error'],
+      ['schedule_missed', 'error'],
       ['failure_threshold', 'error'],
       ['failure_rate', 'error'],
       ['job_failed', 'error'],

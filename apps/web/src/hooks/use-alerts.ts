@@ -17,6 +17,10 @@ type ConnectionAlertEventsResponse = InferResponseType<
   200
 >
 type CreateAlertRuleResponse = InferResponseType<ConnectionAlertsEndpoint['rules']['$post'], 201>
+type SuggestedAlertFactsResponse = InferResponseType<
+  ConnectionAlertsEndpoint['suggestions']['$get'],
+  200
+>
 type UpdateAlertRuleResponse = InferResponseType<
   ConnectionAlertsEndpoint['rules'][':ruleId']['$patch'],
   200
@@ -89,7 +93,12 @@ export type AlertRuleType =
   | 'failure_rate'
   | 'queue_stalled'
   | 'job_failed'
+  | 'workers_missing'
+  | 'backlog'
+  | 'schedule_missed'
   | 'redis_health'
+/** A newer release may have stored types that this one does not know, for example after a rollback. */
+export type StoredAlertRuleType = AlertRuleType | 'unknown'
 export type QueueFilterMode = 'include' | 'exclude'
 export type AlertEventStatus = 'firing' | 'resolved' | 'suppressed'
 export type AlertRuleState = 'active' | 'snoozed' | 'disabled'
@@ -148,16 +157,21 @@ export interface AlertRuleRecord {
   queueFilterMode: QueueFilterMode | null
   filterQueueNames: string[]
   name: string
-  type: AlertRuleType
+  type: StoredAlertRuleType
   config: Record<string, unknown>
   enabled: boolean
   notificationChannels: AlertNotificationChannel[]
   cooldownMinutes: number
   mutedUntil: string | Date | null
   state: AlertRuleState
+  /** Why the monitor cannot check the rule on this connection, if it found out. */
+  cannotCheck?: string | null
   createdAt?: string | Date
   updatedAt?: string | Date
 }
+
+/** Only these can be edited or copied: the form would turn an unknown rule into another one. */
+export type EditableAlertRule = AlertRuleRecord & { type: AlertRuleType }
 
 export interface AlertEventRecord {
   id: string
@@ -165,7 +179,7 @@ export interface AlertEventRecord {
   organizationId: string
   connectionId: string
   queueName: string
-  type: AlertRuleType
+  type: StoredAlertRuleType
   status: AlertEventStatus
   summary: string
   context: Record<string, unknown>
@@ -241,6 +255,8 @@ export interface AlertDestinationRecord {
   organizationId: string
   name: string
   type: AlertDestinationType
+  /** As the server sent it. `type` is "webhook" for one that this version does not know. */
+  serverType?: string
   url: string | null
   config: Record<string, unknown>
   enabled: boolean
@@ -347,6 +363,8 @@ export interface AlertRuleMutationInput {
   notificationChannels: AlertNotificationChannel[]
   cooldownMinutes: number
   enabled: boolean
+  /** Create only: keep the rule that already watches the same thing instead of adding a second. */
+  onlyIfMissing?: boolean
 }
 
 export interface AlertEventFilterOptions {
@@ -375,6 +393,8 @@ export const alertKeys = {
       : (['alerts', 'destinations', organizationId ?? 'unknown'] as const),
   connectionRules: (connectionId: string) =>
     ['alerts', 'connection', connectionId, 'rules'] as const,
+  // Outside ['alerts', 'connection', id], so that creating a rule does not ask Redis again.
+  suggestions: (connectionId: string) => ['alerts', 'suggestions', connectionId] as const,
   connectionEvents: (connectionId: string, filters: AlertEventFilterOptions = {}) =>
     ['alerts', 'connection', connectionId, 'events', filters] as const,
 }
@@ -389,6 +409,9 @@ function isAlertRuleType(value: unknown): value is AlertRuleType {
     value === 'failure_rate' ||
     value === 'queue_stalled' ||
     value === 'job_failed' ||
+    value === 'workers_missing' ||
+    value === 'backlog' ||
+    value === 'schedule_missed' ||
     value === 'redis_health'
   )
 }
@@ -464,6 +487,7 @@ function normalizeAlertDestination(value: unknown): AlertDestinationRecord {
     organizationId: typeof source.organizationId === 'string' ? source.organizationId : '',
     name: typeof source.name === 'string' ? source.name : 'Destination',
     type: isAlertDestinationType(source.type) ? source.type : 'webhook',
+    serverType: typeof source.type === 'string' ? source.type : undefined,
     url: typeof source.url === 'string' ? source.url : null,
     config: isRecord(source.config) ? source.config : {},
     enabled: source.enabled !== false,
@@ -531,13 +555,14 @@ function normalizeAlertRule(value: unknown): AlertRuleRecord {
     queueFilterMode: isQueueFilterMode(source.queueFilterMode) ? source.queueFilterMode : null,
     filterQueueNames: normalizeStringArray(source.filterQueueNames),
     name: typeof source.name === 'string' ? source.name : 'Alert rule',
-    type: isAlertRuleType(source.type) ? source.type : 'failure_threshold',
+    type: isAlertRuleType(source.type) ? source.type : 'unknown',
     config: isRecord(source.config) ? source.config : {},
     enabled,
     notificationChannels: normalizeNotificationChannels(source.notificationChannels),
     cooldownMinutes: toNumber(source.cooldownMinutes, 30),
     mutedUntil,
     state: isAlertRuleState(source.state) ? source.state : computeRuleState(enabled, mutedUntil),
+    cannotCheck: typeof source.cannotCheck === 'string' ? source.cannotCheck : null,
     createdAt:
       typeof source.createdAt === 'string' || source.createdAt instanceof Date
         ? source.createdAt
@@ -558,7 +583,7 @@ function normalizeAlertEvent(value: unknown): AlertEventRecord {
     organizationId: typeof source.organizationId === 'string' ? source.organizationId : '',
     connectionId: typeof source.connectionId === 'string' ? source.connectionId : '',
     queueName: typeof source.queueName === 'string' ? source.queueName : '',
-    type: isAlertRuleType(source.type) ? source.type : 'failure_threshold',
+    type: isAlertRuleType(source.type) ? source.type : 'unknown',
     status: isAlertEventStatus(source.status) ? source.status : 'firing',
     summary: typeof source.summary === 'string' ? source.summary : '',
     context: isRecord(source.context) ? source.context : {},
@@ -740,6 +765,23 @@ export function useConnectionAlertRules(connectionId: string | undefined) {
   })
 }
 
+/** What the suggested alerts need to know about the connection. Asked once, never polled. */
+export function useSuggestedAlertFacts(connectionId: string) {
+  return useQuery({
+    queryKey: alertKeys.suggestions(connectionId),
+    queryFn: async () => {
+      const res = await api.c[':connectionId'].alerts.suggestions.$get({ param: { connectionId } })
+      return handleRes<SuggestedAlertFactsResponse>(res)
+    },
+    // Measured whenever the choices open, and then left alone: the numbers must not change
+    // between reading and confirming them.
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+    // The suggestions have defaults for everything it says; not worth waiting for retries.
+    retry: false,
+  })
+}
+
 export function useConnectionAlertEvents(
   connectionId: string | undefined,
   filters: AlertEventFilterOptions = {}
@@ -792,7 +834,11 @@ export function useCreateAlertRule(connectionId: string | undefined) {
         json: input,
       })
       const data = await handleRes<CreateAlertRuleResponse>(res)
-      return { rule: normalizeAlertRule(data.rule) }
+      return {
+        rule: normalizeAlertRule(data.rule),
+        created: data.created !== false,
+        suspended: data.rule.suspended === true,
+      }
     },
     onSuccess: () => invalidateAlertQueries(queryClient, connectionId),
   })
@@ -1019,6 +1065,8 @@ export function useAlertDestinations(options?: { type?: AlertDestinationType }) 
         destinations: Array.isArray(data.destinations)
           ? data.destinations.map(normalizeAlertDestination)
           : [],
+        // Absent from a server older than the field.
+        canManage: data.canManage !== false,
       }
     },
     enabled: !!organizationId,
@@ -1147,7 +1195,10 @@ export function useLinearIntegration() {
     queryFn: async () => {
       const res = await api.alerts.integrations.linear.$get()
       const data = await handleRes<LinearIntegrationResponse>(res)
-      return { integration: normalizeLinearIntegration(data.integration) }
+      return {
+        integration: normalizeLinearIntegration(data.integration),
+        canManage: data.canManage !== false,
+      }
     },
   })
 }

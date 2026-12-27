@@ -531,6 +531,29 @@ describe('alert evaluator', () => {
     expect(evaluate(12, null)).toMatchObject({ triggered: false, available: false })
   })
 
+  it('trusts metrics when new jobs push the old events out of the stream', () => {
+    const now = new Date()
+    const at = now.getTime()
+    const read = watched(at - 20 * MINUTE, at, 1)
+    const stalled = (completedMetrics: QueueSnapshot['completedMetrics']) =>
+      evaluateQueueStalled(
+        { stalledMinutes: 10 },
+        createSnapshot({
+          jobCounts: { failed: 0, waiting: 60_000, active: 0, completed: 0 },
+          failedMetrics: { count: 0, dataPoints: [] },
+          completedMetrics,
+          history: { ...read, scan: read.scan && { ...read.scan, trimmed: true } },
+        }),
+        null,
+        now
+      )
+    expect(stalled(metrics([5], at - 20 * MINUTE))).toMatchObject({ triggered: true })
+    expect(stalled({ count: 0, dataPoints: [] })).toMatchObject({
+      triggered: false,
+      available: false,
+    })
+  })
+
   it('says what to do if waiting would never help', () => {
     const now = new Date()
     const at = now.getTime()

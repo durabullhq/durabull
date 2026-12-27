@@ -42,6 +42,21 @@ describe('plan access components', () => {
     expect(screen.getByTestId('capacity-count')).toHaveTextContent('2 of 5')
   })
 
+  it('offer an eligible owner the free trial, but nobody else', () => {
+    setTestEntitlement({ plan: 'free', state: { trialOfferDays: 14 } })
+    const { unmount } = render(<FeatureUpgradeNote feature="alerts.webhook" />)
+    expect(screen.getByRole('link', { name: 'Try Business free for 14 days' })).toBeInTheDocument()
+    unmount()
+
+    setTestEntitlement({
+      plan: 'free',
+      canManageBilling: false,
+      state: { trialOfferDays: null },
+    })
+    render(<FeatureUpgradeNote feature="alerts.webhook" />)
+    expect(screen.queryByText(/free for/)).not.toBeInTheDocument()
+  })
+
   it('name the plan a missing feature needs and send the owner to upgrade', () => {
     setTestEntitlement({ plan: 'free' })
     render(

@@ -65,6 +65,25 @@ export const alertCheckCursorRepository = {
   },
 
   /**
+   * Why the workers of this connection could not be counted the last time that was tried, unless
+   * that was before `since`. The list of workers is the same for all queues of a connection.
+   */
+  async findWorkerListProblem(connectionId: string, since: Date): Promise<string | null> {
+    const db = await getDb()
+    const signals = sql`${alertCheckCursor.lastMetricsSnapshot}->'history'->'q'`
+    const listedAt = sql`(${signals}->>'t')::float8`
+    const [row] = await db
+      .select({ problem: sql<string | null>`${signals}->>'p'` })
+      .from(alertCheckCursor)
+      .where(
+        and(eq(alertCheckCursor.connectionId, connectionId), sql`${listedAt} >= ${since.getTime()}`)
+      )
+      .orderBy(sql`${listedAt} DESC`)
+      .limit(1)
+    return row?.problem ?? null
+  },
+
+  /**
    * Stores observations that no rule acts on, all in one statement. They need no snapshot apart
    * from their history, because an interrupted evaluation of them would have nothing to replay.
    */

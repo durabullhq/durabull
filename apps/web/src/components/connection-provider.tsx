@@ -15,6 +15,11 @@ interface ConnectionContextValue {
   connections: Connection[]
   currentConnection: Connection | null
   setCurrentConnection: (connection: Connection) => void
+  /**
+   * Owners and admins may add, change and delete connections. Undefined until
+   * the list has loaded: only `false` means the user is a member who may not.
+   */
+  canManage: boolean | undefined
   isLoading: boolean
   error: Error | null
 }
@@ -24,7 +29,7 @@ const ConnectionContext = createContext<ConnectionContextValue | null>(null)
 // Query key for connections
 export const connectionsQueryKey = ['connections'] as const
 
-async function fetchConnections(): Promise<Connection[]> {
+async function fetchConnections(): Promise<{ connections: Connection[]; canManage: boolean }> {
   const res = await api.connections.$get()
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string }
@@ -32,8 +37,11 @@ async function fetchConnections(): Promise<Connection[]> {
     throw new ApiError(data.message || data.error || `API error: ${res.status}`, res.status, data)
   }
   const data = await res.json()
-  return data.connections
+  // A server from before the field was added sends none, and still checks every change itself.
+  return { connections: data.connections, canManage: data.canManage !== false }
 }
+
+const NO_CONNECTIONS: Connection[] = []
 
 export function ConnectionProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
@@ -45,16 +53,14 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 
   // Fetch connections with TanStack Query - handles caching, deduplication, etc.
   // Authless mode should fetch immediately even before session resolution settles.
-  const {
-    data: connections = [],
-    isLoading,
-    error,
-  } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: connectionsQueryKey,
     queryFn: fetchConnections,
     staleTime: 30_000, // Consider fresh for 30 seconds
     enabled: isAuthless || isAuthenticated,
   })
+  const connections = data?.connections ?? NO_CONNECTIONS
+  const canManage = data?.canManage
 
   // Determine current connection from URL or default
   const currentConnection = useMemo(() => {
@@ -98,10 +104,11 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       connections,
       currentConnection,
       setCurrentConnection,
+      canManage,
       isLoading,
       error,
     }),
-    [connections, currentConnection, setCurrentConnection, isLoading, error]
+    [connections, currentConnection, setCurrentConnection, canManage, isLoading, error]
   )
 
   return <ConnectionContext.Provider value={value}>{children}</ConnectionContext.Provider>

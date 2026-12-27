@@ -90,15 +90,24 @@ async function seedUser(id: string, name: string) {
   })
 }
 
-async function createAlertsRouteApp(options: { userId?: string; userName?: string } = {}) {
+async function createAlertsRouteApp(
+  options: {
+    userId?: string
+    userName?: string
+    url?: string
+    prefix?: string
+    organizationId?: string
+  } = {}
+) {
   const { default: alertsRoutes } = await import('./alerts')
 
   return new Hono()
     .use('*', async (c, next) => {
       c.set('connectionId', TEST_CONNECTION_ID)
-      c.set('connectionUrl', 'redis://localhost:6379/0')
+      c.set('connectionUrl', options.url ?? 'redis://localhost:6379/0')
       c.set('connectionName', 'Primary Redis')
-      c.set('organizationId', TEST_ORG_ID)
+      c.set('organizationId', options.organizationId ?? TEST_ORG_ID)
+      if (options.prefix) c.set('connectionPrefix', options.prefix)
       c.set(
         'user',
         options.userId
@@ -179,6 +188,171 @@ describe('alerts routes', () => {
         config: { metric: 'memory_usage_percent', threshold: 80 },
       },
     })
+  })
+
+  it.each([
+    [
+      'workers_missing',
+      { minWorkers: 2, missingMinutes: 5, onlyWhenWaiting: false },
+      [{ missingMinutes: 0 }, { missingMinutes: 5, minWorkers: 0 }, { minWorkers: 1 }],
+    ],
+    [
+      'backlog',
+      { minWaiting: 100, backlogMinutes: 5 },
+      [{ minWaiting: 100 }, { minWaiting: 1.5, backlogMinutes: 5 }],
+    ],
+    ['schedule_missed', { graceMinutes: 10 }, [{}, { graceMinutes: 1441 }]],
+  ])('checks the config of %s rules', async (type, config, invalid) => {
+    const app = await createAlertsRouteApp()
+    const create = (body: Record<string, unknown>) =>
+      app.request(
+        '/rules',
+        jsonRequest({ name: type, type, queueFilterMode: 'exclude', config: body })
+      )
+
+    const created = await create(config)
+    expect(created.status).toBe(201)
+    expect(await created.json()).toMatchObject({ rule: { type, config } })
+    for (const body of invalid) expect((await create(body)).status).toBe(400)
+  })
+
+  it('says in a live test why workers cannot be counted, for a queue the rule watches', async () => {
+    const asked: string[] = []
+    const denied = Object.assign(new Error('NOPERM no permissions'), { name: 'ReplyError' })
+    mock.module('../lib/redis', () => ({
+      ...realRedisModule,
+      getQueue: async (_id: string, _url: string, name: string) => {
+        asked.push(name)
+        return {
+          name,
+          opts: { prefix: 'bull' },
+          keys: {},
+          getJobCounts: async () => ({ failed: 0, waiting: 3, active: 0, completed: 0 }),
+          getMetrics: async () => ({ meta: { count: 0 }, data: [] }),
+          client: Promise.resolve({
+            info: async () => {
+              throw denied
+            },
+            durabullQueueSignals: async () => [Date.now(), 0, 0, 9, 0, 0, 0, [], 3],
+          }),
+        }
+      },
+    }))
+    for (const name of ['a-first', 'b-second']) await seedDiscoveredQueue(name)
+    const rule = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      name: 'Workers',
+      type: 'workers_missing' as const,
+      config: { missingMinutes: 5 },
+      cooldownMinutes: 30,
+      filterQueueNames: ['b-second'],
+    }
+    const included = await alertRuleRepository.create({ ...rule, queueFilterMode: 'include' })
+    const excluded = await alertRuleRepository.create({
+      ...rule,
+      queueFilterMode: 'exclude',
+      filterQueueNames: ['a-first'],
+    })
+
+    const app = await createAlertsRouteApp()
+    for (const { id } of [included, excluded]) {
+      const response = await app.request(`/rules/${id}/test`, { method: 'POST' })
+      expect(await response.json()).toMatchObject({
+        evaluation: {
+          triggered: false,
+          available: false,
+          needsSetup: true,
+          summary: expect.stringContaining('may not run CLIENT LIST'),
+        },
+      })
+    }
+    expect(asked).toEqual(['b-second', 'b-second'])
+  })
+
+  it('lists workers rules with the reason why the monitor cannot check them', async () => {
+    const rule = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      cooldownMinutes: 30,
+    }
+    const workers = { type: 'workers_missing' as const, config: { missingMinutes: 5 } }
+    await alertRuleRepository.create({ ...rule, ...workers, name: 'on' })
+    await alertRuleRepository.create({ ...rule, ...workers, name: 'off', enabled: false })
+    await alertRuleRepository.create({
+      ...rule,
+      name: 'other',
+      type: 'backlog',
+      config: { minWaiting: 5, backlogMinutes: 5 },
+    })
+    const app = await createAlertsRouteApp()
+    const reasons = async (queueName: string, stored: Record<string, unknown>) => {
+      await alertCheckCursorRepository.upsert({
+        connectionId: TEST_CONNECTION_ID,
+        queueName,
+        lastCheckedAt: new Date(),
+        lastFailedCount: 0,
+        lastCompletedCount: 0,
+        lastMetricsSnapshot: { history: { q: { n: 0, u: 1, k: {}, ...stored } } },
+      })
+      const { rules } = (await (await app.request('/rules')).json()) as {
+        rules: Array<{ name: string; cannotCheck: string | null }>
+      }
+      return Object.fromEntries(rules.map(({ name, cannotCheck }) => [name, cannotCheck]))
+    }
+    const none = { on: null, off: null, other: null }
+    expect(await reasons('a', {})).toEqual(none)
+    const now = Date.now()
+    expect(await reasons('b', { t: now - 1_000, p: 'forbidden' })).toEqual({
+      ...none,
+      on: expect.stringContaining('may not run CLIENT LIST'),
+    })
+    expect(await reasons('c', { t: now - 500, p: 'from_a_newer_release' })).toEqual(none)
+    expect(await reasons('d', { t: now })).toEqual(none)
+  })
+
+  it('lists every rule that Redis refuses with the reason', async () => {
+    const base = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      cooldownMinutes: 30,
+      config: {},
+    }
+    for (const [name, type, enabled] of [
+      ['stalled', 'queue_stalled', true],
+      ['backlog', 'backlog', true],
+      ['off', 'backlog', false],
+      ['redis', 'redis_health', true],
+    ] as const) {
+      await alertRuleRepository.create({ ...base, name, type, enabled })
+    }
+    const app = await createAlertsRouteApp()
+    const refused = async (isTotal: boolean, age = 0) => {
+      await alertCheckCursorRepository.upsert({
+        connectionId: TEST_CONNECTION_ID,
+        queueName: '__durabull_internal__:refusals',
+        lastCheckedAt: new Date(Date.now() - age),
+        lastFailedCount: 0,
+        lastCompletedCount: 0,
+        lastMetricsSnapshot: {
+          kind: 'refusals',
+          refusals: [{ queueName: 'a', reason: 'The Redis user lacks a permission.', isTotal }],
+        },
+      })
+      const { rules } = (await (await app.request('/rules')).json()) as {
+        rules: Array<{ name: string; cannotCheck: string | null }>
+      }
+      for (const { cannotCheck } of rules) {
+        expect([
+          null,
+          'Redis refuses what this rule needs. The Redis user lacks a permission.',
+        ]).toContain(cannotCheck)
+      }
+      return rules.flatMap((rule) => (rule.cannotCheck ? [rule.name] : [])).sort()
+    }
+    expect(await refused(true, 25 * 60 * 60_000)).toEqual([])
+    expect(await refused(true)).toEqual(['backlog', 'stalled'])
+    expect(await refused(false)).toEqual(['backlog'])
   })
 
   it('rejects invalid rule configs on create', async () => {
@@ -1689,5 +1863,328 @@ describe('alerts routes', () => {
     expect(Date.parse(added[1]?.addedAt ?? '')).toBeGreaterThanOrEqual(before)
 
     expect(await save([second.id, first.id])).toEqual([added[1], added[0]] as never)
+  })
+
+  describe('suggested alerts', () => {
+    const suggestion = {
+      name: 'Failure spike',
+      type: 'failure_threshold',
+      queueName: null,
+      queueFilterMode: 'exclude',
+      filterQueueNames: [],
+      config: { count: 5, windowMinutes: 5 },
+      onlyIfMissing: true,
+    }
+
+    async function postRule(body: Record<string, unknown>) {
+      const app = await createAlertsRouteApp()
+      const response = await app.request('/rules', jsonRequest(body))
+      const json = (await response.json()) as { rule: { id: string }; created: boolean }
+      return { status: response.status, ...json }
+    }
+
+    it('keeps the rule that already watches the same thing', async () => {
+      const first = await postRule(suggestion)
+      expect(first).toMatchObject({ status: 201, created: true })
+
+      // Edited meanwhile: another name and threshold still watch the same queues.
+      const again = await postRule({
+        ...suggestion,
+        name: 'Renamed',
+        config: { count: 50, windowMinutes: 10 },
+      })
+      expect(again).toMatchObject({ status: 200, created: false, rule: { id: first.rule.id } })
+      expect(await alertRuleRepository.countByConnection(TEST_CONNECTION_ID, TEST_ORG_ID)).toBe(1)
+    })
+
+    it('adds a rule of another type, for other queues or for another Redis metric', async () => {
+      await postRule(suggestion)
+      const redisHealth = { ...suggestion, type: 'redis_health' }
+      for (const other of [
+        { ...suggestion, type: 'backlog', config: { minWaiting: 1000, backlogMinutes: 10 } },
+        { ...suggestion, filterQueueNames: ['email-send'] },
+        { ...suggestion, queueFilterMode: 'include', filterQueueNames: ['email-send'] },
+        { ...redisHealth, config: { metric: 'memory_usage_percent', threshold: 80 } },
+        { ...redisHealth, config: { metric: 'blocked_clients', threshold: 80 } },
+      ]) {
+        expect(await postRule(other)).toMatchObject({ status: 201, created: true })
+      }
+    })
+
+    it('creates one rule when two requests arrive together', async () => {
+      const results = await Promise.all([1, 2, 3, 4].map(() => postRule(suggestion)))
+      expect(results.filter((result) => result.created)).toHaveLength(1)
+      expect(new Set(results.map((result) => result.rule.id)).size).toBe(1)
+    })
+
+    it('knows a rule for all queues that was stored without a filter', async () => {
+      const { onlyIfMissing: _, queueFilterMode: __, ...plain } = suggestion
+      const first = await postRule(plain)
+      expect(await postRule(suggestion)).toMatchObject({
+        status: 200,
+        created: false,
+        rule: { id: first.rule.id },
+      })
+    })
+
+    it('answers both of two parallel requests that want the last place', async () => {
+      for (let index = 1; index < 50; index += 1) {
+        await alertRuleRepository.create({
+          organizationId: TEST_ORG_ID,
+          connectionId: TEST_CONNECTION_ID,
+          queueName: `queue-${index}`,
+          name: `Rule ${index}`,
+          type: 'failure_threshold',
+          config: { count: 5, windowMinutes: 5 },
+        })
+      }
+      // The first request is done between the second one's look at the rules and its count.
+      const count = alertRuleRepository.countByConnection
+      let first: Awaited<ReturnType<typeof postRule>> | undefined
+      alertRuleRepository.countByConnection = async (...args) => {
+        alertRuleRepository.countByConnection = count
+        first = await postRule(suggestion)
+        return count.apply(alertRuleRepository, args)
+      }
+      try {
+        const second = await postRule(suggestion)
+        expect(first).toMatchObject({ status: 201 })
+        expect(second).toMatchObject({ status: 200, created: false, rule: { id: first?.rule.id } })
+      } finally {
+        alertRuleRepository.countByConnection = count
+      }
+    })
+
+    it('still adds a second rule when the caller did not ask for only one', async () => {
+      const { onlyIfMissing: _, ...plain } = suggestion
+      expect(await postRule(plain)).toMatchObject({ status: 201, created: true })
+      expect(await postRule(plain)).toMatchObject({ status: 201, created: true })
+    })
+
+    it('answers a retry although there is no room for another rule', async () => {
+      const first = await postRule(suggestion)
+      for (let index = 1; index < 50; index += 1) {
+        await alertRuleRepository.create({
+          organizationId: TEST_ORG_ID,
+          connectionId: TEST_CONNECTION_ID,
+          queueName: `queue-${index}`,
+          name: `Rule ${index}`,
+          type: 'failure_threshold',
+          config: { count: 5, windowMinutes: 5 },
+        })
+      }
+      expect(await postRule(suggestion)).toMatchObject({ status: 200, rule: { id: first.rule.id } })
+      const other = {
+        ...suggestion,
+        type: 'backlog',
+        config: { minWaiting: 1000, backlogMinutes: 10 },
+      }
+      expect((await postRule(other)).status).toBe(400)
+    })
+
+    /** Answers each command of the pipeline by its name and queue. */
+    function mockRedis(answer: (command: string, queue: string) => unknown) {
+      const asked: Array<[command: string, key: string]> = []
+      const pipeline = new Proxy({} as Record<string, unknown>, {
+        get: (_, command: string) =>
+          command === 'exec'
+            ? async () =>
+                asked.map(([name, key]) => {
+                  const value = answer(name, key.split(':')[1])
+                  return value instanceof Error ? [value, null] : [null, value]
+                })
+            : (key: string) => asked.push([command, key]),
+      })
+      mock.module('../lib/redis', () => ({
+        ...realRedisModule,
+        getRedis: async () => ({ pipeline: () => pipeline }),
+      }))
+      return asked
+    }
+
+    const UNKNOWN = {
+      hasSchedules: null,
+      mostWaiting: null,
+      mostFailuresLastHour: null,
+      mostFailuresTenMinutes: null,
+      failuresEstimated: false,
+      failuresUnclear: false,
+      problem: null,
+    }
+
+    async function getSuggestions(url?: string) {
+      const app = await createAlertsRouteApp({ url })
+      const response = await app.request('/suggestions')
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+
+    it('measures the busiest queue in one pipeline', async () => {
+      for (const name of ['a-first', 'b-second']) await seedDiscoveredQueue(name)
+      const asked = mockRedis((command, queue) =>
+        command === 'llen'
+          ? queue === 'a-first'
+            ? 300
+            : 200
+          : command === 'zcard'
+            ? 1
+            : command === 'zcount' || command === 'hexists'
+              ? 0
+              : []
+      )
+      expect(await getSuggestions()).toEqual({
+        hasSchedules: true,
+        mostWaiting: 301,
+        mostFailuresLastHour: 0,
+        mostFailuresTenMinutes: 0,
+        failuresEstimated: false,
+        failuresUnclear: false,
+        problem: null,
+      })
+      expect(asked.length).toBeLessThanOrEqual(2 * 10)
+    })
+
+    it('does not claim a largest queue when there are more than it counts', async () => {
+      const db = await getDb()
+      const now = new Date()
+      await db.insert(redisDiscoveredQueue).values(
+        Array.from({ length: 501 }, (_, index) => ({
+          connectionId: TEST_CONNECTION_ID,
+          name: `queue-${index}`,
+          state: 'confirmed' as const,
+          lastDiscoveredAt: now,
+          createdAt: now,
+          updatedAt: now,
+        }))
+      )
+      const asked = mockRedis((command) =>
+        ['zrange', 'hmget', 'lrange'].includes(command) ? [] : 1
+      )
+      expect(await getSuggestions()).toEqual({ ...UNKNOWN, hasSchedules: true })
+      expect(new Set(asked.map(([, key]) => key.split(':')[1])).size).toBe(500)
+    })
+
+    it('does not measure half of the queues while they are still being discovered', async () => {
+      await seedDiscoveredQueue('a-first')
+      const asked = mockRedis((command) =>
+        ['zrange', 'hmget', 'lrange'].includes(command) ? [] : 1
+      )
+      let finish = () => {}
+      const running = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const realDiscovery = { ...(await import('../lib/queue-discovery')) }
+      mock.module('../lib/queue-discovery', () => ({
+        ...realDiscovery,
+        waitForQueueDiscovery: () => running,
+      }))
+      try {
+        const answer = getSuggestions()
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(asked).toEqual([])
+        await seedDiscoveredQueue('b-second')
+        finish()
+        expect(await answer).toMatchObject({ mostWaiting: expect.any(Number) })
+        expect(new Set(asked.map(([, key]) => key.split(':')[1])).size).toBe(2)
+      } finally {
+        mock.module('../lib/queue-discovery', () => realDiscovery)
+      }
+    })
+
+    it('does not ask Redis without queues', async () => {
+      const asked = mockRedis(() => 0)
+      expect(await getSuggestions()).toEqual(UNKNOWN)
+      expect(asked).toEqual([])
+    })
+
+    it('answers that it does not know when Redis fails or hangs', async () => {
+      await seedDiscoveredQueue('a-first')
+      const mockExec = (exec: () => Promise<unknown>) => {
+        const chain = new Proxy({}, { get: (_, name) => (name === 'exec' ? exec : () => chain) })
+        mock.module('../lib/redis', () => ({
+          ...realRedisModule,
+          getRedis: async () => ({ pipeline: () => chain }),
+        }))
+      }
+      mockExec(async () => {
+        throw new Error('ECONNREFUSED redis://:secret@host')
+      })
+      expect(await getSuggestions()).toEqual(UNKNOWN)
+
+      // Its commands stay in memory until it answers, so nobody may add more meanwhile.
+      const running: Array<(replies: unknown[]) => void> = []
+      mockExec(() => new Promise((resolve) => running.push(resolve)))
+      const answers = await Promise.all([1, 2, 3].map(() => getSuggestions()))
+      expect(answers).toEqual([UNKNOWN, UNKNOWN, UNKNOWN])
+      const askedAgainAt = Date.now()
+      expect(await getSuggestions()).toEqual(UNKNOWN)
+      expect(Date.now() - askedAgainAt).toBeLessThan(1_000)
+      expect(running).toHaveLength(1)
+
+      // Another connection string is another user, with other permissions.
+      const other = getSuggestions('redis://other:secret@localhost:6379')
+      while (running.length < 2) await new Promise((resolve) => setTimeout(resolve, 5))
+      running[1]([])
+      expect(await other).toMatchObject({ hasSchedules: null, mostWaiting: null })
+
+      // Once it has answered, the connection is read again.
+      running[0]([])
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const next = getSuggestions()
+      while (running.length < 3) await new Promise((resolve) => setTimeout(resolve, 5))
+      running[2]([])
+      await next
+    })
+
+    it('leaves reads for others when one organization has a Redis that hangs', async () => {
+      await seedDiscoveredQueue('a-first')
+      const running: Array<(replies: unknown[]) => void> = []
+      const exec = () => new Promise((resolve) => running.push(resolve))
+      const chain = new Proxy({}, { get: (_, name) => (name === 'exec' ? exec : () => chain) })
+      mock.module('../lib/redis', () => ({
+        ...realRedisModule,
+        getRedis: async () => ({ pipeline: () => chain }),
+      }))
+      const until = async (count: number) => {
+        while (running.length < count) await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      const ask = async (organizationId: string, prefix: string) => {
+        const app = await createAlertsRouteApp({ organizationId, prefix })
+        return (await app.request('/suggestions')).json()
+      }
+      const warn = spyOn(console, 'warn').mockImplementation(() => {})
+      const answers: Array<Promise<unknown>> = []
+      try {
+        // Each prefix is a read of its own.
+        answers.push(ask('org-0', 'p0'), ask('org-0', 'p1'))
+        await until(2)
+        for (const prefix of ['p2', 'p3', 'p4']) {
+          expect(await ask('org-0', prefix)).toEqual(UNKNOWN)
+        }
+        expect(running).toHaveLength(2)
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn.mock.calls[0][0]).toContain('organization org-0 (2)')
+
+        // Others still get theirs, up to the limit for all.
+        for (let index = 1; index < 10; index += 1) {
+          answers.push(ask(`org-${index}`, 'p0'), ask(`org-${index}`, 'p1'))
+        }
+        await until(20)
+        for (const prefix of ['p0', 'p1']) expect(await ask('org-10', prefix)).toEqual(UNKNOWN)
+        expect(running).toHaveLength(20)
+        expect(warn).toHaveBeenCalledTimes(2)
+        expect(warn.mock.calls[1][0]).toContain('all organizations (20)')
+
+        // A read that ends makes room.
+        running[0]([])
+        await answers[0]
+        answers.push(ask('org-0', 'p2'))
+        await until(21)
+      } finally {
+        for (const answer of running) answer([])
+        await Promise.all(answers)
+        warn.mockRestore()
+      }
+    })
   })
 })

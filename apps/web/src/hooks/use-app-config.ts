@@ -33,6 +33,12 @@ const FALLBACK_APP_CONFIG: AppConfigResponse = {
   billing: {
     enabled: false,
   },
+  weeklyEmail: {
+    enabled: false,
+  },
+  email: {
+    enabled: false,
+  },
   version: {
     version: APP_BUILD_INFO.version,
     buildId: APP_BUILD_INFO.buildId,

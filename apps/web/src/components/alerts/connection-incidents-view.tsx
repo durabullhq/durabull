@@ -18,6 +18,7 @@ import {
   type IncidentStatusFilter,
   STATUS_FILTER_OPTIONS,
 } from '@/components/alerts/incident-status-filter'
+import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
@@ -50,6 +51,7 @@ export function ConnectionIncidentsView({
   const [resolvingEventId, setResolvingEventId] = useState<string | null>(null)
   const [acknowledgingEventId, setAcknowledgingEventId] = useState<string | null>(null)
   const [bulkResolveOpen, setBulkResolveOpen] = useState(false)
+  const [suggestionsShown, setSuggestionsShown] = useState(false)
   // Bumped only when opening (not closing) so BulkResolveDialog remounts with
   // fresh filter/selection state each time, without disrupting Radix's own
   // close animation.
@@ -166,6 +168,14 @@ export function ConnectionIncidentsView({
         ) : null}
       </AlertsHeader>
 
+      <SuggestedAlerts
+        key={connectionId}
+        orgSlug={orgSlug}
+        connectionId={connectionId}
+        placement="incidents"
+        onShownChange={setSuggestionsShown}
+      />
+
       {silentRuleCount > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-4 py-2.5 text-[13px]">
           <span className="flex items-center gap-2">
@@ -276,6 +286,7 @@ export function ConnectionIncidentsView({
             orgSlug={orgSlug}
             connectionId={connectionId}
             hasRules={rulesQuery.isLoading || rules.length > 0}
+            suggestionsShown={suggestionsShown}
           />
         ) : (
           <AlertEventsTable
@@ -306,10 +317,13 @@ function NoOpenIncidentsState({
   orgSlug,
   connectionId,
   hasRules,
+  suggestionsShown,
 }: {
   orgSlug: string
   connectionId: string
   hasRules: boolean
+  /** The suggested alerts above are then the next step, so this offers no second one. */
+  suggestionsShown: boolean
 }) {
   return (
     <EmptyState
@@ -321,7 +335,9 @@ function NoOpenIncidentsState({
       description={
         hasRules
           ? 'Nothing is firing on this connection. Rules are evaluated in the background and new incidents appear here with queue-level context.'
-          : 'Nothing is watching this connection yet. Create a rule to open an incident when failures spike, a queue stalls, or Redis runs hot.'
+          : suggestionsShown
+            ? 'Nothing is watching this connection yet. Turn on alerts above to open an incident when failures spike, a queue stalls, or Redis runs hot.'
+            : 'Nothing is watching this connection yet. Create a rule to open an incident when failures spike, a queue stalls, or Redis runs hot.'
       }
       actions={
         <>
@@ -330,11 +346,13 @@ function NoOpenIncidentsState({
               View rules
             </Link>
           </Button>
-          <Button asChild size="sm">
-            <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
-              Create rule
-            </Link>
-          </Button>
+          {suggestionsShown ? null : (
+            <Button asChild size="sm">
+              <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
+                Create rule
+              </Link>
+            </Button>
+          )}
         </>
       }
     />

@@ -2,11 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { resetServerAnalyticsForTests } from '@durabull/analytics/server'
 import { closeDb } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { Hono } from 'hono'
-
-import { resetServerAnalyticsForTests } from '@durabull/analytics/server'
 import {
   bootstrapServerAnalytics,
   resetCachedAnonymousInstanceIdForTests,
@@ -50,7 +49,7 @@ let tempPgliteDir = ''
 async function waitForFetchMock(
   fetchMock: ReturnType<typeof mock>,
   expectedCalls = 1,
-  timeoutMs = 5000
+  timeoutMs = 15_000
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {

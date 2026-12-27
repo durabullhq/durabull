@@ -27,7 +27,8 @@ import {
   getValidLinearAccessToken,
 } from '../lib/linear-oauth'
 import { queueSlackMessageSync } from '../lib/slack/alerts'
-import { requireOrganization } from '../middleware/auth'
+import { requireOrganization, resolveActiveOrganization } from '../middleware/auth'
+import { isOrgAdmin, isUserOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 
 const linearDefaultsSchema = z.object({
   defaultTeamId: z.string().min(1).nullable().optional(),
@@ -55,6 +56,10 @@ type LinearDefaultsInput = {
   defaultStateId?: string | null
   defaultPriority?: number | null
 }
+
+const LINEAR_ADMIN_ONLY_MESSAGE =
+  'Only organization owners and admins can change the Linear integration.'
+const linearAdminOnly = requireOrgAdmin(LINEAR_ADMIN_ONLY_MESSAGE)
 
 const app = new Hono()
   .use('*', async (c, next) => {
@@ -189,10 +194,16 @@ const app = new Hono()
       return c.json({ error: 'Organization is required' }, 403)
     }
 
-    const integration = await linearIntegrationRepository.findByOrganization(organizationId)
-    return c.json({ integration: integration ? serializeLinearIntegration(integration) : null })
+    const [integration, canManage] = await Promise.all([
+      linearIntegrationRepository.findByOrganization(organizationId),
+      isOrgAdmin(c),
+    ])
+    return c.json({
+      integration: integration ? serializeLinearIntegration(integration) : null,
+      canManage,
+    })
   })
-  .post('/integrations/linear/connect', async (c) => {
+  .post('/integrations/linear/connect', linearAdminOnly, async (c) => {
     const organizationId = c.get('organizationId')
     const user = c.get('user')
     if (!organizationId) {
@@ -263,6 +274,17 @@ const app = new Hono()
       if (!oauthState) {
         return c.json({ error: 'Linear OAuth state is invalid or expired.' }, 400)
       }
+      // Whoever started this can have been removed since.
+      const { refusal } = await resolveActiveOrganization(
+        c,
+        oauthState.userId,
+        oauthState.organizationId
+      )
+      if (refusal) return redirectToSettings(c, { linear: 'error', message: refusal.message })
+      // Roles can change while the Linear consent screen is open.
+      if (!(await isUserOrgAdmin(oauthState.organizationId, oauthState.userId))) {
+        return redirectToSettings(c, { linear: 'error', message: LINEAR_ADMIN_ONLY_MESSAGE })
+      }
 
       try {
         const { clientId, clientSecret } = getLinearOauthConfig()
@@ -299,27 +321,32 @@ const app = new Hono()
       }
     }
   )
-  .put('/integrations/linear', zValidator('json', putLinearIntegrationSchema), async (c) => {
-    const body = c.req.valid('json')
-    const organizationId = c.get('organizationId')
-    if (!organizationId) {
-      return c.json({ error: 'Organization is required' }, 403)
+  .put(
+    '/integrations/linear',
+    linearAdminOnly,
+    zValidator('json', putLinearIntegrationSchema),
+    async (c) => {
+      const body = c.req.valid('json')
+      const organizationId = c.get('organizationId')
+      if (!organizationId) {
+        return c.json({ error: 'Organization is required' }, 403)
+      }
+
+      const existing = await linearIntegrationRepository.findByOrganization(organizationId)
+      if (!existing) {
+        return c.json({ error: 'Linear integration is not configured.' }, 404)
+      }
+
+      const integration = await linearIntegrationRepository.updateDefaults(organizationId, {
+        validationStatus: existing.validationStatus,
+        lastValidatedAt: existing.lastValidatedAt,
+        ...normalizeLinearDefaults(body),
+      })
+
+      return c.json({ integration: integration ? serializeLinearIntegration(integration) : null })
     }
-
-    const existing = await linearIntegrationRepository.findByOrganization(organizationId)
-    if (!existing) {
-      return c.json({ error: 'Linear integration is not configured.' }, 404)
-    }
-
-    const integration = await linearIntegrationRepository.updateDefaults(organizationId, {
-      validationStatus: existing.validationStatus,
-      lastValidatedAt: existing.lastValidatedAt,
-      ...normalizeLinearDefaults(body),
-    })
-
-    return c.json({ integration: integration ? serializeLinearIntegration(integration) : null })
-  })
-  .delete('/integrations/linear', async (c) => {
+  )
+  .delete('/integrations/linear', linearAdminOnly, async (c) => {
     const organizationId = c.get('organizationId')
     if (!organizationId) {
       return c.json({ error: 'Organization is required' }, 403)

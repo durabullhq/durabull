@@ -226,7 +226,13 @@ export const LIMIT_LABELS: Record<LimitKey, { name: string; unit: string; singul
     unit: 'service accounts',
     singular: 'service account',
   },
-  'history.redis_health_days': { name: 'Redis health history', unit: 'days', singular: 'day' },
+  // Covers everything Durabull records over time. The key keeps its first name because stored
+  // entitlements use it.
+  'history.redis_health_days': {
+    name: 'Queue and Redis health history',
+    unit: 'days',
+    singular: 'day',
+  },
 }
 
 /** "1 connection", "5 connections": a quantity of a limited resource in words. */

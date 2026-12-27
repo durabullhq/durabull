@@ -66,6 +66,7 @@ export const billingOverview = {
   purchasesEnabled: true,
   trialEligible: false,
   trialDays: 14,
+  trialOfferDays: null as number | null,
   catalog: [],
 }
 

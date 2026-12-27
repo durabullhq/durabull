@@ -16,6 +16,7 @@ const MAX_CONTEXT_FIELDS = 30
 const SEVERITY_BY_RULE_TYPE: Partial<Record<AlertRuleType, PagerDutySeverity>> = {
   redis_health: 'critical',
   queue_stalled: 'critical',
+  workers_missing: 'critical',
 }
 
 export function pagerDutySeverity(ruleType: string): PagerDutySeverity {
@@ -62,7 +63,9 @@ function summaryText({ count, atLeast, queues }: PagerDutySummary): string {
 function safeText(value: string, maxLength = MAX_FIELD_LENGTH): string {
   const singleLine = value.replace(/\s+/g, ' ').trim()
   const redacted = String(sanitizeMcpOutput(singleLine, { maxTextLength: maxLength + 1 }).value)
-  return redacted.length > maxLength ? `${redacted.slice(0, maxLength - 1)}…` : redacted
+  if (redacted.length <= maxLength) return redacted
+  // A cut in the middle of an emoji leaves half of it, which is not valid text.
+  return `${redacted.slice(0, maxLength - 1).replace(/[\uD800-\uDBFF]$/, '')}…`
 }
 
 export function buildPagerDutyTrigger(input: {

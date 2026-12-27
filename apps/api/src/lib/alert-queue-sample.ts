@@ -379,7 +379,7 @@ export function describeRefusal(error: unknown): string | null {
   return null
 }
 
-function describeRedisError(error: unknown): string {
+export function describeRedisError(error: unknown): string {
   const code = /^[A-Z]{3,}\b/.exec(messageOf(error))?.[0]
   return (
     describeRefusal(error) ??

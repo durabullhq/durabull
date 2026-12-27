@@ -9,6 +9,13 @@
  */
 import { createHash } from 'node:crypto'
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
+import {
+  advanceSignals,
+  restoreSignals,
+  type SignalHistory,
+  type SignalPlan,
+  serializeSignals,
+} from './alert-signals'
 
 export const MINUTE_MS = 60_000
 /** The longest window the rule form allows. */
@@ -80,6 +87,8 @@ export interface QueueHistory {
   failedAhead?: number
   /** Tells apart the Redis servers and prefixes a connection has pointed to. */
   source?: string
+  /** Only kept for the rules in `alert-signals.ts`. */
+  signals?: SignalHistory
   /** Only set if the queue is not polled once a minute. */
   pollIntervalMs?: number
 }
@@ -93,6 +102,7 @@ export interface HistoryPlan {
   failureMinutes: number
   countCompletions: boolean
   trackWork: boolean
+  signals?: SignalPlan
 }
 
 export interface EventScan {
@@ -270,6 +280,7 @@ export function advanceHistory(options: {
     buckets = compact(buckets, now, plan.failureMinutes, ownInterval.pollIntervalMs, scan?.to)
   }
 
+  const maxGapMs = Math.max(MIN_WORK_GAP_MS, 2.5 * (options.pollIntervalMs ?? 0))
   return {
     failuresFrom: isFirstLook ? now : Math.max(previous?.failuresFrom ?? watchedFrom, windowStart),
     completionsFrom: plan.countCompletions
@@ -286,7 +297,7 @@ export function advanceHistory(options: {
           now,
           finished,
           !inGap,
-          (elapsed ?? 0) <= Math.max(MIN_WORK_GAP_MS, 2.5 * pollIntervalMs)
+          (elapsed ?? 0) <= maxGapMs
         )
       : null,
     // As long as it left something open, only reading on can settle that.
@@ -297,6 +308,19 @@ export function advanceHistory(options: {
         : null,
     ...(failedAhead > 0 ? { failedAhead } : {}),
     ...(options.source ? { source: options.source } : {}),
+    ...(plan.signals
+      ? {
+          signals: advanceSignals({
+            previous: previous?.signals ?? null,
+            previousAt: before?.lastCheckedAt.getTime() ?? null,
+            plan: plan.signals,
+            signals: snapshot.signals,
+            finished,
+            now,
+            maxGapMs,
+          }),
+        }
+      : {}),
     ...ownInterval,
   }
 }
@@ -540,6 +564,7 @@ export function serializeHistory(history: QueueHistory): Record<string, unknown>
     ...(scan?.readTo ? { r: scan.readTo } : {}),
     ...(history.failedAhead ? { a: history.failedAhead } : {}),
     ...(history.source ? { h: history.source } : {}),
+    ...(history.signals ? { q: serializeSignals(history.signals) } : {}),
     ...(history.pollIntervalMs ? { p: history.pollIntervalMs } : {}),
   }
 }
@@ -574,6 +599,7 @@ export function restoreHistory(value: unknown): QueueHistory | null {
   const [scanFrom = 0, scanTo = 0, until = 0, flags = 0, ...more] = numbers(stored.s) ?? []
   const ahead = unlessNone({ failed: more[0] ?? 0, completed: more[1] ?? 0 })
   const open = unlessNone({ failed: more[2] ?? 0, completed: more[3] ?? 0 })
+  const signals = restoreSignals(stored.q)
   return {
     failuresFrom: stored.f,
     completionsFrom: typeof stored.c === 'number' ? stored.c : null,
@@ -613,6 +639,7 @@ export function restoreHistory(value: unknown): QueueHistory | null {
       : null,
     ...(typeof stored.a === 'number' && stored.a > 0 ? { failedAhead: stored.a } : {}),
     ...(typeof stored.h === 'string' ? { source: stored.h } : {}),
+    ...(signals ? { signals } : {}),
     ...(typeof stored.p === 'number' && stored.p > 0 ? { pollIntervalMs: stored.p } : {}),
   }
 }

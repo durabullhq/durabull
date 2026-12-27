@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertEventDetailsDialog } from '@/components/alerts/alert-event-details-dialog'
+import { formatAlertDate } from '@/components/alerts/alert-primitives'
 import type { AlertDeliveryRecord, AlertEventRecord } from '@/hooks/use-alerts'
 
 const { mutateAsync, retryState, toastSuccess, toastError } = vi.hoisted(() => ({
@@ -109,6 +110,61 @@ describe('AlertEventDetailsDialog', () => {
     expect(
       screen.getByText('Linear team is required before alert delivery can create issues.')
     ).toBeInTheDocument()
+  })
+
+  it('lists missed schedules for people, and says how many more there are', () => {
+    const dueAt = '2026-03-24T09:18:37.152Z'
+    renderDialog(
+      createEvent({
+        type: 'schedule_missed',
+        context: {
+          graceMinutes: 10,
+          paused: false,
+          missedSchedules: 12,
+          schedulerId: 'nightly-report',
+          dueAt,
+          schedules: [
+            { id: 'nightly-report', dueAt, state: 'waiting' },
+            { id: 'cleanup', dueAt, state: 'stopped' },
+          ],
+        },
+      })
+    )
+
+    const context = screen.getByText('Missed schedules').closest('dl')
+    const due = formatAlertDate(dueAt)
+    const items = within(context as HTMLElement).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      `nightly-reportDue ${due} · not started`,
+      `cleanupDue ${due} · no next run planned`,
+      'and 10 more',
+    ])
+    expect(context).not.toHaveTextContent(/[{}[\]]|152Z|Grace|Paused|Scheduler Id/)
+  })
+
+  it('never lists more than a few schedules', () => {
+    const schedules = Array.from({ length: 40 }, (_, index) => ({ id: `s${index}`, dueAt: null }))
+    renderDialog(createEvent({ type: 'schedule_missed', context: { schedules }, deliveries: [] }))
+
+    expect(screen.getAllByRole('listitem')).toHaveLength(6)
+    expect(screen.getByText('and 35 more')).toBeInTheDocument()
+  })
+
+  it.each([
+    [
+      'workers_missing',
+      { workers: 0, waiting: 128, minWorkers: 1, missingMinutes: 5, onlyWhenWaiting: true },
+      'Connected workers0Waiting jobs128Duration7 min',
+    ],
+    [
+      'backlog',
+      { waiting: 1200, minWaiting: 1000, backlogMinutes: 5 },
+      'Waiting jobs1200Duration7 min',
+    ],
+  ] as const)('shows what was measured for %s, not the settings of the rule', (type, context, text) => {
+    renderDialog(createEvent({ type, context: { ...context, minutes: 7 } }))
+
+    expect(screen.getByText('Waiting jobs').closest('dl')?.textContent).toBe(text)
   })
 
   it('links to the incident that announced this one instead of showing its ID', async () => {

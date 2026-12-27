@@ -152,6 +152,8 @@ export type {
   NewOrganization,
   Organization,
 } from './organization/types'
+export { queueHistory } from './queue-history/schema'
+export type { NewQueueHistoryRow, QueueHistoryRow } from './queue-history/types'
 // Redis Connection schema exports
 export {
   type ConnectionEnvironment,
@@ -200,3 +202,4 @@ export type { NewUser, User } from './user/types'
 export { type Theme, ThemeValues } from './user-settings/enums'
 export { userSettings } from './user-settings/schema'
 export type { NewUserSettings, UserSettings } from './user-settings/types'
+export { weeklyEmailDelivery, weeklyEmailOptOut } from './weekly-email/schema'
