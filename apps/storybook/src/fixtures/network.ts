@@ -18,6 +18,7 @@ import {
   user,
   workers,
 } from './data'
+import { failedJobGroupsFixture } from './failed-job-groups'
 import { jobDependenciesFixture } from './job-dependencies'
 import { queueHistoryFixture } from './queue-history'
 
@@ -299,6 +300,7 @@ function readFixture(path: string, url: URL): unknown {
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))
     return { canDelete: true, reason: null, jobCounts: counts, workers: [], totalJobs: 0 }
+  if (path.endsWith('/failed-groups')) return failedJobGroupsFixture(state === 'empty')
   if (/\/jobs\/[^/]+\/dependencies$/.test(path))
     return jobDependenciesFixture(url, state === 'empty')
   if (path.endsWith('/stacktraces'))
@@ -429,6 +431,20 @@ export const worker = setupWorker(
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
     if (request.method === 'PUT' && path === '/user-settings/weekly-email')
       return HttpResponse.json(await request.json())
+    // The result accounts for every job of the group that was confirmed.
+    if (request.method === 'POST' && path.endsWith('/failed-groups/retry')) {
+      const { failures } = (await request.json()) as { failures: string[] }
+      const skipped = failures.length > 3 ? 3 : 0
+      return HttpResponse.json({
+        requested: failures.length,
+        retried: failures.length - skipped,
+        skipped,
+        failed: 0,
+        unconfirmed: 0,
+        remaining: 0,
+        errors: [],
+      })
+    }
     if (request.method !== 'GET')
       return HttpResponse.json({
         success: true,

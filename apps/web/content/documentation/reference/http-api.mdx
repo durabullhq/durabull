@@ -237,6 +237,8 @@ starts a scan and returns `202`; add `wait=true` to wait for completion and rece
 - `GET /queues/:queueName/jobs/:jobId/stacktraces`
 - `POST /queues/:queueName/jobs`
 - `POST /queues/:queueName/jobs/retry`
+- `GET /queues/:queueName/failed-groups`
+- `POST /queues/:queueName/failed-groups/retry`
 - `POST /queues/:queueName/jobs/remove`
 - `POST /queues/:queueName/jobs/invoke`
 - `POST /queues/:queueName/jobs/:jobId/data`
@@ -254,6 +256,15 @@ Data edits require `{ "data": ... }` and return `409` while a job is active. Sin
 `{}` or `{ "data": ... }` and requires a failed job. Bulk retry accepts either `jobIds` (maximum `100`)
 or `statuses` (`failed`, `completed`, or `all`), but not both. Retrying completed work can repeat
 application side effects.
+
+`GET .../failed-groups` groups the newest `1,000` failed jobs by job name and normalized failure reason.
+It returns up to 50 `groups`, a `rest` summary, `examined`, `total`, and `limited`. To retry one group,
+post its `failures` (maximum `1,000`), its `firstSeen` as `oldest`, and its `lastSeen` as `newest`. Each
+entry of `failures` names one failure of one job, so jobs that failed again are not touched. The
+response counts the `requested` jobs as `retried`, `skipped` (no longer failed, or failed again),
+`failed`, `unconfirmed` (sent, but Redis did not answer), and `remaining` (not attempted). Send the same
+request again to continue.
+See [Failed jobs by error](/documentation/workflows/job-lifecycle-and-debugging#failed-jobs-by-error).
 
 The two `/clear` routes accept `{ "keepMostRecent": N }`, defaulting to `0`. They permanently
 remove older logs or stack traces. `DELETE .../logs` removes all logs.
