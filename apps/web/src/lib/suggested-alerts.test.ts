@@ -107,6 +107,25 @@ describe('buildSuggestedAlerts', () => {
     }
   })
 
+  it('gives no other cause when Redis refused a permission', () => {
+    for (const key of ['failure-spike', 'growing-backlog']) {
+      const { reason } = suggestionFor(key, { problem: 'Not allowed to run ZCARD.' })
+      expect(reason).toContain('could not be measured. If you turn it on')
+      expect(reason).not.toMatch(/for example|500 queues/)
+    }
+  })
+
+  it('says which queues are too quiet for the failure rule', () => {
+    const reason = (facts: Partial<Facts>) => suggestionFor('failure-spike', facts).reason
+    expect(reason({ mostFailuresLastHour: 0 })).toMatch(
+      /fewer than about 300 jobs an hour.*failure rate rule with a small minimum sample/
+    )
+    // 150 in 5 minutes.
+    expect(reason({ mostFailuresLastHour: 600, mostFailuresTenMinutes: 100 })).toContain(
+      'fewer than about 1,800 jobs an hour'
+    )
+  })
+
   it('leaves the failure rule to the user when it is unclear what is normal', () => {
     const suggestion = suggestionFor('failure-spike', {
       mostFailuresLastHour: 100,

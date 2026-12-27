@@ -90,7 +90,13 @@ async function seedUser(id: string, name: string) {
 }
 
 async function createAlertsRouteApp(
-  options: { userId?: string; userName?: string; url?: string } = {}
+  options: {
+    userId?: string
+    userName?: string
+    url?: string
+    prefix?: string
+    organizationId?: string
+  } = {}
 ) {
   const { default: alertsRoutes } = await import('./alerts')
 
@@ -99,7 +105,8 @@ async function createAlertsRouteApp(
       c.set('connectionId', TEST_CONNECTION_ID)
       c.set('connectionUrl', options.url ?? 'redis://localhost:6379/0')
       c.set('connectionName', 'Primary Redis')
-      c.set('organizationId', TEST_ORG_ID)
+      c.set('organizationId', options.organizationId ?? TEST_ORG_ID)
+      if (options.prefix) c.set('connectionPrefix', options.prefix)
       c.set(
         'user',
         options.userId
@@ -2072,6 +2079,57 @@ describe('alerts routes', () => {
       while (running.length < 3) await new Promise((resolve) => setTimeout(resolve, 5))
       running[2]([])
       await next
+    })
+
+    it('leaves reads for others when one organization has a Redis that hangs', async () => {
+      await seedDiscoveredQueue('a-first')
+      const running: Array<(replies: unknown[]) => void> = []
+      const exec = () => new Promise((resolve) => running.push(resolve))
+      const chain = new Proxy({}, { get: (_, name) => (name === 'exec' ? exec : () => chain) })
+      mock.module('../lib/redis', () => ({
+        ...realRedisModule,
+        getRedis: async () => ({ pipeline: () => chain }),
+      }))
+      const until = async (count: number) => {
+        while (running.length < count) await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      const ask = async (organizationId: string, prefix: string) => {
+        const app = await createAlertsRouteApp({ organizationId, prefix })
+        return (await app.request('/suggestions')).json()
+      }
+      const warn = spyOn(console, 'warn').mockImplementation(() => {})
+      const answers: Array<Promise<unknown>> = []
+      try {
+        // Each prefix is a read of its own.
+        answers.push(ask('org-0', 'p0'), ask('org-0', 'p1'))
+        await until(2)
+        for (const prefix of ['p2', 'p3', 'p4']) {
+          expect(await ask('org-0', prefix)).toEqual(UNKNOWN)
+        }
+        expect(running).toHaveLength(2)
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn.mock.calls[0][0]).toContain('organization org-0 (2)')
+
+        // Others still get theirs, up to the limit for all.
+        for (let index = 1; index < 10; index += 1) {
+          answers.push(ask(`org-${index}`, 'p0'), ask(`org-${index}`, 'p1'))
+        }
+        await until(20)
+        for (const prefix of ['p0', 'p1']) expect(await ask('org-10', prefix)).toEqual(UNKNOWN)
+        expect(running).toHaveLength(20)
+        expect(warn).toHaveBeenCalledTimes(2)
+        expect(warn.mock.calls[1][0]).toContain('all organizations (20)')
+
+        // A read that ends makes room.
+        running[0]([])
+        await answers[0]
+        answers.push(ask('org-0', 'p2'))
+        await until(21)
+      } finally {
+        for (const answer of running) answer([])
+        await Promise.all(answers)
+        warn.mockRestore()
+      }
     })
   })
 })

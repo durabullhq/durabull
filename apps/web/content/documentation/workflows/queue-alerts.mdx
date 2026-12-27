@@ -36,6 +36,12 @@ before you confirm.
   normal for busy queues. If you turn them on, check their limits on the **Rules** page.
 - The failure rule is not selected if a queue's failed jobs cover only seconds, or look like part of a
   burst: how many are normal is then not known. If you turn it on, check its limit on the **Rules** page.
+- The failure rule does not notice a quiet queue that fails completely. 25 failures in 5 minutes are about
+  300 an hour, and a queue with fewer jobs than that stays below the limit even if all of them fail. For
+  such queues, add a **failure rate** rule whose minimum sample is below the number of jobs that finish
+  within its window, for example more than 50% of at least 10 jobs in 60 minutes. With fewer jobs than
+  the minimum sample, a failure rate rule does not fire either: the **Elevated error rate** template needs
+  250 jobs in 15 minutes, so lower its minimum sample.
 - What happens now counts as normal. If you connect during an outage, or within an hour after one, the
   limits can be too high. Check them on the **Rules** page when things are back to normal.
 - A paused queue does not count as a backlog. Its waiting jobs count again when you resume it, so a large
@@ -169,7 +175,8 @@ resolves an open incident, and **Run live test** shows **Unavailable** with the 
   scripts (`EVALSHA` and `EVAL`).
 
 If a queue is deleted, or you change the prefix of the connection, incidents about queues that are no
-longer found are resolved for rules that watch all queues. Two cases are different, because checking a
+longer found are resolved for rules that watch all queues, except incidents about a single failed job;
+resolve those yourself. Two cases are different, because checking a
 queue can create its entry in Redis again:
 
 - A rule that names the queue keeps watching it, so a workers rule set to **Always** keeps its incident

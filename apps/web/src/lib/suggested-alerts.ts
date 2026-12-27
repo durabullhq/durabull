@@ -48,9 +48,6 @@ function roundUp(value: number): number {
   return Math.ceil(value / step) * step
 }
 
-const NOT_MEASURED =
-  'could not be measured, for example because there are more than 500 queues or Redis did not answer in time. If you turn it on, check its limit on the Rules page.'
-
 /** Most useful first: a plan with little room gets the first ones. */
 export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert[] {
   const draftOf = (key: AlertRuleTemplate['key']): AlertRuleDraft => {
@@ -62,6 +59,12 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
   const failures = draftOf('failure-spike')
   const workers = draftOf('workers-gone')
   const backlog = draftOf('growing-backlog')
+
+  // A refused permission is named above the suggestions, so other causes would only mislead.
+  const examples = facts.problem
+    ? ''
+    : ', for example because there are more than 500 queues or Redis did not answer in time'
+  const notMeasured = `could not be measured${examples}. If you turn it on, check its limit on the Rules page.`
 
   // Three times the average of the last hour, and above its worst ten minutes, so that the usual
   // failures of a busy queue stay quiet, also when they come in bursts. A failure rate would fit such queues better, but without BullMQ metrics it cannot be
@@ -84,11 +87,16 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
   const backlogTooLarge = backlogLimit > BACKLOG_MAX
   if (backlogRaised && !backlogTooLarge) backlog.backlogMinWaiting = String(backlogLimit)
 
+  // The limit is a number of jobs, so a queue with fewer jobs stays below it whatever happens.
+  const quietBelow =
+    (Number(failures.failureThresholdCount) * 60) / Number(failures.failureThresholdWindowMinutes)
+  const quietQueues = ` It does not notice a quiet queue: with fewer than about ${formatNumber(quietBelow)} jobs an hour, all of them can fail. For such queues, add a failure rate rule with a small minimum sample.`
+
   const describeFailureLimit = () => {
     if (facts.failuresUnclear)
       return ' Not selected: a queue has failed jobs, but only from a short time or a single burst, so how many are normal is not known. If you turn it on, check its limit on the Rules page.'
     if (facts.mostFailuresLastHour === null)
-      return ` Not selected: how many jobs fail normally ${NOT_MEASURED}`
+      return ` Not selected: how many jobs fail normally ${notMeasured}`
     if (!failuresRaised) return ''
     if (isBursty)
       return ` The limit is above the ${formatNumber(failuresTenMinutes)} jobs that failed within 10 minutes in one queue in the last hour.`
@@ -102,7 +110,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
       key: 'failure-spike',
       draft: failures,
       condition: `Any queue has ${formatNumber(Number(failures.failureThresholdCount))} or more failed jobs within ${failures.failureThresholdWindowMinutes} minutes.`,
-      reason: `A bad deploy or a broken API shows up here first.${describeFailureLimit()}`,
+      reason: `A bad deploy or a broken API shows up here first.${describeFailureLimit()}${failuresTooMany ? '' : quietQueues}`,
       ...(facts.failuresUnclear || facts.mostFailuresLastHour === null
         ? { isUncertain: true }
         : {}),
@@ -126,7 +134,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
       condition: `Any queue has had ${formatNumber(Number(backlog.backlogMinWaiting))} or more waiting jobs for ${backlog.backlogMinutes} minutes.`,
       reason:
         facts.mostWaiting === null
-          ? `Your workers cannot keep up. Not selected: how many jobs wait normally ${NOT_MEASURED}`
+          ? `Your workers cannot keep up. Not selected: how many jobs wait normally ${notMeasured}`
           : backlogRaised
             ? `Your workers cannot keep up. The limit is above the ${formatNumber(waiting)} jobs waiting in one queue now.`
             : 'Your workers cannot keep up with new jobs.',

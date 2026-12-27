@@ -252,17 +252,42 @@ function watchesTheSame(
 const SUGGESTION_MAX_QUEUES = 500
 const SUGGESTION_TIMEOUT_MS = 3_000
 const SUGGESTION_MAX_READS = 20
+const SUGGESTION_MAX_READS_PER_ORGANIZATION = 2
 
 /**
  * The reads that are running, by organization, connection and how it is reached. An answer that
  * comes too late cannot be cancelled: its commands wait in memory until Redis answers or the client
- * is closed. So a connection never has more than one of them, and there is a limit for all.
+ * is closed. So a connection never has more than one of them, and there is a limit for all. The one
+ * per organization keeps a customer whose Redis hangs from taking the reads of the others.
  */
-const suggestionReads = new Map<string, { facts: Promise<SuggestionFacts>; isLate: boolean }>()
+const suggestionReads = new Map<
+  string,
+  { organizationId: string; facts: Promise<SuggestionFacts>; isLate: boolean }
+>()
+/** Limits that were logged. Each is forgotten when a read that counts for it ends. */
+const loggedReadLimits = new Set<string>()
+
+function hasRoomForSuggestionRead(organizationId: string): boolean {
+  let ofOrganization = 0
+  for (const read of suggestionReads.values()) {
+    if (read.organizationId === organizationId) ofOrganization += 1
+  }
+  const isOrganizationFull = ofOrganization >= SUGGESTION_MAX_READS_PER_ORGANIZATION
+  if (!isOrganizationFull && suggestionReads.size < SUGGESTION_MAX_READS) return true
+  const limit = isOrganizationFull ? `organization ${organizationId}` : 'all organizations'
+  if (!loggedReadLimits.has(limit)) {
+    loggedReadLimits.add(limit)
+    console.warn(
+      `[alerts] Limit of running reads for suggested alerts reached for ${limit} (${isOrganizationFull ? ofOrganization : suggestionReads.size}). Suggestions are shown without measurements until one ends.`
+    )
+  }
+  return false
+}
 
 /** Unknown, not an error, when Redis does not answer in time: the suggestions work without it. */
 async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
   const connectionId = c.get('connectionId')
+  const organizationId = c.get('organizationId') as string
   const readFacts = async (): Promise<SuggestionFacts> => {
     // The answer is asked for once, so it should not miss the queues that are being discovered.
     // If that fails, the queues that are known already still count.
@@ -289,7 +314,7 @@ async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
     }
   }
   const key = JSON.stringify([
-    c.get('organizationId'),
+    organizationId,
     connectionId,
     c.get('connectionUrl'),
     c.get('connectionPrefix'),
@@ -297,8 +322,13 @@ async function connectionSuggestionFacts(c: Context): Promise<SuggestionFacts> {
   ])
   let read = suggestionReads.get(key)
   if (!read) {
-    if (suggestionReads.size >= SUGGESTION_MAX_READS) return UNKNOWN_FACTS
-    read = { facts: readFacts().finally(() => suggestionReads.delete(key)), isLate: false }
+    if (!hasRoomForSuggestionRead(organizationId)) return UNKNOWN_FACTS
+    const facts = readFacts().finally(() => {
+      suggestionReads.delete(key)
+      loggedReadLimits.delete(`organization ${organizationId}`)
+      loggedReadLimits.delete('all organizations')
+    })
+    read = { organizationId, facts, isLate: false }
     suggestionReads.set(key, read)
     // Whoever waits handles the error. After the time limit, nobody does.
     read.facts.catch(() => {})
