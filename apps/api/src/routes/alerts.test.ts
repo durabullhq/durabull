@@ -301,6 +301,50 @@ describe('alerts routes', () => {
     expect(await reasons('d', { t: now })).toEqual(none)
   })
 
+  it('lists every rule that Redis refuses with the reason', async () => {
+    const base = {
+      organizationId: TEST_ORG_ID,
+      connectionId: TEST_CONNECTION_ID,
+      cooldownMinutes: 30,
+      config: {},
+    }
+    for (const [name, type, enabled] of [
+      ['stalled', 'queue_stalled', true],
+      ['backlog', 'backlog', true],
+      ['off', 'backlog', false],
+      ['redis', 'redis_health', true],
+    ] as const) {
+      await alertRuleRepository.create({ ...base, name, type, enabled })
+    }
+    const app = await createAlertsRouteApp()
+    const refused = async (isTotal: boolean, age = 0) => {
+      await alertCheckCursorRepository.upsert({
+        connectionId: TEST_CONNECTION_ID,
+        queueName: '__durabull_internal__:refusals',
+        lastCheckedAt: new Date(Date.now() - age),
+        lastFailedCount: 0,
+        lastCompletedCount: 0,
+        lastMetricsSnapshot: {
+          kind: 'refusals',
+          refusals: [{ queueName: 'a', reason: 'The Redis user lacks a permission.', isTotal }],
+        },
+      })
+      const { rules } = (await (await app.request('/rules')).json()) as {
+        rules: Array<{ name: string; cannotCheck: string | null }>
+      }
+      for (const { cannotCheck } of rules) {
+        expect([
+          null,
+          'Redis refuses what this rule needs. The Redis user lacks a permission.',
+        ]).toContain(cannotCheck)
+      }
+      return rules.flatMap((rule) => (rule.cannotCheck ? [rule.name] : [])).sort()
+    }
+    expect(await refused(true, 25 * 60 * 60_000)).toEqual([])
+    expect(await refused(true)).toEqual(['backlog', 'stalled'])
+    expect(await refused(false)).toEqual(['backlog'])
+  })
+
   it('rejects invalid rule configs on create', async () => {
     const app = await createAlertsRouteApp()
 

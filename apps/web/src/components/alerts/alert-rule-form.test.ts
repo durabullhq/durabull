@@ -289,7 +289,7 @@ describe('alert rule form helpers', () => {
       type: 'schedule_missed' as const,
       input: { scheduleMissedGraceMinutes: '20' },
       config: { graceMinutes: 20 },
-      fragment: 'a scheduled job that has not started 20 min after it was due',
+      fragment: 'a scheduled job that is 20 min late',
       invalid: { scheduleMissedGraceMinutes: '0' },
     },
   ])('saves, reads and checks $type rules', ({ type, input, config, fragment, invalid }) => {
@@ -699,37 +699,36 @@ describe('buildSentenceTokens', () => {
     const base = createAlertRuleDraft()
 
     const allQueues = buildSentenceTokens({ ...base, queueFilterMode: 'exclude' })
-    expect(allQueues[0]).toMatchObject({ label: 'all queues', set: true })
+    expect(allQueues[0]).toMatchObject({ label: 'any queue', set: true })
 
     const excludeTwo = buildSentenceTokens({
       ...base,
       queueFilterMode: 'exclude',
       selectedQueueNames: ['debug', 'test'],
     })
-    expect(excludeTwo[0]).toMatchObject({ label: 'all queues except 2', set: true })
+    expect(excludeTwo[0]).toMatchObject({ label: 'any queue except 2', set: true })
 
     const includeTwo = buildSentenceTokens({
       ...base,
       selectedQueueNames: ['email-send', 'sms-send'],
     })
-    expect(includeTwo[0]).toMatchObject({ label: 'email-send, sms-send', set: true })
+    expect(includeTwo[0]).toMatchObject({ label: 'email-send or sms-send', set: true })
 
     const includeMany = buildSentenceTokens({
       ...base,
       selectedQueueNames: ['a', 'b', 'c'],
     })
-    expect(includeMany[0]).toMatchObject({ label: '3 queues', set: true })
+    expect(includeMany[0]).toMatchObject({ label: 'any of 3 queues', set: true })
   })
 
-  it('tells one queue from several', () => {
-    const base = createAlertRuleDraft()
-    const isPlural = (draft: Partial<typeof base>) =>
-      buildSentenceTokens({ ...base, queueFilterMode: 'include', ...draft })[0].plural
-    expect(isPlural({ selectedQueueNames: ['email'] })).toBe(false)
-    expect(isPlural({ selectedQueueNames: ['email', 'sms'] })).toBe(true)
-    expect(isPlural({ selectedQueueNames: ['a', 'b', 'c'] })).toBe(true)
-    expect(isPlural({ queueFilterMode: 'exclude', selectedQueueNames: ['email'] })).toBe(true)
-    expect(isPlural({ type: 'redis_health' })).toBe(false)
+  it('has a verb that fits the condition', () => {
+    const verb = (type: EditableAlertRule['type']) =>
+      buildSentenceTokens({ ...createAlertRuleDraft(), type })[1].verb
+    expect(verb('workers_missing')).toBe('has')
+    expect(verb('backlog')).toBe('has')
+    expect(verb('schedule_missed')).toBe('has')
+    expect(verb('failure_threshold')).toBe('records')
+    expect(verb('queue_stalled')).toBe('records')
   })
 
   it('renders per-type condition fragments', () => {

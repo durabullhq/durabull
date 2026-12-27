@@ -27,7 +27,8 @@ const MAX_SCHEDULE_ID_LENGTH = 100
  *
  * A schedule's score in the `repeat` set is when it is due next. BullMQ moves it on when a worker
  * starts the run. So a score in the past means that the run still waits, that the schedule has
- * ended (limit, end date), or that BullMQ failed to plan the next run.
+ * ended (limit, end date), or that BullMQ failed to plan the next run. The last two can only be told
+ * apart by the last run. If that is gone, the schedule counts as unclear and raises no alert.
  */
 const QUEUE_SIGNALS_SCRIPT = `
 local rcall = redis.call
@@ -70,9 +71,15 @@ local overdue, checked, unclear = {}, 0, 0
 if ARGV[4] ~= '' then
   local limit = tonumber(ARGV[5])
   local grace = tonumber(ARGV[4])
+  local lastFollowed = 6 + tonumber(ARGV[6])
+  -- Found to have stopped while their last run was still there.
+  local stopped = {}
+  for i = lastFollowed + 1, #ARGV do stopped[ARGV[i]] = true end
+  local function isSet(value) return value ~= nil and value ~= cjson.null end
   local function check(id, due)
     local dueText = string.format('%.0f', due)
-    local job = rcall('HMGET', KEYS[4] .. ':' .. id .. ':' .. dueText, 'timestamp', 'processedOn')
+    local job = rcall('HMGET', KEYS[4] .. ':' .. id .. ':' .. dueText, 'timestamp', 'processedOn',
+      'nrjid')
     local started = tonumber(job[2] or '')
     local waits = job[1] and not started
     if not job[1] then
@@ -89,19 +96,31 @@ if ARGV[4] ~= '' then
       overdue[#overdue + 1] = 0
       overdue[#overdue + 1] = due
     else
-      local s = rcall('HMGET', KEYS[4] .. ':' .. id, 'ic', 'limit', 'endDate', 'every', 'pattern')
-      local endsAt = tonumber(s[3] or '')
-      local pattern = s[5] or ''
+      local s = rcall('HMGET', KEYS[4] .. ':' .. id, 'ic', 'endDate', 'every', 'pattern', 'limit')
+      -- BullMQ decides by the last run whether another one follows. What it keeps in the schedule
+      -- can lack the limit (older API, older versions) or count wrongly (saved again, 5.44).
+      local run = nil
+      if job[1] then
+        local key = KEYS[4] .. ':' .. id .. ':' .. dueText
+        local parsed, opts = pcall(cjson.decode, rcall('HGET', key, 'opts') or '')
+        run = parsed and type(opts) == 'table' and type(opts['repeat']) == 'table' and opts['repeat']
+      end
+      local limit = run and isSet(run['limit']) and (tonumber(run['limit']) or 0)
+      local endsAt = tonumber(s[2] or '') or run and tonumber(run['endDate'])
+      if limit and (tonumber(run['count']) or 0) >= limit or endsAt and endsAt < at then return end
+      local pattern = s[4] or ''
       -- A strategy of the customer's own can end whenever it likes; cron patterns do not.
-      local recurs = s[4] or string.sub(pattern, 1, 1) == '@'
+      local recurs = s[3] or string.sub(pattern, 1, 1) == '@'
         or string.match(pattern, '^%s*%S+%s+%S+%s+%S+%s+%S+%s+%S+%s*%S*%s*$')
           and not string.find(pattern, '[=;]')
-      if not s[1] then
-        if not (endsAt and endsAt < at) then unclear = unclear + 1 end
-      elseif recurs and (not s[2] or (tonumber(s[1]) or 0) < (tonumber(s[2]) or 0))
-        -- The last run by a pattern can be long before the end date, so only intervals are certain.
-        -- Close to that date, the clocks may disagree on whether it has passed.
-        and (not s[3] or s[4] and endsAt and endsAt > at + grace) then
+      -- The last run by a pattern can be long before the end date, so only intervals are certain.
+      -- Close to that date, the clocks may disagree on whether it has passed.
+      local goesOn = not s[2] and not (run and isSet(run['endDate']))
+        or s[3] and endsAt and endsAt > at + grace
+      -- 5.44 can put a schedule that is saved during a run back to a run that has a successor. It
+      -- then stops if it has no limit; with one, a later run may have been the last.
+      if job[3] and (limit or s[5]) then goesOn = false end
+      if s[1] and run and recurs and goesOn or not job[1] and stopped[dueText .. ':' .. id] then
         local lateSince = math.max(due, started or 0)
         if at - lateSince >= grace then
           overdue[#overdue + 1] = string.sub(id, 1, 400)
@@ -109,6 +128,8 @@ if ARGV[4] ~= '' then
           overdue[#overdue + 1] = 1
           overdue[#overdue + 1] = lateSince
         end
+      else
+        unclear = unclear + 1
       end
     end
   end
@@ -122,7 +143,7 @@ if ARGV[4] ~= '' then
   end
   -- An open incident can only end if the state of its schedules is known.
   if checked >= limit then
-    for i = 6, #ARGV do
+    for i = 7, lastFollowed do
       local due = tonumber(rcall('ZSCORE', KEYS[4], ARGV[i]) or '')
       if due and due > 0 and due <= at - grace and not seen[ARGV[i]] then
         seen[ARGV[i]] = true
@@ -219,6 +240,8 @@ export async function readQueueSignals(
     follow?: string[]
     /** Those are all that open incidents know of, so once they recover, all is well. */
     followsAll?: boolean
+    /** Schedules known to have stopped, see `Announcement.stopped`. */
+    stopped?: string[]
   } = {}
 ): Promise<SignalsRead> {
   try {
@@ -241,7 +264,9 @@ export async function readQueueSignals(
       wantsWorkers ? '1' : '0',
       plan.graceMinutes === null ? '' : plan.graceMinutes * 60_000,
       MAX_SCHEDULES_CHECKED,
-      ...follow
+      follow.length,
+      ...follow,
+      ...(options.stopped ?? [])
     )
     if (!reply) return { signals: null }
     const [

@@ -258,57 +258,128 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       await worker.close()
       await age('limited', 60)
       await age('dated', 60)
-      expect((await read())?.schedules).toEqual({ overdue: [], truncated: false, unclear: 0 })
+      // Without its last run, a limited one could also be broken.
+      const unclear = removed ? 1 : 0
+      expect((await read())?.schedules).toEqual({ overdue: [], truncated: false, unclear })
     })
 
-    it.each(['started', 'removed'])('finds a schedule without a next run: %s', async (how) => {
+    /** Ages the next run as if a worker had started it that long ago and planned no other one. */
+    async function stop(id: string, minutes = 60, startedMinutesAgo = 30) {
+      const due = await age(id, minutes)
+      const key = `${queue.keys.repeat}:${id}:${due}`
+      await redis.hset(key, 'processedOn', Date.now() - startedMinutesAgo * MINUTE)
+      return { due, key }
+    }
+
+    it('finds a schedule whose last run started but planned no next one', async () => {
       await queue.upsertJobScheduler('broken', { every: 3_600_000 })
-      await queue
-        .upsertJobScheduler('own strategy', { pattern: 'FREQ=DAILY;COUNT=1', every: undefined })
-        .catch(() => {})
-      const due = await age('broken', 60)
-      const key = `${queue.keys.repeat}:broken:${due}`
-      if (how === 'removed') {
-        await queue.remove(`repeat:broken:${due}`).catch(() => {})
-        await redis.del(key)
-      } else {
-        await redis.hset(key, 'processedOn', Date.now() - 30 * MINUTE)
-      }
+      const { due, key } = await stop('broken')
       expect(await overdue()).toEqual([
-        {
-          id: 'broken',
-          dueAt: due,
-          state: 'stopped',
-          lateSince: how === 'removed' ? due : expect.any(Number),
-        },
+        { id: 'broken', dueAt: due, state: 'stopped', lateSince: expect.any(Number) },
       ])
       // A run that only just started has not had the time to plan the next one.
-      if (how === 'started') {
-        await redis.hset(key, 'processedOn', Date.now())
-        expect(await overdue()).toEqual([])
-      }
+      await redis.hset(key, 'processedOn', Date.now())
+      expect((await read())?.schedules).toMatchObject({ overdue: [], unclear: 0 })
     })
 
-    it('finds one without a next run although it has a limit or an end date', async () => {
+    it('knows that it cannot tell once the last run is gone', async () => {
+      await queue.upsertJobScheduler('broken', { every: 3_600_000 })
+      const { due, key } = await stop('broken')
+      await redis.del(key)
+      const gone = { overdue: [], truncated: false, unclear: 1 }
+      expect((await read())?.schedules).toEqual(gone)
+      // An open incident has seen that run, so it goes on until the schedule does.
+      const known = async (stopped: string[]) => {
+        const plan = { workers: [], backlogs: [], graceMinutes: 10 }
+        const options = { follow: ['broken'], stopped }
+        return (await readQueueSignals(queue, plan, createWorkerNames(), options)).signals
+          ?.schedules
+      }
+      expect(await known([`${due}:broken`])).toMatchObject({
+        overdue: [{ id: 'broken', state: 'stopped', dueAt: due }],
+        unclear: 0,
+      })
+      expect(await known([`${due - 1}:broken`])).toEqual(gone)
+      await queue.upsertJobScheduler('broken', { every: 3_600_000 })
+      expect((await known([`${due}:broken`]))?.overdue).toEqual([])
+    })
+
+    it('tells a stopped schedule from an ended one by its last run', async () => {
       const day = 24 * 60 * MINUTE
       const schedules = {
         'below its limit': { every: day, limit: 5 },
         'before its end': { every: day, endDate: Date.now() + day },
         'at its limit': { every: day, limit: 1 },
+        // It starts to count at two, and the schedule itself does not say so.
+        'at its limit by count': { every: day, limit: 3, count: 2 },
         // The clocks may disagree on this one.
         'about to end': { every: day, endDate: Date.now() + MINUTE },
         // Its last run may have been the last one before the end date.
         'by a pattern': { pattern: '0 0 1 1 *', endDate: Date.now() + 800 * day },
+        // Below its limit, but BullMQ 5.44 moved it back to a run that has a successor.
+        'moved back': { every: day, limit: 5 },
+        // Without a limit, that ends it by mistake.
+        'moved back for good': { every: day },
       }
       for (const [id, repeat] of Object.entries(schedules)) {
         await queue.upsertJobScheduler(id, repeat)
-        await redis.del(`${queue.keys.repeat}:${id}:${await age(id, 60)}`)
+        const { key } = await stop(id)
+        if (id.startsWith('moved')) await redis.hset(key, 'nrjid', 'repeat:next')
       }
-      const found = (await overdue()) ?? []
-      expect(found.map(({ id, state }) => [id, state]).sort()).toEqual([
+      // The older API stores the limit nowhere else.
+      await queue.add('report', {}, { repeat: { every: day, limit: 1 } })
+      const ids = await redis.zrange(queue.keys.repeat ?? '', 0, -1)
+      await stop(ids.find((id) => !(id in schedules)) ?? '')
+      const found = await read()
+      expect(found?.schedules?.overdue.map(({ id, state }) => [id, state]).sort()).toEqual([
         ['before its end', 'stopped'],
         ['below its limit', 'stopped'],
+        ['moved back for good', 'stopped'],
       ])
+      expect(found?.schedules?.unclear).toBe(3)
+    })
+
+    it.each([
+      ['kept', {}],
+      ['removed', { removeOnComplete: true, removeOnFail: true }],
+    ])('raises no alert when workers reach the limit, runs %s', async (kept, opts) => {
+      const repeat = { every: 60, limit: 3 }
+      await queue.upsertJobScheduler('every', repeat, { opts })
+      await queue.upsertJobScheduler('counted', { ...repeat, limit: 4, count: 2 }, { opts })
+      await queue.upsertJobScheduler('cron', { pattern: '* * * * * *', limit: 2 }, { opts })
+      await queue.add('old every', {}, { ...opts, repeat })
+      await queue.add('old cron', {}, { ...opts, repeat: { pattern: '* * * * * *', limit: 2 } })
+      const distantEnd = Date.now() + 24 * 60 * MINUTE
+      await queue.add(
+        'old end',
+        {},
+        { ...opts, repeat: { ...repeat, limit: 2, endDate: distantEnd } }
+      )
+      const runs: Record<string, number> = {}
+      const worker = new Worker(
+        queue.name,
+        async (job) => {
+          const id = job.repeatJobKey ?? ''
+          runs[id] = (runs[id] ?? 0) + 1
+          if (runs[id] === 2) throw new Error('fails')
+        },
+        { connection: { url } }
+      )
+      cleanups.push(() => worker.close(true))
+      let last = ''
+      let since = Date.now()
+      await until(() => {
+        const now = JSON.stringify(runs)
+        if (now !== last) [last, since] = [now, Date.now()]
+        return Object.keys(runs).length === 6 && Date.now() - since > 2_500
+      })
+      await worker.close()
+      const signals = await read({ graceMinutes: 1 / 60 })
+      expect(signals?.schedules).toEqual({
+        overdue: [],
+        truncated: false,
+        unclear: kept === 'kept' ? 0 : 6,
+      })
     })
 
     it('understands repeatable jobs of the old API', async () => {
@@ -335,7 +406,7 @@ describe.skipIf(!url)('queue signals from a real Redis', () => {
       const startedAt = performance.now()
       const signals = await read()
       expect(performance.now() - startedAt).toBeLessThan(1_000)
-      expect(signals?.schedules).toEqual({ overdue: [], truncated: true, unclear: 0 })
+      expect(signals?.schedules).toEqual({ overdue: [], truncated: true, unclear: 500 })
       // One that was missed since is found all the same.
       await queue.upsertJobScheduler('hourly', { pattern: '0 * * * *' })
       const due = await age('hourly', 11)

@@ -31,7 +31,9 @@ import {
 } from '@durabull/dal'
 import * as emailModule from '@durabull/email'
 import { env } from '@durabull/env'
+import { eq } from 'drizzle-orm'
 import * as entitlementsModule from '../billing/entitlements'
+import { REFUSALS_CURSOR_SCOPE } from './alert-refusals'
 import * as webhookModule from './alert-webhook-client'
 import * as linearModule from './linear-client'
 import * as linearOauthModule from './linear-oauth'
@@ -193,6 +195,101 @@ describe('one rule for many queues', () => {
     expect(await poll()).toEqual([])
     expect(open(await events())).toHaveLength(0)
   }, 60_000)
+
+  describe('when a queue is no longer discovered', () => {
+    const forget = async (name: string) =>
+      (await getDb()).delete(redisDiscoveredQueue).where(eq(redisDiscoveredQueue.name, name))
+
+    async function openIncidents() {
+      const test = await setUp(3)
+      for (const queue of queues.values()) queue.waiting = 1
+      for (const queue of queues.values()) queue.emit('waiting', START - 60 * MINUTE)
+      for (let index = 0; index < 6; index += 1) await test.poll()
+      expect(open(await test.events())).toHaveLength(3)
+      return test
+    }
+
+    it('ends its incident if it was deleted', async () => {
+      const { poll, events } = await openIncidents()
+      const [gone] = queues.values()
+      if (gone) gone.deleted = true
+      await forget('queue-000')
+      await poll()
+      const all = await events()
+      expect(
+        open(all)
+          .map((event) => event.queueName)
+          .sort()
+      ).toEqual(['queue-001', 'queue-002'])
+      expect(all.find((event) => event.queueName === 'queue-000')?.status).toBe('resolved')
+    })
+
+    it('goes on checking it while it exists', async () => {
+      const { poll, events } = await openIncidents()
+      await forget('queue-000')
+      await poll()
+      expect(open(await events())).toHaveLength(3)
+      for (const queue of queues.values()) queue.waiting = 0
+      await poll()
+      expect(open(await events())).toHaveLength(0)
+    })
+  })
+
+  describe('when Redis refuses something', () => {
+    const denied = (command: string) =>
+      new Error(`NOPERM User secret-name has no permissions to run the '${command}' command`)
+
+    async function reasons(rule: AlertRule) {
+      const { findRefusals } = await import('./alert-refusals')
+      const refusalOf = await findRefusals(connectionId)
+      const types = ['queue_stalled', 'failure_rate', 'backlog', 'schedule_missed', 'redis_health']
+      return types.filter((type) => refusalOf({ ...rule, type: type as AlertRule['type'] }))
+    }
+
+    it('remembers which rules cannot be checked until they can', async () => {
+      const { rule, poll } = await setUp(2)
+      await poll()
+      expect(await reasons(rule)).toEqual([])
+      const queue = queues.get('queue-001') as SimulatedQueue
+      const getJobCounts = queue.getJobCounts
+      queue.getJobCounts = async () => {
+        throw denied('evalsha')
+      }
+      await poll()
+      const all = ['queue_stalled', 'failure_rate', 'backlog', 'schedule_missed']
+      expect(await reasons(rule)).toEqual(all)
+      expect(await reasons({ ...rule, queueName: 'queue-000' })).toEqual([])
+      expect(await reasons({ ...rule, queueName: 'queue-001' })).toEqual(all)
+      const row = await alertCheckCursorRepository.findByConnectionQueue(
+        connectionId,
+        REFUSALS_CURSOR_SCOPE
+      )
+      expect(JSON.stringify(row)).toContain('EVALSHA')
+      expect(JSON.stringify(row)).not.toContain('secret-name')
+      queue.getJobCounts = getJobCounts
+      await poll()
+      expect(await reasons(rule)).toEqual([])
+    })
+
+    it('marks only the rules that need what is refused', async () => {
+      const { rule, poll } = await setUp(1, {
+        type: 'schedule_missed',
+        config: { graceMinutes: 5 },
+      })
+      const [queue] = queues.values()
+      if (!queue) throw new Error('No queue')
+      Object.assign(queue, { name: 'queue-000', opts: { prefix: 'bull' } })
+      queue.client = queue.client.then((client) =>
+        Object.assign(client, {
+          durabullQueueSignals: async () => {
+            throw denied('hmget')
+          },
+        })
+      )
+      await poll()
+      expect(await reasons(rule)).toEqual(['backlog', 'schedule_missed'])
+    })
+  })
 
   it('announces everything once after a crash between incident and message', async () => {
     const { poll, events } = await setUp(12)

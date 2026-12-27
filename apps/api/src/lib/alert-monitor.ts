@@ -41,7 +41,18 @@ import {
   type NotificationChannel,
   processAlertDeliveries,
 } from './alert-notifier'
-import { confirmWithEvents, createScanBudget, readQueueSnapshot } from './alert-queue-sample'
+import {
+  confirmWithEvents,
+  createScanBudget,
+  describeRefusal,
+  readQueueSnapshot,
+} from './alert-queue-sample'
+import {
+  isRuleApplicableToQueue,
+  REFUSALS_CURSOR_SCOPE,
+  RefusalLog,
+  restoreRefusals,
+} from './alert-refusals'
 import {
   finalizePendingAlertRuleDeletion,
   syncLinearIssuesForResolvedEvents,
@@ -261,23 +272,17 @@ function getUniqueQueueNames(rules: AlertRule[], discoveredQueueNames: string[])
   return Array.from(queueNames)
 }
 
-function isRuleApplicableToQueue(rule: AlertRule, queueName: string): boolean {
-  if (rule.queueFilterMode === 'include') {
-    const included = Array.isArray(rule.filterQueueNames) ? rule.filterQueueNames : []
-    if (included.length > 0) return included.includes(queueName)
-    return rule.queueName === queueName
-  }
+const QUEUE_IS_GONE: AlertEvaluation = {
+  triggered: false,
+  available: true,
+  summary: 'The queue no longer exists.',
+  context: {},
+}
 
-  if (rule.queueFilterMode === 'exclude') {
-    const excluded = Array.isArray(rule.filterQueueNames) ? rule.filterQueueNames : []
-    return !excluded.includes(queueName)
-  }
-
-  if (rule.queueName !== null) {
-    return rule.queueName === queueName
-  }
-
-  return true
+/** BullMQ keeps this key as long as the queue is there, also when it is empty. */
+async function queueExists(queue: Queue): Promise<boolean> {
+  const client = await queue.client
+  return (await client.exists(queue.keys.meta ?? '')) > 0
 }
 
 async function loadDiscoveredQueueNames(connectionId: string): Promise<string[]> {
@@ -661,6 +666,19 @@ async function processConnection(
 
     const discoveredQueueNames = await loadDiscoveredQueueNames(connectionId)
     const queueNames = getUniqueQueueNames(queueRules, discoveredQueueNames)
+    // Rules for all queues lose sight of a queue that is deleted. Its incidents must still end.
+    const watched = new Set(queueNames)
+    const undiscovered = new Set<string>()
+    const rulesById = new Map(queueRules.map((rule) => [rule.id, rule]))
+    for (const scope of activeScopes.keys()) {
+      const separator = scope.indexOf(':')
+      const rule = rulesById.get(scope.slice(0, separator))
+      const queueName = scope.slice(separator + 1)
+      if (rule && !watched.has(queueName) && isRuleApplicableToQueue(rule, queueName)) {
+        undiscovered.add(queueName)
+      }
+    }
+    queueNames.push(...undiscovered)
     if (queueNames.length === 0) return
 
     const source = historySource(connection)
@@ -686,8 +704,11 @@ async function processConnection(
     const scanBudget = createScanBudget()
     const workerNames = createWorkerNames()
     const announcements = new AnnouncementLimit()
+    const refusals = new RefusalLog()
+    let tried = 0
     const processQueue = async (queueName: string) => {
       if (!mayContinueBackgroundWork()) return
+      tried += 1
       const queue = await getQueue(
         connectionId,
         connection.url,
@@ -695,6 +716,14 @@ async function processConnection(
         connection.prefix,
         toRedisConnectionOptions(connection.allowSelfSignedCerts)
       )
+
+      if (undiscovered.has(queueName) && !(await queueExists(queue))) {
+        for (const rule of queueRules) {
+          if (!activeScopes.has(`${rule.id}:${queueName}`)) continue
+          await processAlertEvaluation(rule, queueName, QUEUE_IS_GONE, connection)
+        }
+        return
+      }
 
       let cursorRow = cursorMap.get(queueName) as MonitorCursorRow | undefined
       let cursor: CursorState | null = cursorRow
@@ -764,6 +793,10 @@ async function processConnection(
       let sampled = await readQueueSnapshot(queue, queueName, connection.name, {
         plan,
         newestFailure: previous?.newestFailure ?? null,
+      }).catch((error) => {
+        const reason = describeRefusal(error)
+        if (reason) refusals.add({ queueName, reason, isTotal: true })
+        throw error
       })
       if (plan.signals) {
         const open = replayableRules.flatMap(
@@ -772,7 +805,11 @@ async function processConnection(
         const read = await readQueueSignals(queue, plan.signals, workerNames, {
           follow: open.flatMap(followedSchedules),
           followsAll: open.length > 0 && open.every(followsAllSchedules),
+          stopped: open.flatMap(stoppedSchedules),
         })
+        if (read.signalsError?.isRefused) {
+          refusals.add({ queueName, reason: read.signalsError.reason, isTotal: false })
+        }
         sampled = { ...sampled, ...read }
       }
       // Counter deltas must use the time the values were actually observed,
@@ -895,6 +932,8 @@ async function processConnection(
       await processWithConcurrency(queueNames, MAX_CONCURRENT_QUEUES, processQueue)
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
+      const stored = restoreRefusals(cursorMap.get(REFUSALS_CURSOR_SCOPE)?.lastMetricsSnapshot)
+      await refusals.store(connectionId, tried === queueNames.length, stored.refusals.length > 0)
       if (mayContinueBackgroundWork()) {
         await announcements.sendSummaries(connection, markLegacyNotificationSentIfComplete)
       }
@@ -1266,6 +1305,11 @@ const announcementOf = (event: Pick<AlertEvent, 'context'> | null): unknown =>
 function followedSchedules(announcement: unknown): string[] {
   const follow = objectValue(announcement)?.follow
   return Array.isArray(follow) ? follow.filter((id) => typeof id === 'string') : []
+}
+
+function stoppedSchedules(announcement: unknown): string[] {
+  const stopped = objectValue(announcement)?.stopped
+  return Array.isArray(stopped) ? stopped.filter((entry) => typeof entry === 'string') : []
 }
 
 const followsAllSchedules = (announcement: unknown): boolean =>

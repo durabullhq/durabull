@@ -169,7 +169,7 @@ describe('SuggestedAlerts', () => {
     expect(confirm).toHaveTextContent('Turn on 3 alerts')
     for (const box of screen.getAllByRole('checkbox')) expect(box).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Failure spike' })).toHaveAccessibleDescription(
-      /jobs fail in one queue within .* bad deploy/
+      /Any queue has .* failed jobs within .* bad deploy/
     )
     expect(server.posted).toEqual([])
 
@@ -201,7 +201,11 @@ describe('SuggestedAlerts', () => {
     server.hasSchedules = true
     show()
     expect(await confirmButton()).toHaveTextContent('Turn on 4 alerts')
-    expect(screen.getByText(/scheduled job has not started/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /scheduled job in any queue has not started .* ended through a limit or end date/
+      )
+    ).toBeInTheDocument()
   })
 
   it('says so when it is not known whether the connection has schedules', async () => {
@@ -221,7 +225,7 @@ describe('SuggestedAlerts', () => {
     server.mostWaiting = 300
     const first = show({}, queryClient)
     await confirmButton()
-    expect(screen.getByText(/^1,000 or more jobs/)).toBeInTheDocument()
+    expect(screen.getByText(/^Any queue has had 1,000 or more/)).toBeInTheDocument()
     first.unmount()
     await settle()
 
@@ -233,7 +237,9 @@ describe('SuggestedAlerts', () => {
   it('names a permission that Redis refused', async () => {
     server.problem = 'The Redis user is not allowed to run ZCOUNT.'
     show()
-    expect(await screen.findByText(/Not everything could be checked.*ZCOUNT/)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Not everything could be checked.*ZCOUNT.*Cannot be checked/)
+    ).toBeInTheDocument()
   })
 
   it('measures once while the choices are open', async () => {

@@ -14,6 +14,7 @@ import {
   organizationFixture,
   queues,
   rule,
+  rules,
   scheduler,
   user,
   workers,
@@ -327,7 +328,7 @@ function readFixture(path: string, url: URL): unknown {
       problem: null,
     }
   if (path.endsWith('/alerts/rules'))
-    return { rules: state.startsWith('no-alerts') ? [] : list([rule]) }
+    return { rules: state.startsWith('no-alerts') ? [] : list(rules) }
   if (path.includes('/alerts/rules/')) return { rule }
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))

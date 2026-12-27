@@ -75,7 +75,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
     {
       key: 'failure-spike',
       draft: failures,
-      condition: `${formatNumber(Number(failures.failureThresholdCount))} or more jobs fail in one queue within ${failures.failureThresholdWindowMinutes} minutes.`,
+      condition: `Any queue has ${formatNumber(Number(failures.failureThresholdCount))} or more failed jobs within ${failures.failureThresholdWindowMinutes} minutes.`,
       reason:
         facts.mostFailuresLastHour === null
           ? 'A bad deploy or a broken API shows up here first. How many jobs fail normally could not be checked, so review the limit.'
@@ -93,7 +93,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
     {
       key: 'workers-gone',
       draft: workers,
-      condition: `Jobs are waiting and no worker has been connected for ${workers.workersMissingMinutes} minutes.`,
+      condition: `Any queue has waiting jobs and has had no worker for ${workers.workersMissingMinutes} minutes.`,
       // Some Redis servers do not let the monitor list their clients, and it only knows once it tries.
       reason:
         'Nothing fails when workers are down, so it is easy to miss. If this Redis does not show its workers, the rule is listed as “Cannot be checked”.',
@@ -101,7 +101,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
     {
       key: 'growing-backlog',
       draft: backlog,
-      condition: `${formatNumber(Number(backlog.backlogMinWaiting))} or more jobs have been waiting in one queue for ${backlog.backlogMinutes} minutes.`,
+      condition: `Any queue has had ${formatNumber(Number(backlog.backlogMinWaiting))} or more waiting jobs for ${backlog.backlogMinutes} minutes.`,
       reason:
         facts.mostWaiting === null
           ? 'Your workers cannot keep up. How many jobs wait now could not be checked, so review the limit.'
@@ -121,8 +121,9 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
     suggestions.push({
       key: 'missed-schedule',
       draft: schedule,
-      condition: `A scheduled job has not started ${schedule.scheduleMissedGraceMinutes} minutes after it was due.`,
-      reason: 'A run that never starts leaves no failed job behind.',
+      condition: `A scheduled job in any queue has not started ${schedule.scheduleMissedGraceMinutes} minutes after it was due.`,
+      reason:
+        'A run that never starts leaves no failed job behind. Schedules that ended through a limit or end date are not reported, and neither are stopped ones that look the same.',
     })
   }
 

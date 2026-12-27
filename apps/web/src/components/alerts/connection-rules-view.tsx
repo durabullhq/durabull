@@ -333,7 +333,8 @@ function RulesTable({
                 }}
                 tabIndex={canOpen ? 0 : undefined}
               >
-                <TableCell className="min-w-[260px] py-2.5">
+                {/* Wraps, or a long condition would push the actions out of the table. */}
+                <TableCell className="min-w-[260px] whitespace-normal py-2.5 [overflow-wrap:anywhere]">
                   <div className="flex items-start gap-2.5">
                     <TypeIcon
                       className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
@@ -341,13 +342,13 @@ function RulesTable({
                     />
                     <div className="min-w-0">
                       <div className="flex min-w-0 items-center gap-2 font-medium">
-                        <span className="truncate">{rule.name}</span>
+                        <span>{rule.name}</span>
                         {isPaused('alert_rule', rule.id) ? <PausedBadge /> : null}
                         {rule.cannotCheck && rule.state === 'active' ? (
                           <CannotCheckBadge reason={rule.cannotCheck} />
                         ) : null}
                       </div>
-                      <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                      <div className="mt-0.5 text-xs text-muted-foreground">
                         {condition ?? meta.description}
                         {cooldown ? <span className="text-faint"> · {cooldown}</span> : null}
                       </div>

@@ -420,7 +420,8 @@ function WhatWasNotChecked({ facts }: { facts: SuggestedAlertFacts }) {
     <>
       {facts.problem ? (
         <p className="text-[13px] leading-5">
-          Not everything could be checked. {facts.problem} Rules may need it as well.
+          Not everything could be checked. {facts.problem} Rules that need it are listed as “Cannot
+          be checked”.
         </p>
       ) : null}
       {facts.hasSchedules === null ? (

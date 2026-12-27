@@ -672,8 +672,8 @@ export function AlertRuleBuilder({
                   helper="How late a run of a job scheduler may start before you hear about it."
                 />
                 <ConditionNote className="sm:col-span-2">
-                  With BullMQ before 5.45, a schedule that has lost its next run looks like one that
-                  ended, so this rule does not report it.
+                  A schedule that stopped looks like one that ended if the job of its last run was
+                  removed or came from BullMQ before 5.45. This rule does not report those.
                 </ConditionNote>
               </div>
             ) : null}
