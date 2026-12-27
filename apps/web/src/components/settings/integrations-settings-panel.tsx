@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { FeatureUpgradeNote } from '@/components/billing/plan-access'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { SettingsPage } from '@/components/settings/settings-layout'
+import { AdminActions, SettingsPage } from '@/components/settings/settings-layout'
 import {
   SlackIntegrationCard,
   useSlackOauthResultToast,
@@ -34,6 +34,9 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
   const [linearTeamId, setLinearTeamId] = useState('')
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const linearIntegration = linearIntegrationQuery.data?.integration ?? null
+  const canManageLinear = linearIntegrationQuery.data
+    ? linearIntegrationQuery.data.canManage !== false
+    : undefined
   const linearAllowed = useEntitlement().can('alerts.linear')
   const slackInstallation = useSlackIntegration().data?.installation ?? null
   const connectedCount = (linearIntegration ? 1 : 0) + (slackInstallation ? 1 : 0)
@@ -43,11 +46,14 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
     setLinearTeamId(linearIntegration?.defaultTeamId ?? '')
   }, [linearIntegration?.defaultTeamId])
 
-  const linearState = !linearIntegration
-    ? ({ label: 'Not connected', variant: 'neutral' } as const)
-    : linearIntegration.validationStatus === 'valid'
-      ? ({ label: 'Connected', variant: 'success' } as const)
-      : ({ label: 'Needs attention', variant: 'warning' } as const)
+  const linearFailed = !linearIntegrationQuery.data && linearIntegrationQuery.isError
+  const linearState = linearFailed
+    ? ({ label: 'Status unknown', variant: 'warning' } as const)
+    : !linearIntegration
+      ? ({ label: 'Not connected', variant: 'neutral' } as const)
+      : linearIntegration.validationStatus === 'valid'
+        ? ({ label: 'Connected', variant: 'success' } as const)
+        : ({ label: 'Needs attention', variant: 'warning' } as const)
 
   return (
     <SettingsPage
@@ -70,35 +76,51 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
                     <span className="ml-1.5 font-mono">{linearIntegration.scopes}</span>
                   ) : null}
                 </>
+              ) : linearFailed ? (
+                'The Linear status could not be loaded.'
               ) : (
                 'Open a Linear issue when an alert fires.'
               )}
             </p>
           </div>
-          {!linearIntegration ? (
+          {linearFailed ? (
             <Button
               type="button"
               variant="outline"
               size="xs"
-              onClick={async () => {
-                try {
-                  const result = await connectLinearIntegration.mutateAsync()
-                  window.location.assign(result.authorizationUrl)
-                } catch (error) {
-                  if (isPlanDenial(error)) return
-                  console.error('Failed to start Linear OAuth:', error)
-                  toast.error('Failed to start Linear connection', {
-                    description: getErrorMessage(
-                      error,
-                      'Check the Linear OAuth configuration and try again.'
-                    ),
-                  })
-                }
-              }}
-              disabled={connectLinearIntegration.isPending || !linearAllowed}
+              onClick={() => void linearIntegrationQuery.refetch()}
             >
-              {connectLinearIntegration.isPending ? 'Connecting…' : 'Connect Linear'}
+              Try again
             </Button>
+          ) : !linearIntegration ? (
+            <AdminActions
+              canManage={canManageLinear}
+              note="Ask an owner or admin to connect Linear."
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={async () => {
+                  try {
+                    const result = await connectLinearIntegration.mutateAsync()
+                    window.location.assign(result.authorizationUrl)
+                  } catch (error) {
+                    if (isPlanDenial(error)) return
+                    console.error('Failed to start Linear OAuth:', error)
+                    toast.error('Failed to start Linear connection', {
+                      description: getErrorMessage(
+                        error,
+                        'Check the Linear OAuth configuration and try again.'
+                      ),
+                    })
+                  }
+                }}
+                disabled={connectLinearIntegration.isPending || !linearAllowed}
+              >
+                {connectLinearIntegration.isPending ? 'Connecting…' : 'Connect Linear'}
+              </Button>
+            </AdminActions>
           ) : (
             <div className="flex items-center gap-2">
               <Button
@@ -122,16 +144,18 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
               >
                 {testLinearIntegration.isPending ? 'Testing…' : 'Test connection'}
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="text-status-danger hover:text-status-danger"
-                onClick={() => setConfirmingRemove(true)}
-                disabled={deleteLinearIntegration.isPending}
-              >
-                Remove
-              </Button>
+              {canManageLinear ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="text-status-danger hover:text-status-danger"
+                  onClick={() => setConfirmingRemove(true)}
+                  disabled={deleteLinearIntegration.isPending}
+                >
+                  Remove
+                </Button>
+              ) : null}
             </div>
           )}
         </div>
@@ -167,6 +191,7 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
                 value={linearTeamId}
                 onChange={(event) => setLinearTeamId(event.target.value)}
                 placeholder="Name, key, or ID"
+                disabled={!canManageLinear}
                 aria-label="Default Linear team (name, key, or ID)"
               />
               <p className="text-xs text-muted-foreground">
@@ -178,9 +203,14 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
               <p className="text-xs text-muted-foreground">
                 OAuth tokens are encrypted at rest and never returned by the API.
               </p>
-              <Button type="submit" size="xs" disabled={saveLinearIntegration.isPending}>
-                {saveLinearIntegration.isPending ? 'Saving…' : 'Save defaults'}
-              </Button>
+              <AdminActions
+                canManage={canManageLinear}
+                note="Only owners and admins can change Linear settings."
+              >
+                <Button type="submit" size="xs" disabled={saveLinearIntegration.isPending}>
+                  {saveLinearIntegration.isPending ? 'Saving…' : 'Save defaults'}
+                </Button>
+              </AdminActions>
             </div>
           </form>
         ) : null}
@@ -202,7 +232,7 @@ export function IntegrationsSettingsPanel({ orgSlug }: { orgSlug: string }) {
       </Panel>
 
       <ConfirmDialog
-        open={confirmingRemove}
+        open={confirmingRemove && canManageLinear !== false}
         onOpenChange={setConfirmingRemove}
         title="Remove Linear"
         description="Alert rules that create Linear issues stop doing so until Linear is connected again."

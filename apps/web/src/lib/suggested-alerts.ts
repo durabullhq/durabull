@@ -63,7 +63,7 @@ export function buildSuggestedAlerts(facts: SuggestedAlertFacts): SuggestedAlert
   // A refused permission is named above the suggestions, so other causes would only mislead.
   const examples = facts.problem
     ? ''
-    : ', for example because there are more than 500 queues or Redis did not answer in time'
+    : ', for example because no queues have been found yet, there are more than 500 queues, or Redis did not answer in time'
   const notMeasured = `could not be measured${examples}. If you turn it on, check its limit on the Rules page.`
 
   // Three times the average of the last hour, and above its worst ten minutes, so that the usual

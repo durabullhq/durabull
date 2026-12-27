@@ -33,6 +33,9 @@ const FALLBACK_APP_CONFIG: AppConfigResponse = {
   billing: {
     enabled: false,
   },
+  weeklyEmail: {
+    enabled: false,
+  },
   email: {
     enabled: false,
   },

@@ -108,7 +108,7 @@ Durabull uses Linear OAuth 2.0 instead of storing user-supplied API keys.
 
 The connection flow:
 
-1. An organization admin starts the Linear connection from Durabull settings.
+1. An organization owner or admin starts the Linear connection from Durabull settings.
 2. Durabull creates an opaque, expiring OAuth state value.
 3. The user authorizes Durabull in Linear with `read` and `issues:create` scopes.
 4. Linear redirects back to Durabull's callback URL.
@@ -118,6 +118,8 @@ The connection flow:
 
 Access tokens are refreshed automatically before Linear metadata lookup and issue creation
 when Durabull detects that the stored token is expired.
+
+Only owners and admins can connect or disconnect Linear and change its defaults.
 
 Disconnecting Linear deletes Durabull's local integration state and attempts to revoke the
 Linear refresh and access tokens.

@@ -113,6 +113,8 @@ Durabull counts the connections that BullMQ workers name after their queue, the 
   and servers with more than 2,000 clients are not listed, because the list would hold up Redis for too
   long. The rule never fires there: the list of rules shows **Cannot be checked**, and **Run live test**
   says why. Use a backlog rule instead. It notices missing workers as well, without those commands.
+  After you allow the commands, the list can go on showing it for up to 24 hours if no job waits in the
+  queue. The live test shows the current state at once.
 
 ## Backlogs
 
@@ -166,6 +168,7 @@ resolves an open incident, and **Run live test** shows **Unavailable** with the 
   again if the gap was longer than five minutes. That is for the default one-minute poll: if you poll
   less often than every two minutes, it is two and a half times your poll interval.
 - If the queue produces so many events that its event stream no longer covers what has to be checked.
+  With metrics on, a stalled rule can still fire.
 - If the queue keeps no events at all (`streams.events.maxLen: 0`) and its workers collect no metrics.
   Stalled rules then never fire, and neither do failure rate rules, because completed jobs cannot be
   counted. Turn on one of the two. If such a queue also removes its completed jobs and you turn its

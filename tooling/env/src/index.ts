@@ -79,6 +79,10 @@ const envSchema = z.object({
   REDIS_URL: optionalString,
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: emailFromSchema,
+  /** Send the weekly summary to owners and admins. Off unless set to true. */
+  DURABULL_WEEKLY_EMAIL_ENABLED: optionalBoolean,
+  /** Most summaries sent per week, so that the rest of the email quota is left to alerts. */
+  DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK: optionalNonNegativeInt,
   GOOGLE_OAUTH_CLIENT_ID: optionalString,
   GOOGLE_OAUTH_CLIENT_SECRET: optionalString,
   GITHUB_OAUTH_CLIENT_ID: optionalString,
@@ -120,6 +124,7 @@ const envSchema = z.object({
   DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS: optionalInt,
   DURABULL_REDIS_HEALTH_HISTORY_ENABLED: optionalBoolean,
   DURABULL_REDIS_HEALTH_RETENTION_DAYS: optionalInt,
+  DURABULL_QUEUE_HISTORY_ENABLED: optionalBoolean,
   DURABULL_WEBHOOK_ALLOW_HTTP: optionalBoolean,
   LINEAR_OAUTH_CLIENT_ID: optionalString,
   LINEAR_OAUTH_CLIENT_SECRET: optionalString,

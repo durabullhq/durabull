@@ -116,6 +116,23 @@ describe('DestinationMultiSelect', () => {
     expect(screen.queryByRole('button', { name: 'Destination 3' })).not.toBeInTheDocument()
   })
 
+  it.each([
+    [{ canManage: false }, /Ask an organization owner or admin to add one/],
+    [{ canManage: true }, /Create them under Settings/],
+    [{ loadFailed: true }, /could not be loaded/],
+  ])('explains an empty list for %o', async (props, text) => {
+    render(
+      <DestinationMultiSelect
+        destinations={[]}
+        selectedDestinationIds={[]}
+        onSelectedDestinationIdsChange={vi.fn()}
+        {...props}
+      />
+    )
+    await userEvent.click(screen.getByTestId('destination-multi-select-trigger'))
+    expect(screen.getByText(text)).toBeInTheDocument()
+  })
+
   it('invites creating destinations when none exist', async () => {
     const user = userEvent.setup()
 

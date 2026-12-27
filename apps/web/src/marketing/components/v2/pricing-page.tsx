@@ -75,7 +75,7 @@ function planHighlights(plan: CloudPlan): string[] {
     `${prefix}${countOf(plan.limits.members, 'member')}`,
     'All queues on included connections',
     `${prefix}${plan.limits.alertRules} enabled alert rules`,
-    `${historyLabel(plan.limits.historyDays)} of Redis health history`,
+    `${historyLabel(plan.limits.historyDays)} of queue and Redis health history`,
     plan.features.slackApp
       ? 'Slack, email, webhook and Linear alerts'
       : plan.features.webhookAlerts
@@ -227,7 +227,7 @@ const MATRIX: Array<{ label: string; value: (plan: CloudPlan) => string | boolea
   { label: 'Webhook alerts', value: (p) => p.features.webhookAlerts },
   { label: 'Linear alerts', value: (p) => p.features.linearAlerts },
   { label: 'Slack app: alerts, actions and /durabull', value: (p) => p.features.slackApp },
-  { label: 'Redis health history', value: (p) => historyLabel(p.limits.historyDays) },
+  { label: 'Queue and Redis health history', value: (p) => historyLabel(p.limits.historyDays) },
   { label: 'Support', value: (p) => p.support },
 ]
 

@@ -12,6 +12,7 @@ function WorkersFallbackRoute() {
   return (
     <NoConnectionConfigured
       orgSlug={orgSlug}
+      connectionPage="workers"
       area="Workers"
       icon={Network}
       description="Workers becomes available once Durabull can inspect a Redis connection and map workers back to discovered queues."

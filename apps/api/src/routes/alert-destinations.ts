@@ -43,6 +43,7 @@ import { getSlackChannel, postSlackMessage, SlackApiError } from '../lib/slack/c
 import { appBaseUrl } from '../lib/slack/config'
 import { withSlackToken } from '../lib/slack/token'
 import { requireOrganization } from '../middleware/auth'
+import { isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 
 const nameSchema = z.string().trim().min(1).max(120)
 
@@ -227,6 +228,13 @@ function takeSlackTestSlot(destinationId: string): boolean {
   return true
 }
 
+// A destination is shared by every rule in the organization: changing one
+// redirects all of their alerts, and its secret signs them. Choosing one on a
+// rule and sending it a test stay open to every member.
+const adminOnly = requireOrgAdmin(
+  'Only organization owners and admins can manage alert destinations. Ask one of them to make this change.'
+)
+
 const app = new Hono()
   .use('*', requireOrganization)
   .get('/', zValidator('query', listQuerySchema), async (c) => {
@@ -236,9 +244,10 @@ const app = new Hono()
       return c.json({ error: 'Organization is required' }, 403)
     }
 
-    const [destinations, suspended] = await Promise.all([
+    const [destinations, suspended, canManage] = await Promise.all([
       alertDestinationRepository.listByOrganization(organizationId, { type }),
       suspendedResourceIds(organizationId, 'alert_destination'),
+      isOrgAdmin(c),
     ])
     const withUsage = await Promise.all(
       destinations.map(async (destination) => ({
@@ -251,9 +260,9 @@ const app = new Hono()
         ),
       }))
     )
-    return c.json({ destinations: withUsage })
+    return c.json({ destinations: withUsage, canManage })
   })
-  .post('/', zValidator('json', createDestinationSchema), async (c) => {
+  .post('/', adminOnly, zValidator('json', createDestinationSchema), async (c) => {
     const body = c.req.valid('json')
     const organizationId = c.get('organizationId')
     if (!organizationId) {
@@ -311,7 +320,7 @@ const app = new Hono()
       return c.json({ error: normalizeDestinationWriteError(error) }, 400)
     }
   })
-  .patch('/:destinationId', zValidator('json', updateDestinationSchema), async (c) => {
+  .patch('/:destinationId', adminOnly, zValidator('json', updateDestinationSchema), async (c) => {
     const { destinationId } = c.req.param()
     const body = c.req.valid('json')
     const organizationId = c.get('organizationId')
@@ -433,7 +442,7 @@ const app = new Hono()
       return c.json({ error: normalizeDestinationWriteError(error) }, 400)
     }
   })
-  .delete('/:destinationId', async (c) => {
+  .delete('/:destinationId', adminOnly, async (c) => {
     const { destinationId } = c.req.param()
     const organizationId = c.get('organizationId')
     if (!organizationId) {

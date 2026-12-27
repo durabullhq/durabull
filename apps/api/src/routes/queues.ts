@@ -24,6 +24,7 @@ import {
   readQueueFlowControls,
   updateFlowControlsSchema,
 } from '../lib/queue-flow-controls'
+import { queueHistoryQuerySchema, readQueueHistory } from '../lib/queue-history-request'
 import { debugGetBullKeys, getQueue, safeGetWorkers } from '../lib/redis'
 
 // Default and max page sizes for pagination
@@ -522,6 +523,24 @@ const app = new Hono()
     })
 
     return c.json(metrics)
+  })
+  // Durabull's own samples. Unlike /metrics, they do not depend on the workers' configuration.
+  .get('/:queueName/history', zValidator('query', queueHistoryQuerySchema), async (c) => {
+    const queueName = c.req.param('queueName')
+    // PostgreSQL has no text with a null character, so such a queue cannot be known either.
+    if (queueName.includes('\0')) return c.json({ error: 'Invalid queue name' }, 400)
+    const organizationId = c.get('organizationId')
+    if (!organizationId) return c.json({ error: 'Organization is required' }, 403)
+    return c.json(
+      await readQueueHistory({
+        organizationId,
+        connectionId: c.get('connectionId'),
+        connectionUrl: c.get('connectionUrl'),
+        connectionPrefix: c.get('connectionPrefix'),
+        queueName,
+        query: c.req.valid('query'),
+      })
+    )
   })
   // Pause queue
   .post('/:queueName/pause', async (c) => {
