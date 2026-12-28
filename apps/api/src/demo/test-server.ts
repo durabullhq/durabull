@@ -1,3 +1,4 @@
+import { spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,6 +6,7 @@ import { closeDb } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { drainBackgroundTasks } from '../lib/background-tasks'
 import { findKvBinary } from './kv-store'
+import { PressureGauge } from './pressure'
 import { setDemoDirectory } from './registry'
 
 export const APP = 'http://localhost'
@@ -41,6 +43,9 @@ export async function startTestServer(settings: Env = {}) {
     DURABULL_DEMO_MEMORY_MB: 16_384,
     ...settings,
   })
+  // CI runs all test files at once, which delays this process so much that it would turn visitors
+  // away. Without the timer the gauge only looks at the memory.
+  const timer = spyOn(PressureGauge.prototype, 'start').mockImplementation(() => {})
   const { createApiApp } = await import('../app')
   const { app } = await createApiApp({ enableLogging: false })
 
@@ -49,6 +54,7 @@ export async function startTestServer(settings: Env = {}) {
     async stop() {
       await drainBackgroundTasks(20_000)
       setDemoDirectory(null)
+      timer.mockRestore()
       await closeDb()
       for (const key of Object.keys(mutableEnv)) if (!(key in original)) delete mutableEnv[key]
       Object.assign(mutableEnv, original)

@@ -4,6 +4,7 @@ import type { Redis, RedisOptions } from 'ioredis'
 import { DemoAccounts, type KvStore } from './accounts'
 import { IDLE_LIMIT_MS, VISIT_LIMIT_MS } from './config'
 import { DemoKvStore, findKvBinary, type KvUsage } from './kv-store'
+import { PressureGauge } from './pressure'
 import { hasKvStore, startTestServer, type TestServer } from './test-server'
 
 setDefaultTimeout(30_000)
@@ -196,8 +197,9 @@ describe.skipIf(!hasKvStore)('when the store fails', () => {
     )
     await expect(lender.start()).rejects.toThrow('Too slow')
     expect(intervals.mock.calls.map(([, ms]) => ms)).toEqual(
-      expect.arrayContaining([500, 15_000, 10 * MINUTE_MS])
+      expect.arrayContaining([15_000, 10 * MINUTE_MS])
     )
+    expect(PressureGauge.prototype.start).toHaveBeenCalled()
     intervals.mockRestore()
     await lender.stop()
   })
