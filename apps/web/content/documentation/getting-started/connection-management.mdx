@@ -48,7 +48,7 @@ local user is the owner.
 
 When creating/testing a connection URL:
 
-- URLs must use `redis://` or `rediss://`. Private and internal hosts are allowed so Durabull can reach your infrastructure; URL validation is not a network isolation boundary.
+- URLs must use `redis://` or `rediss://`. Self-hosted and desktop Durabull can use private and internal hosts so they can reach your infrastructure; there, URL validation is not a network isolation boundary. Durabull Cloud only connects to public addresses and refuses private, local and reserved ones.
 - Connection test endpoint is rate-limited.
 - Production error messages are sanitized.
 - Redis connection URLs are encrypted at rest in the `redis_connection` table, including environment-managed connections. Set `DURABULL_REDIS_URL_ENCRYPTION_KEY` in either connection mode.

@@ -13,11 +13,13 @@ const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef012
 const mutableEnv = env as {
   DATABASE_URL?: string
   DURABULL_AUTHLESS?: boolean
+  DURABULL_CLOUD?: boolean
   DURABULL_ENV_CONNECTIONS?: boolean
   DURABULL_REDIS_URL_ENCRYPTION_KEY?: string
 }
 
 const originalAuthless = mutableEnv.DURABULL_AUTHLESS
+const originalCloud = mutableEnv.DURABULL_CLOUD
 const originalDatabaseUrl = mutableEnv.DATABASE_URL
 const originalEnvConnections = mutableEnv.DURABULL_ENV_CONNECTIONS
 const originalEncryptionKey = mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY
@@ -109,6 +111,7 @@ describe('connections API', () => {
     await closeDb()
     mutableEnv.DATABASE_URL = originalDatabaseUrl
     mutableEnv.DURABULL_AUTHLESS = originalAuthless
+    mutableEnv.DURABULL_CLOUD = originalCloud
     mutableEnv.DURABULL_ENV_CONNECTIONS = originalEnvConnections
     mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = originalEncryptionKey
 
@@ -270,6 +273,47 @@ describe('connections API', () => {
     } finally {
       closed.mockRestore()
     }
+  })
+
+  it('refuses internal addresses in Durabull Cloud', async () => {
+    const { app } = await createApiApp({ enableLogging: false })
+    const send = (method: string, path: string, body: object) =>
+      app.request(`/api/connections${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const internal = 'redis://10.0.0.5:6379'
+
+    // Saved before Cloud refused such addresses
+    const created = await send('POST', '', { name: 'Earlier', url: internal })
+    expect(created.status).toBe(201)
+    const { connection } = (await created.json()) as ConnectionResponseBody
+
+    mutableEnv.DURABULL_CLOUD = true
+    const refused = {
+      code: 'internal_address',
+      error: expect.stringContaining('private or internal'),
+    }
+    for (const url of ['redis://127.0.0.1:6379', 'redis://localhost', internal]) {
+      const create = await send('POST', '', { name: 'New', url })
+      expect(create.status).toBe(400)
+      expect(await create.json()).toMatchObject(refused)
+
+      const test = await send('POST', '/test', { url })
+      expect(test.status).toBe(400)
+      expect(await test.json()).toMatchObject({ success: false, message: refused.error })
+    }
+
+    const moved = await send('PATCH', `/${connection.id}`, { url: 'redis://192.168.0.9:6379' })
+    expect(moved.status).toBe(400)
+    expect(await moved.json()).toMatchObject(refused)
+    const renamed = await send('PATCH', `/${connection.id}`, { name: 'Renamed', url: internal })
+    expect(renamed.status).toBe(200)
+
+    const publicUrl = 'redis://8.8.8.8:6379'
+    expect((await send('PATCH', `/${connection.id}`, { url: publicUrl })).status).toBe(200)
+    expect((await send('POST', '', { name: 'Public', url: publicUrl })).status).toBe(201)
   })
 
   it('clears discovered queues when the connection URL changes', async () => {

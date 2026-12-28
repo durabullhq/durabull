@@ -174,7 +174,8 @@ a separate collector service. These settings support forwarding and cloud collec
 | --- | --- |
 | `DURABULL_TELEMETRY_COLLECT_SECRET` | Optional HMAC signing secret. When set, forwarded batches are signed. The collector rejects any batch carrying signature headers that it cannot verify, including when it has no secret configured. Unsigned batches are forwarded and accepted, so self-hosted instances need no telemetry configuration. |
 | `DURABULL_TELEMETRY_HMAC_SECRET` | Dedicated HMAC secret for pseudonymous identifiers; not derived from `BETTER_AUTH_SECRET`. |
-| `DURABULL_CLOUD` | Enable Durabull Cloud collector behavior and trusted-proxy handling. Do not enable on an ordinary self-hosted instance. |
+| `DURABULL_CLOUD` | Enable Durabull Cloud collector behavior and trusted-proxy handling, and refuse Redis connections to private or internal addresses. Do not enable on an ordinary self-hosted instance. |
+| `DURABULL_ALLOW_INTERNAL_REDIS` | With `DURABULL_CLOUD`, allow Redis connections to private and internal addresses again, for example to test that setup locally. Without `DURABULL_CLOUD` they are always allowed. |
 | `DURABULL_TELEMETRY_POSTHOG_KEY` | Collector's Durabull telemetry destination; falls back to `POSTHOG_KEY`. |
 | `DURABULL_TELEMETRY_POSTHOG_HOST` | Collector's telemetry ingestion host. |
 

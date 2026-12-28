@@ -48,8 +48,9 @@ export function validateRedisUrl(url: string): RedisUrlValidationResult {
 }
 
 /**
- * Connections are allowed for every resolvable host, including private/internal addresses.
- * Network reachability is verified by the live Redis connect test flow.
+ * The URL alone may name any host, including private/internal addresses: a self-hosted Durabull is
+ * often in the same network as its Redis. Durabull Cloud refuses those where it knows what a host
+ * resolves to, see `redis-target.ts` in the API.
  */
 export function allowsInternalConnections(): boolean {
   return true

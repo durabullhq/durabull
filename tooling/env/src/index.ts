@@ -133,6 +133,11 @@ const envSchema = z.object({
   DURABULL_ENV_CONNECTIONS: optionalBoolean,
   /** Addresses this deployment reaches Redis from, shown next to the connection URL field. */
   DURABULL_OUTBOUND_IPS: optionalString,
+  /**
+   * With DURABULL_CLOUD, connections to private, local and reserved addresses are refused. Set to
+   * true to allow them, for example to test the Cloud image against a local Redis.
+   */
+  DURABULL_ALLOW_INTERNAL_REDIS: optionalBoolean,
   DURABULL_REDIS_URL_ENCRYPTION_KEY: optionalString,
   DURABULL_SECRET_ENCRYPTION_KEY: optionalString,
   DURABULL_REDIS_PORT: optionalInt,

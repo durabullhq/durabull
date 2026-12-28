@@ -60,6 +60,10 @@ opens the Redis connection. Your browser's address is not the Redis client addre
 Hosting providers can give the same outbound addresses to other customers. An allowlist is an extra
 layer: keep a strong Redis password and TLS on.
 
+Durabull Cloud refuses private and internal addresses such as `localhost`, `10.0.0.5` or a hosting
+provider's internal hostname, because they lead to a different network there. Use the public address
+of your Redis, or run Durabull in the network your Redis is in.
+
 For Docker, `localhost` refers to the container. Use a shared-network service name such as
 `redis`, or the host-access address supported by your Docker environment.
 
