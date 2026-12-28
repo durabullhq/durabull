@@ -476,6 +476,89 @@ describe('telemetry collect route', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('accepts reports from releases that sent the runtime with each event', async () => {
+    const fetchMock = mock(async () => new Response(null, { status: 200 }))
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const app = createTelemetryRouteApp()
+    const send = (properties: Record<string, unknown>) =>
+      app.request('/collect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sentAt: RECENT_SENT_AT,
+          instanceId: INSTANCE_ID,
+          events: [
+            {
+              event: 'queue_paused',
+              properties,
+              sessionId: SESSION_ID,
+              timestamp: RECENT_EVENT_TIMESTAMP,
+            },
+          ],
+        }),
+      })
+
+    const response = await send({
+      success: true,
+      ...DEFAULT_RUNTIME,
+      authless: true,
+      deployment: 'cloud',
+      distribution: 'cloud',
+    })
+    expect(response.status).toBe(202)
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    const body = JSON.parse(String(init.body)) as {
+      batch: Array<{ event: string; properties: Record<string, unknown> }>
+    }
+    expect(body.batch[0]).toMatchObject({
+      event: 'queue_paused',
+      properties: {
+        success: true,
+        authless: true,
+        persistence: 'postgres',
+        deployment: 'self_hosted',
+        distribution: 'unknown',
+      },
+    })
+
+    // Without a runtime in either place, and with a property that must not be collected
+    expect((await send({ success: true })).status).toBe(400)
+    expect((await send({ ...DEFAULT_RUNTIME, queue_name: 'orders' })).status).toBe(400)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts the earlier name of the MCP tool event', async () => {
+    const fetchMock = mock(async () => new Response(null, { status: 200 }))
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const app = createTelemetryRouteApp()
+
+    const response = await app.request('/collect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instanceId: INSTANCE_ID,
+        runtime: DEFAULT_RUNTIME,
+        events: [
+          {
+            event: 'mcp_tool_called',
+            properties: { tool_name: 'list_queues', response_class: 'success', success: true },
+            sessionId: SESSION_ID,
+          },
+        ],
+      }),
+    })
+
+    expect(response.status).toBe(202)
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    const body = JSON.parse(String(init.body)) as {
+      batch: Array<{ event: string; properties: Record<string, unknown> }>
+    }
+    expect(body.batch[0]).toMatchObject({
+      event: '$mcp_tool_call',
+      properties: { $mcp_tool_name: 'list_queues', tool_name: 'list_queues', success: true },
+    })
+  })
+
   it('rejects unknown events before forwarding', async () => {
     const fetchMock = mock(async () => new Response(null, { status: 200 }))
     globalThis.fetch = fetchMock as unknown as typeof fetch
