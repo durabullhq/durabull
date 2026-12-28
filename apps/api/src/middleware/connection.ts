@@ -4,8 +4,9 @@ import type { Session } from 'better-auth/types'
 import { createMiddleware } from 'hono/factory'
 import { getBillingUrl } from '../billing/config'
 import { isResourceSuspended } from '../billing/entitlements'
+import { isDemoRequest, setDemoIdentity } from '../demo/visitor'
 import { getAuthlessContext, isAuthlessMode } from '../lib/authless'
-import { resolveActiveOrganization } from './auth'
+import { resolveActiveOrganization, UNAUTHORIZED_BODY } from './auth'
 
 // Extend Hono's context to include the connection info
 declare module 'hono' {
@@ -76,6 +77,9 @@ export function createConnectionMiddleware(auth?: Auth) {
       c.set('session', context.session)
       c.set('organizationId', context.organization.id)
       c.set('organization', context.organization)
+    } else if (isDemoRequest(c)) {
+      setDemoIdentity(c)
+      if (!c.get('user')) return c.json(UNAUTHORIZED_BODY, 401)
     } else {
       if (!auth) {
         return c.json(
@@ -91,13 +95,7 @@ export function createConnectionMiddleware(auth?: Auth) {
       const session = await auth.api.getSession({ headers: c.req.raw.headers })
 
       if (!session) {
-        return c.json(
-          {
-            error: 'Unauthorized',
-            message: 'You must be logged in to access this resource',
-          },
-          401
-        )
+        return c.json(UNAUTHORIZED_BODY, 401)
       }
 
       // Set session info in context

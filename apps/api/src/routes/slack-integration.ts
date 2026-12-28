@@ -47,6 +47,7 @@ import { buildSlackAppManifest } from '../lib/slack/manifest'
 import { withSlackToken } from '../lib/slack/token'
 import { requireOrganization } from '../middleware/auth'
 import {
+  canConfigure,
   isOrgAdmin,
   isUserOrgAdmin,
   orgAdminRequiredBody,
@@ -185,7 +186,7 @@ const app = new Hono()
     const [installation, entitled, canManage] = await Promise.all([
       slackInstallationRepository.findByOrganization(organizationId),
       hasFeature(organizationId, 'integrations.slack'),
-      isOrgAdmin(c),
+      canConfigure(c),
     ])
     return c.json({
       // Lets clients tell which organization this answer is for when the

@@ -32,6 +32,7 @@ import { invitation, member, organization } from '../db/schemas/organization/sch
 import { redisConnection } from '../db/schemas/redis-connection/schema'
 import { user } from '../db/schemas/user/schema'
 import { type BackgroundFence, ownsBackgroundWorkSql } from './background-lease'
+import { isNotDemoOrganization } from './demo-account'
 
 export const CAPACITY_USAGE_KEYS = [
   'connections.enabled',
@@ -457,11 +458,13 @@ export const billingRepository = {
     return rows[0] ?? null
   },
 
+  /** Demo accounts have no plan, so they are not among them. */
   async listAllOrganizationIds(): Promise<Array<{ id: string; createdAt: Date }>> {
     const db = await getDb()
     return db
       .select({ id: organization.id, createdAt: organization.createdAt })
       .from(organization)
+      .where(isNotDemoOrganization)
       .orderBy(asc(organization.createdAt))
   },
 

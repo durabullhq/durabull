@@ -1,4 +1,5 @@
 import type { Metrics, Queue, QueueMeta } from 'bullmq'
+import { listQueueWorkers } from './queue-workers'
 import { toRedisClientSummary } from './redis-client-time'
 
 export const DEFAULT_METRICS_WINDOW_MINUTES = 360
@@ -194,7 +195,6 @@ export async function collectQueueNativeMetrics(
   const [
     isMaxed,
     workers,
-    workersCount,
     schedulersCount,
     rateLimitTtlMs,
     globalConcurrency,
@@ -205,12 +205,11 @@ export async function collectQueueNativeMetrics(
   ] = await Promise.all([
     safeCall(() => queue.isMaxed(), false, 'isMaxed unavailable', warnings),
     safeCall(
-      () => queue.getWorkers(),
+      () => listQueueWorkers(queue),
       [] as Array<Record<string, string>>,
       'workers unavailable',
       warnings
     ),
-    safeCall(() => queue.getWorkersCount(), 0, 'workers count unavailable', warnings),
     safeCall(() => queue.getJobSchedulersCount(), 0, 'job scheduler count unavailable', warnings),
     safeCall(() => queue.getRateLimitTtl(), -2, 'rate limit TTL unavailable', warnings),
     safeCall(
@@ -347,7 +346,7 @@ export async function collectQueueNativeMetrics(
       isPaused,
       isMaxed,
       waitingToProcess,
-      workersCount,
+      workersCount: workers.length,
       schedulersCount,
       workers: workers.map((worker) => normalizeClientSnapshot(worker)) as WorkerSnapshot[],
       queueEventsCount: queueEvents.length,
@@ -400,7 +399,7 @@ export async function collectQueueMcpMetricsSummary(
     waitingToProcess,
     isPaused,
     isMaxed,
-    workersCount,
+    workers,
     schedulersCount,
   ] = await Promise.all([
     queue.getMetrics('completed', start, end),
@@ -409,7 +408,7 @@ export async function collectQueueMcpMetricsSummary(
     queue.count(),
     queue.isPaused(),
     safeCall(() => queue.isMaxed(), false, 'isMaxed unavailable', mcpWarnings),
-    queue.getWorkersCount(),
+    listQueueWorkers(queue),
     queue.getJobSchedulersCount(),
   ])
 
@@ -461,7 +460,7 @@ export async function collectQueueMcpMetricsSummary(
       isPaused,
       isMaxed,
       waitingToProcess,
-      workersCount,
+      workersCount: workers.length,
       schedulersCount,
     },
     warnings: mcpWarnings.map(() => 'One or more queue metrics were unavailable.'),

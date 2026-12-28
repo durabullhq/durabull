@@ -71,10 +71,10 @@ export {
   alertDestination,
   alertDestinationTypes,
   alertWebhookDestination,
-  type SlackMentionMode,
   isPagerDutyRegion,
   type PagerDutyRegion,
   pagerDutyRegions,
+  type SlackMentionMode,
   slackMentionModes,
 } from './db/schemas/alert-destination/schema'
 export type {
@@ -290,6 +290,10 @@ export {
   type PlanLimitDbViolation,
   parsePlanLimitDbError,
 } from './repositories/billing'
+export {
+  type DemoAccountRows,
+  demoAccountRepository,
+} from './repositories/demo-account'
 export { linearIntegrationRepository } from './repositories/linear-integration'
 export {
   type LinearIssueResolutionClaim,

@@ -93,6 +93,7 @@ async function processMcpAnalytics(input: McpAnalyticsInput): Promise<void> {
 
 export function recordMcpAnalytics(input: McpAnalyticsInput): void {
   const context = mcpAnalyticsContext.getStore()
+  if (context?.excluded) return
   const contextIdentity = context?.identity()
   const identity = input.identity
     ? {

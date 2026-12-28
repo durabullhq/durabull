@@ -319,6 +319,19 @@ describe('AlertEventDetailsDialog', () => {
     expect(screen.getByRole('button', { name: 'Page now' })).toBeInTheDocument()
   })
 
+  it('says that a delivery was only simulated', () => {
+    renderDialog(
+      createEvent({
+        deliveries: [
+          createDelivery({ status: 'delivered', providerMetadata: { simulated: true } }),
+        ],
+      })
+    )
+    expect(screen.getByText('simulated')).toBeInTheDocument()
+    expect(screen.queryByText('delivered')).not.toBeInTheDocument()
+    expect(screen.getByText('Not sent, because this is a demo.')).toBeInTheDocument()
+  })
+
   it('explains when no channels were configured', () => {
     renderDialog(createEvent({ deliveries: [] }))
 

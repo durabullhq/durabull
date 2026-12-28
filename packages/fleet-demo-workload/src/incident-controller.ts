@@ -36,6 +36,15 @@ export class IncidentController {
     this.logger = logger
   }
 
+  /** Begins with this incident instead of a random one. */
+  begin(
+    incident: Pick<ActiveIncident, 'queueName' | 'failureBoost' | 'reason'>,
+    durationMs: number
+  ) {
+    const now = Date.now()
+    this.activeIncident = { ...incident, id: shortId(), startedAt: now, endsAt: now + durationMs }
+  }
+
   tick(now = Date.now()): void {
     if (this.activeIncident && now >= this.activeIncident.endsAt) {
       this.logger.info('incident.resolved', 'Resolved temporary failure incident', {

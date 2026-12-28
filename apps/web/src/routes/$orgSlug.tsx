@@ -36,7 +36,7 @@ function OrgSlugLayout() {
   const { orgSlug } = Route.useParams()
   const navigate = useNavigate()
   const { isAuthenticated, isLoading: authLoading, session } = useAuth()
-  const { isAuthless } = useAppMode()
+  const { isAuthless, isLiveDemo } = useAppMode()
   const { data: organizations, isLoading: orgsLoading } = useOrganizations()
   const { data: activeOrganization } = useActiveOrganization()
   const setActiveOrg = useSetActiveOrganization()
@@ -144,7 +144,7 @@ function OrgSlugLayout() {
       <Outlet />
       <UpgradePromptHost orgSlug={orgSlug} />
       <PlanStatusBanner orgSlug={orgSlug} />
-      <GitHubStarPrompt />
+      {isLiveDemo ? null : <GitHubStarPrompt />}
     </>
   )
 }

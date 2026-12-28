@@ -5,7 +5,9 @@ import { AppSidebar } from '@/components/app-sidebar'
 import { AppTopBar, AppTopBarProvider } from '@/components/app-top-bar'
 import { CommandPaletteProvider } from '@/components/command-palette'
 import { ElectronTitleBarDragStrip } from '@/components/electron-title-bar-drag-strip'
+import { LiveDemo } from '@/components/live-demo'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { useAppConfig } from '@/hooks/use-app-config'
 import { useAppMode } from '@/hooks/use-app-mode'
 import { useAuth } from '@/hooks/use-auth'
 import { type Organization, useOrganizations } from '@/hooks/use-organization'
@@ -46,6 +48,16 @@ function useCurrentOrgSlug(): string | undefined {
 }
 
 export function DashboardLayout() {
+  const { config } = useAppConfig()
+  if (!config.demo) return <Dashboard />
+  return (
+    <LiveDemo demo={config.demo}>
+      <Dashboard />
+    </LiveDemo>
+  )
+}
+
+function Dashboard() {
   const { user, isLoading, isAuthenticated } = useAuth()
   const { isAuthless } = useAppMode()
   const location = useLocation()

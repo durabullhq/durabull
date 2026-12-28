@@ -17,8 +17,10 @@ import {
   shouldUseEnvConnections,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
 import type { Queue } from 'bullmq'
 import { isBillingEnabled } from '../billing/config'
+import { servedDemoConnectionIds } from '../demo/registry'
 import { AnnouncementLimit } from './alert-announcements'
 import {
   type AlertEvaluation,
@@ -452,11 +454,17 @@ async function runPollCycle(): Promise<void> {
     ])
     // Plan-suspended connections and rules stop polling and evaluation; their
     // configuration is preserved and nothing in the customer's Redis changes.
-    const connections = allConnections.filter((id) => !suspended.connections.has(id))
+    // The store of a demo account is only reachable from the process that serves the visit, and
+    // during a deployment there is another one. The query above leaves all of them out.
+    const demoConnections = new Set(servedDemoConnectionIds())
+    const connections = [...allConnections, ...demoConnections].filter(
+      (id) => !suspended.connections.has(id)
+    )
     const activeConnectionIds = new Set(connections)
     const rulesByConnection = new Map<string, AlertRule[]>()
     for (const rule of rules) {
       if (suspended.rules.has(rule.id) || suspended.connections.has(rule.connectionId)) continue
+      if (isDemoAccountId(rule.organizationId) && !demoConnections.has(rule.connectionId)) continue
       // Env-managed connections can leave historical rows and rules behind
       // when configuration changes. Never dial a connection that is no longer
       // part of the active configuration.

@@ -59,7 +59,7 @@ jobs:
         run: |
           bun run --cwd apps/web build:start
           bun run --cwd apps/web assemble:edge
-          bun test apps/web/server apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/server tooling/unified-app/demo tooling/unified-app/scripts
+          bun test apps/web/server apps/api/src/lib/background-tasks.test.ts apps/api/src/billing/standby-guard.test.ts packages/dal/src/repositories/redis-connection.encryption.test.ts packages/dal/src/db/secret-encryption.test.ts tooling/unified-app/server tooling/unified-app/scripts
           bun run --cwd apps/web test:unit -- src/marketing/lib/google-analytics.test.ts src/marketing/lib/site-analytics.test.ts src/marketing/lib/hosts.test.ts
 
       - name: Verify MCP protocol, apps, plugins and authorization
@@ -90,7 +90,8 @@ jobs:
         # --parallel gives each test file a process state of its own, so module mocks cannot leak.
         include:
           - suite: API
-            run: bun run --cwd apps/api test --parallel --timeout 20000
+            # The tests of the demo accounts need the KV store, and fail without it instead of skipping.
+            run: DURABULL_TEST_REQUIRE_KV=1 bun run --cwd apps/api test --parallel --timeout 20000
           - suite: Web
             run: bun run --cwd apps/web test:unit --testTimeout 20000
           - suite: Packages
@@ -98,6 +99,7 @@ jobs:
               (cd packages/dal && bun test --parallel --timeout 20000)
               bun run --cwd packages/billing test
               bun run --cwd packages/analytics test
+              bun run --cwd packages/fleet-demo-workload test
               bun run --cwd apps/desktop test
               (cd apps/web && bun test ./scripts/docs-directory.test.ts)
     steps:
@@ -121,6 +123,15 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Take the KV store of the demo accounts from the image that production uses
+        if: matrix.suite == 'API'
+        run: |
+          image="$(sed -nE 's/^FROM .* (valkey\/valkey:[^ ]+) AS kv$/\1/p' tooling/unified-app/Dockerfile)"
+          container="$(docker create "$image")"
+          sudo docker cp "$container:/usr/local/bin/valkey-server" /usr/local/bin/valkey-server
+          docker rm "$container"
+          valkey-server --version
 
       - name: Run tests
         run: ${{ matrix.run }}

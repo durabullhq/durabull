@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { AlertRuleType } from '@durabull/dal'
 import { env } from '@durabull/env'
-import { deliverWebhook } from './alert-webhook-client'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
+import { deliverWebhook, type WebhookDeliveryResult } from './alert-webhook-client'
 import { buildAlertWebhookPayload, serializeAlertWebhookPayload } from './alert-webhook-payload'
 
 export interface TestWebhookDeliveryInput {
@@ -17,7 +18,13 @@ export interface TestWebhookDeliveryInput {
   queueName?: string
 }
 
-export async function sendTestWebhookDelivery(input: TestWebhookDeliveryInput) {
+export async function sendTestWebhookDelivery(
+  input: TestWebhookDeliveryInput
+): Promise<WebhookDeliveryResult> {
+  // A demo account never sends anything (docs/adr/0004).
+  if (isDemoAccountId(input.organizationId)) {
+    return { success: true, httpStatus: 200, durationMs: 42, retryable: false }
+  }
   const eventId = randomUUID()
   const deliveryId = randomUUID()
   const now = new Date()

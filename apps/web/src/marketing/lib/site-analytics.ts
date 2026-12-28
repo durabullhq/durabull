@@ -1,7 +1,7 @@
 import posthog from 'posthog-js'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 import { isCanonicalAnalyticsHost, startGoogleAnalytics } from '@/marketing/lib/google-analytics'
-import { SITE_CONFIG_PATH, type SiteConfig } from '../../../server/site-config'
+import { loadSiteConfig } from '@/marketing/lib/site-config'
 
 function startPosthog(key: string) {
   posthog.init(key, {
@@ -35,14 +35,13 @@ export async function startSiteAnalytics(hostname = window.location.hostname): P
   if (started || !isCanonicalAnalyticsHost(hostname)) return
   started = true
   try {
-    const response = await fetch(SITE_CONFIG_PATH)
-    if (!response.ok) return
-    const { posthogKey, gaMeasurementId } = (await response.json()) as SiteConfig
-    if (posthogKey) {
-      startPosthog(posthogKey)
+    const config = await loadSiteConfig()
+    if (!config) return
+    if (config.posthogKey) {
+      startPosthog(config.posthogKey)
       markPosthogReady()
     }
-    if (gaMeasurementId) startGoogleAnalytics(gaMeasurementId)
+    if (config.gaMeasurementId) startGoogleAnalytics(config.gaMeasurementId)
   } catch {
     // The site works the same without analytics.
   }

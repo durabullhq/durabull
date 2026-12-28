@@ -12,9 +12,18 @@ export interface McpAnalyticsContext {
   toolOutcome?: 'success' | 'tool_error'
   redactionCount?: number
   sdkToolCallCaptured?: boolean
+  /** Visitors of the demo are not customers, so nothing they do is counted. */
+  excluded?: true
 }
 
 export const mcpAnalyticsContext = new AsyncLocalStorage<McpAnalyticsContext | undefined>()
+
+export const EXCLUDED_FROM_ANALYTICS: McpAnalyticsContext = {
+  properties: {},
+  identity: () => null,
+  clientId: () => undefined,
+  excluded: true,
+}
 
 /**
  * Replaces the lookups by their results, so that the context no longer leads to the request. The

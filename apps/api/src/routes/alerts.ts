@@ -874,7 +874,10 @@ const app = new Hono()
     }
 
     const secret = resolveWebhookTestSecret(body.url, body.secret, ruleChannels)
-    const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url, secret }])
+    const urlError = await validateWebhookUrls(
+      [{ type: 'webhook', url: body.url, secret }],
+      organizationId
+    )
     if (urlError) {
       return c.json({ error: urlError }, 400)
     }
@@ -1167,7 +1170,7 @@ async function validateNotificationChannels(
     }
     inlineWebhookTargets.add(channel.url)
   }
-  const webhookError = await validateWebhookUrls(inlineWebhookChannels)
+  const webhookError = await validateWebhookUrls(inlineWebhookChannels, organizationId)
   if (webhookError) return webhookError
 
   // Duplicates are checked across both the legacy saved-webhook variant and

@@ -53,9 +53,8 @@ export function getWebhookDeliveryTarget(rawUrl: string): string {
   return `${parsed.origin}${parsed.pathname}${parsed.search}`
 }
 
-export async function resolveAllowedWebhookEndpoint(
-  rawUrl: string
-): Promise<ResolvedWebhookEndpoint> {
+/** Everything that can be said about the address without asking the network. */
+export function parseAllowedWebhookUrl(rawUrl: string): URL {
   let parsed: URL
   try {
     parsed = new URL(normalizeWebhookUrl(rawUrl))
@@ -71,15 +70,22 @@ export async function resolveAllowedWebhookEndpoint(
 
   const hostname = parsed.hostname.toLowerCase()
   assertAllowedHostname(hostname)
+  if (isIP(hostname) !== 0 && isInternalAddress(hostname)) {
+    throw new WebhookUrlError('Webhook URL must not target private or local IP addresses.')
+  }
+  return parsed
+}
+
+export async function resolveAllowedWebhookEndpoint(
+  rawUrl: string
+): Promise<ResolvedWebhookEndpoint> {
+  const parsed = parseAllowedWebhookUrl(rawUrl)
+  const hostname = parsed.hostname.toLowerCase()
 
   const port = parsed.port !== '' ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80
   const path = `${parsed.pathname}${parsed.search}`
 
-  const directIpVersion = isIP(hostname)
-  if (directIpVersion !== 0) {
-    if (isInternalAddress(hostname)) {
-      throw new WebhookUrlError('Webhook URL must not target private or local IP addresses.')
-    }
+  if (isIP(hostname) !== 0) {
     return {
       hostname,
       port,

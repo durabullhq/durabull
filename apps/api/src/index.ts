@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import {
   backgroundLeaseRepository,
   closeDb,
+  demoAccountRepository,
   getEnvRedisConnections,
   redisConnectionRepository,
   shouldUseEnvConnections,
@@ -12,6 +13,8 @@ import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
 import type { Server } from 'bun'
 import { serveStatic } from 'hono/bun'
+import { unwrittenActivity } from './activity/recorder'
+import { startActivityCleanupJob, stopActivityCleanupJob } from './activity/retention'
 import { createApiApp } from './app'
 import { getBillingConfig } from './billing/config'
 import { syncStoredEnforcement } from './billing/entitlements'
@@ -19,8 +22,6 @@ import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle
 import { ConnectorGateway, startConnectorGateway } from './connector'
 import type { ConnectorSocketData } from './connector/gateway'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
-import { unwrittenActivity } from './activity/recorder'
-import { startActivityCleanupJob, stopActivityCleanupJob } from './activity/retention'
 import { isAuthlessMode } from './lib/authless'
 import { type BackgroundLeaseHandle, keepBackgroundLease } from './lib/background-lease'
 import {
@@ -121,6 +122,12 @@ const { app } = await createApiApp()
 if (env.DATABASE_URL && env.DURABULL_CLOUD) {
   await redisConnectionRepository.verifyEncryptionKeyParity()
   await verifySecretEncryptionKeyParity()
+}
+if (env.DURABULL_CLOUD && !env.DURABULL_DEMO_HOST) {
+  // The demo cleans up after itself, but not once it is switched off (docs/adr/0004).
+  void demoAccountRepository
+    .remove({ createdBefore: new Date() })
+    .catch((error) => console.error('[demo] Could not remove old demo accounts:', error))
 }
 connectorGateway = await startConnectorGateway()
 const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false

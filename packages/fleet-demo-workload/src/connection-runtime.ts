@@ -1,5 +1,5 @@
 import { type Job, Queue, Worker } from 'bullmq'
-import IORedis from 'ioredis'
+import IORedis, { type RedisOptions } from 'ioredis'
 import {
   COMPLETED_JOB_RETENTION,
   EVENT_STREAM_MAX_LEN,
@@ -27,6 +27,22 @@ const REDIS_CONNECTION_OPTIONS = {
   maxRetriesPerRequest: null,
 }
 
+export interface ConnectionRuntimeOptions {
+  /**
+   * Where the store is, instead of `connection.url`. Everything but the blocking reads of the
+   * workers then goes through one connection.
+   */
+  redis?: RedisOptions
+  /** The store holds nothing left over from an earlier run, so there is nothing to remove or trim. */
+  preparedStore?: boolean
+  /** Producers leave a queue alone while this many jobs wait in it, for example because it is paused. */
+  maxBacklog?: number
+  /** A job that somebody retries after its last attempt succeeds, whatever made it fail before. */
+  manualRetriesSucceed?: boolean
+  /** An outage that is already going on when the workers start. */
+  openingIncident?: { queueName: string; failureBoost: number; reason: string; durationMs: number }
+}
+
 const REDIS_DELETE_BATCH_SIZE = 250
 const METRIC_TYPES = ['completed', 'failed'] as const
 
@@ -36,13 +52,15 @@ export class ConnectionRuntime {
   private readonly queueRuntimes: QueueRuntime[] = []
   private readonly producerTimers = new Set<ReturnType<typeof setTimeout>>()
   private healthClient: IORedis | null = null
+  private sharedClient: IORedis | null = null
   private isStopping = false
 
   constructor(
     private readonly connection: WorkloadConnectionConfig,
     private readonly queues: QueueWorkloadConfig[],
     private readonly stats: StatsTracker,
-    logger: Logger
+    logger: Logger,
+    private readonly options: ConnectionRuntimeOptions = {}
   ) {
     this.logger = logger.child('connection', {
       connection: connection.slug,
@@ -52,6 +70,8 @@ export class ConnectionRuntime {
       this.queues.map((queue) => queue.name),
       this.logger
     )
+    const incident = options.openingIncident
+    if (incident) this.incidentController.begin(incident, incident.durationMs)
   }
 
   async start(): Promise<void> {
@@ -60,26 +80,40 @@ export class ConnectionRuntime {
       throughputMultiplier: this.connection.throughputMultiplier,
     })
 
-    this.healthClient = new IORedis(this.connection.url, {
-      family: 4,
-      maxRetriesPerRequest: 3,
-      lazyConnect: true,
-      enableReadyCheck: true,
-      connectTimeout: 30_000,
-    })
+    if (this.options.redis) {
+      this.sharedClient = new IORedis({
+        ...this.options.redis,
+        maxRetriesPerRequest: null,
+        lazyConnect: true,
+      })
+      this.sharedClient.on('error', (error) => {
+        this.logger.error('redis.error', 'Shared Redis client failed', {}, error)
+      })
+      await this.sharedClient.connect()
+    }
+    if (!this.options.preparedStore) {
+      this.healthClient = new IORedis(this.connection.url, {
+        family: 4,
+        maxRetriesPerRequest: 3,
+        lazyConnect: true,
+        enableReadyCheck: true,
+        connectTimeout: 30_000,
+      })
 
-    await this.healthClient.connect()
-    await this.healthClient.ping()
-    await this.resetDemoQueuesOnBoot()
-    await this.runRedisMemoryMaintenance()
+      await this.healthClient.connect()
+      await this.healthClient.ping()
+      await this.resetDemoQueuesOnBoot()
+      await this.runRedisMemoryMaintenance()
+    }
+    const connection = this.sharedClient ?? {
+      url: this.connection.url,
+      ...REDIS_CONNECTION_OPTIONS,
+    }
 
     for (const queueConfig of this.queues) {
       const queue = new Queue(queueConfig.name, {
         prefix: this.connection.queuePrefix,
-        connection: {
-          url: this.connection.url,
-          ...REDIS_CONNECTION_OPTIONS,
-        },
+        connection,
         streams: {
           events: {
             maxLen: EVENT_STREAM_MAX_LEN,
@@ -104,10 +138,7 @@ export class ConnectionRuntime {
 
       const worker = new Worker(queueConfig.name, this.createProcessor(queueConfig), {
         prefix: this.connection.queuePrefix,
-        connection: {
-          url: this.connection.url,
-          ...REDIS_CONNECTION_OPTIONS,
-        },
+        connection,
         concurrency: queueConfig.concurrency,
         metrics: {
           maxDataPoints: METRICS_MAX_DATA_POINTS,
@@ -139,6 +170,15 @@ export class ConnectionRuntime {
             terminal: isTerminalFailure,
             errorMessage: error.message,
           },
+          error
+        )
+      })
+
+      queue.on('error', (error) => {
+        this.logger.error(
+          'queue.error',
+          'Queue client failed',
+          { queueName: queueConfig.name },
           error
         )
       })
@@ -195,7 +235,8 @@ export class ConnectionRuntime {
     })
   }
 
-  async stop(reason = 'shutdown'): Promise<void> {
+  /** With `force`, jobs that are running are dropped instead of finished. */
+  async stop(reason = 'shutdown', { force = false } = {}): Promise<void> {
     if (this.isStopping) return
     this.isStopping = true
 
@@ -208,12 +249,14 @@ export class ConnectionRuntime {
 
     await Promise.allSettled(
       this.queueRuntimes.map(async (runtime) => {
-        await runtime.worker.close()
+        await runtime.worker.close(force)
         await runtime.queue.close()
       })
     )
 
     this.queueRuntimes.length = 0
+    this.sharedClient?.disconnect()
+    this.sharedClient = null
 
     if (this.healthClient) {
       try {
@@ -285,6 +328,12 @@ export class ConnectionRuntime {
     let jobsToProduce = 1
     if (chance(0.14)) jobsToProduce += 1
     if (chance(0.03)) jobsToProduce += 1
+
+    if (this.options.maxBacklog !== undefined) {
+      const counts = await runtime.queue.getJobCounts('wait', 'paused', 'prioritized', 'delayed')
+      const backlog = Object.values(counts).reduce((sum, count) => sum + count, 0)
+      if (backlog >= this.options.maxBacklog) return
+    }
 
     for (let index = 0; index < jobsToProduce; index++) {
       await this.enqueueOne(runtime)
@@ -660,10 +709,14 @@ export class ConnectionRuntime {
       }
 
       const failureProbability = this.resolveFailureProbability(config.name, config.baseFailureRate)
+      const retriedByHand =
+        this.options.manualRetriesSucceed === true && job.attemptsMade >= (job.opts.attempts ?? 1)
       const forceTerminalFailure =
-        workloadControl?.seedTerminalFailure === true && (job.opts.attempts ?? 1) <= 1
+        !retriedByHand &&
+        workloadControl?.seedTerminalFailure === true &&
+        (job.opts.attempts ?? 1) <= 1
 
-      if (forceTerminalFailure || chance(failureProbability)) {
+      if (!retriedByHand && (forceTerminalFailure || chance(failureProbability))) {
         const error = createSimulatedProcessingError({
           queueName: config.name,
           jobName: job.name,

@@ -37,7 +37,6 @@
     "docker:seed:workers": "bun tooling/scripts/seed/index.ts --workers",
     "docker:wipe": "bun tooling/scripts/wipe.ts --force",
     "db:encrypt-redis-urls": "bun tooling/scripts/encrypt-redis-connection-urls.ts",
-    "docker:seed:demo": "bun tooling/scripts/seed-demo-account.ts",
     "workload:start": "bun run --filter @durabull/fleet-demo-workload start",
     "workload:dev": "bun run --filter @durabull/fleet-demo-workload dev",
     "docker:down": "sh -c 'if [ -f .env ]; then docker compose --env-file .env -f tooling/docker/docker-compose.yaml down; else docker compose -f tooling/docker/docker-compose.yaml down; fi'",

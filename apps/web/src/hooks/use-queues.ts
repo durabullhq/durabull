@@ -484,7 +484,7 @@ export function useFailedJobGroups(queueName: string) {
     refetchOnReconnect: false,
     // Asking again is up to the person. This replaces the default, which also ends dead sessions.
     retry: (_failureCount, error) => {
-      if (isUnauthorizedError(error)) handleUnauthorized()
+      if (isUnauthorizedError(error)) handleUnauthorized(error)
       return false
     },
   })
@@ -1114,7 +1114,7 @@ export function useRetryFailedJobGroup() {
       })
     },
     onError: (error, { queueName }) => {
-      if (isUnauthorizedError(error)) handleUnauthorized()
+      if (isUnauthorizedError(error)) handleUnauthorized(error)
       trackEvent(AnalyticsEvents.JOBS_RETRIED, {
         [AnalyticsProperties.QUEUE_NAME]: queueName,
         [AnalyticsProperties.SUCCESS]: false,

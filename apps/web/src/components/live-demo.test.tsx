@@ -1,0 +1,122 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LiveDemo, LiveDemoBanner } from './live-demo'
+
+const mocks = vi.hoisted(() => ({
+  auth: { isAuthenticated: true, isLoading: false },
+  location: { pathname: '/shop', searchStr: '' },
+  openLiveDemo: vi.fn(),
+  keepLiveDemo: vi.fn(),
+  connectLiveDemoAgent: vi.fn(),
+}))
+vi.mock('@/hooks/use-auth', () => ({ useAuth: () => mocks.auth }))
+vi.mock('@tanstack/react-router', () => ({
+  useLocation: () => mocks.location,
+  Navigate: ({ to }: { to: string }) => <div data-testid="sent-to">{to}</div>,
+}))
+vi.mock('@/components/settings/settings-layout', () => ({
+  CopyButton: ({ label }: { label: string }) => <button type="button">Copy {label}</button>,
+}))
+vi.mock('@/lib/live-demo', async (original) => ({
+  ...(await original<typeof import('@/lib/live-demo')>()),
+  openLiveDemo: mocks.openLiveDemo,
+  keepLiveDemo: mocks.keepLiveDemo,
+  connectLiveDemoAgent: mocks.connectLiveDemoAgent,
+}))
+
+const MINUTE = 60_000
+const demo = () => ({
+  endsAt: Date.now() + 95.5 * MINUTE,
+  idleMinutes: 30,
+  appUrl: 'https://app.example.com',
+})
+
+function show(children: ReactNode) {
+  return render(<QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.auth = { isAuthenticated: true, isLoading: false }
+  mocks.location = { pathname: '/shop', searchStr: '' }
+  mocks.keepLiveDemo.mockResolvedValue(undefined)
+  mocks.openLiveDemo.mockReturnValue(new Promise(() => {}))
+})
+afterEach(() => vi.useRealTimers())
+
+describe('LiveDemo', () => {
+  it('shows the dashboard below the banner during a visit', () => {
+    show(<LiveDemo demo={demo()}>Queues</LiveDemo>)
+    expect(screen.getByText('Queues')).toBeInTheDocument()
+    expect(screen.getByText('1 h 35 min left')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Create a free account' })).toHaveAttribute(
+      'href',
+      'https://app.example.com/signup'
+    )
+  })
+
+  it('offers a new demo, and never a login, once the visit is over', async () => {
+    mocks.auth = { isAuthenticated: false, isLoading: false }
+    show(<LiveDemo demo={demo()}>Queues</LiveDemo>)
+    expect(screen.queryByText('Queues')).not.toBeInTheDocument()
+    expect(screen.getByText('This demo has ended')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Start a new demo' }))
+    expect(mocks.openLiveDemo).toHaveBeenCalledOnce()
+  })
+
+  it('does not tell a first visitor that something ended', () => {
+    mocks.auth = { isAuthenticated: false, isLoading: false }
+    mocks.location = { pathname: '/', searchStr: '' }
+    show(<LiveDemo demo={demo()}>Queues</LiveDemo>)
+    expect(screen.getByRole('button', { name: 'Start the demo' })).toBeInTheDocument()
+  })
+
+  it.each([
+    '/login',
+    '/signup',
+    '/setup-organization',
+    '/invite/abc',
+  ])('leads away from %s, which is about accounts', (pathname) => {
+    mocks.location = { pathname, searchStr: '' }
+    show(<LiveDemo demo={demo()}>Queues</LiveDemo>)
+    expect(screen.getByTestId('sent-to')).toHaveTextContent('/')
+    expect(screen.queryByText('Queues')).not.toBeInTheDocument()
+  })
+})
+
+describe('LiveDemoBanner', () => {
+  it('says that somebody is there at most once a minute, and only when they are', () => {
+    vi.useFakeTimers()
+    show(<LiveDemoBanner demo={demo()} />)
+    act(() => vi.advanceTimersByTime(5 * MINUTE))
+    expect(mocks.keepLiveDemo).not.toHaveBeenCalled()
+    fireEvent.pointerDown(window)
+    fireEvent.keyDown(window)
+    expect(mocks.keepLiveDemo).toHaveBeenCalledOnce()
+    act(() => vi.advanceTimersByTime(MINUTE))
+    fireEvent.keyDown(window)
+    expect(mocks.keepLiveDemo).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts over with one click', async () => {
+    show(<LiveDemoBanner demo={demo()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(mocks.openLiveDemo).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Start over' })).toBeDisabled()
+  })
+
+  it('creates a token for an agent only when asked', async () => {
+    mocks.connectLiveDemoAgent.mockResolvedValue({
+      url: 'https://demo.example.com/mcp',
+      token: 'demo-token',
+    })
+    show(<LiveDemoBanner demo={demo()} />)
+    expect(mocks.connectLiveDemoAgent).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Connect your agent' }))
+    expect(await screen.findByText('https://demo.example.com/mcp')).toBeInTheDocument()
+    expect(screen.getByText('Authorization: Bearer demo-token')).toBeInTheDocument()
+  })
+})

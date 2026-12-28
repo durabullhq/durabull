@@ -10,7 +10,7 @@ a merge to `main` is released and how to go back.
 | Dashboard | Static files from `apps/web` (`vite build`) |
 | Request routing | `apps/web/server/site.ts`, `server/surface.ts` |
 | API, MCP, auth, billing, alerts, background jobs | One executable compiled with `bun compile` from `server/main.ts` |
-| Demo Redis, demo workload, demo reseeding | Not part of the product anymore; the source is kept in `demo/` |
+| Demo accounts for visitors | `apps/api/src/demo`, jobs from `packages/fleet-demo-workload`, and `valkey-server`, which the server starts itself |
 
 PostgreSQL and customers' Redis servers are elsewhere. Nothing in the container needs to survive: its
 disk is empty after every restart.

@@ -363,6 +363,11 @@ function DeliverySummary({ event }: { event: AlertEventRecord }) {
 
   const webhookDelivery = event.deliveries.find((delivery) => delivery.channelType === 'webhook')
   if (webhookDelivery) {
+    if (webhookDelivery.providerMetadata?.simulated === true) {
+      return (
+        <span className="whitespace-nowrap text-xs text-muted-foreground">Webhook simulated</span>
+      )
+    }
     const httpStatus = webhookDelivery.providerMetadata?.httpStatus
     if (webhookDelivery.status === 'delivered') {
       return (

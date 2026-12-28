@@ -3,8 +3,13 @@ export function isUnauthorizedError(error: unknown): boolean {
 }
 
 /** The session is over: signing in again is the only way on. */
-export function handleUnauthorized() {
+export function handleUnauthorized(error?: unknown) {
   if (typeof window === 'undefined') return
+  if ((error as { code?: unknown } | undefined)?.code === 'demo_ended') {
+    // Nobody can sign in to the live demo. Its start page offers a new one.
+    if (window.location.pathname !== '/') window.location.href = '/?demo=ended'
+    return
+  }
   // Clear any cached auth state and redirect to login
   if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
     window.location.href = '/login'

@@ -20,11 +20,12 @@ import {
 } from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
 import { hasFeature, isResourceSuspended } from '../billing/entitlements'
 import { buildAlertAppUrls } from './alert-app-urls'
 import {
-  getSavedWebhookDeliveryTarget,
   findWebhookSecretFromChannels,
+  getSavedWebhookDeliveryTarget,
   sanitizeDeliveryProviderMetadata,
   toWebhookDeliveryMetadata,
 } from './alert-webhook-channels'
@@ -232,6 +233,26 @@ export async function processAlertDeliveries(
     return
   }
 
+  // Visitors of the demo choose the text and the address, so nothing of theirs may ever be sent.
+  if (isDemoAccountId(event.organizationId)) {
+    await Promise.all(
+      dueDeliveries.map(async (delivery) =>
+        alertDeliveryRepository.markDelivered(
+          delivery.id,
+          {
+            providerMetadata: {
+              ...((await labelDestinationDelivery(delivery, event.organizationId)) ??
+                (delivery.providerMetadata as Record<string, unknown> | null)),
+              simulated: true,
+            },
+          },
+          requireClaimedAt(delivery)
+        )
+      )
+    )
+    return
+  }
+
   const organizationSlug = await getOrganizationSlug(event.organizationId)
 
   for (const delivery of dueDeliveries) {
@@ -283,7 +304,7 @@ export async function processAlertDeliveries(
       await alertDeliveryRepository.markFailed(delivery.id, {
         ...retry,
         expectedClaimedAt: requireClaimedAt(delivery),
-        providerMetadata: await labelFailedDestinationDelivery(delivery, event.organizationId),
+        providerMetadata: await labelDestinationDelivery(delivery, event.organizationId),
       })
     }
   }
@@ -294,7 +315,7 @@ export async function processAlertDeliveries(
  * when it succeeds. Record them on failure too, so the incident shows which
  * Slack channel, Linear team or inbox needs attention.
  */
-async function labelFailedDestinationDelivery(
+async function labelDestinationDelivery(
   delivery: AlertDelivery,
   organizationId: string
 ): Promise<Record<string, unknown> | undefined> {

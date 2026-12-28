@@ -32,7 +32,7 @@ import {
 } from '../lib/linear-oauth'
 import { queueSlackMessageSync } from '../lib/slack/alerts'
 import { requireOrganization, resolveActiveOrganization } from '../middleware/auth'
-import { isOrgAdmin, isUserOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
+import { canConfigure, isUserOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 
 const linearDefaultsSchema = z.object({
   defaultTeamId: z.string().min(1).nullable().optional(),
@@ -215,7 +215,7 @@ const app = new Hono()
 
     const [integration, canManage] = await Promise.all([
       linearIntegrationRepository.findByOrganization(organizationId),
-      isOrgAdmin(c),
+      canConfigure(c),
     ])
     return c.json({
       integration: integration ? serializeLinearIntegration(integration) : null,

@@ -1,9 +1,9 @@
 'use client'
 
 import { motion } from 'framer-motion'
-import { ArrowRight, Bot, FlaskConical } from 'lucide-react'
-import { DEMO_PATH } from '@/lib/demo'
+import { ArrowRight, Bot } from 'lucide-react'
 import { MarketingLink as Link } from '@/marketing/components/link'
+import { TryDemo } from '@/marketing/components/try-demo'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 import { useReducedMotion } from '@/marketing/lib/use-reduced-motion'
 import { FeatureStream } from './feature-stream'
@@ -69,13 +69,7 @@ export function V2Hero() {
             <Bot className="size-4" />
             Connect your agent
           </Link>
-          <Link
-            href={`${WEB_APP_URL}${DEMO_PATH}`}
-            className="v2-btn-ghost inline-flex items-center gap-2 rounded-lg px-6 py-3 text-[15px] font-medium"
-          >
-            <FlaskConical className="size-4" />
-            Try the demo
-          </Link>
+          <TryDemo className="v2-btn-ghost inline-flex items-center gap-2 rounded-lg px-6 py-3 text-[15px] font-medium" />
         </motion.div>
 
         <motion.p {...fadeUp(0.4)} className="v2-mono mt-7 text-[var(--v2-faint)]">

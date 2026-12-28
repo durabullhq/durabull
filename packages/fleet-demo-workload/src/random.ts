@@ -30,8 +30,9 @@ export function weightedPick<T extends { weight: number }>(items: T[]): T {
   return items[items.length - 1]
 }
 
+/** From the random end. A UUID v7 starts with the time, which stays the same for about a minute. */
 export function shortId(): string {
-  return uuidv7().slice(0, 8)
+  return uuidv7().slice(-8)
 }
 
 export function sleep(ms: number): Promise<void> {

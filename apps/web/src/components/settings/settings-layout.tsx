@@ -32,7 +32,7 @@ interface SettingsNavGroup {
  * one nav in the DOM at every width.
  */
 export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
-  const { isAuthless, billingEnabled, weeklyEmailEnabled } = useAppMode()
+  const { isAuthless, billingEnabled, weeklyEmailEnabled, isLiveDemo } = useAppMode()
   const { pathname } = useLocation()
   const groupId = useId()
   const navRef = useRef<HTMLElement>(null)
@@ -47,14 +47,19 @@ export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
   }, [pathname])
   const basePath = `/${orgSlug}/settings`
 
-  // A local install has no accounts, so everything about people and sign-in is left out.
+  // A local install has no accounts, so everything about people and sign-in is left out. The live
+  // demo has them, but nobody signs in to it.
   const groups: SettingsNavGroup[] = [
     {
       label: 'Workspace',
       items: [
         { label: 'Connections', to: `${basePath}/connections` },
         { label: 'Team', to: `${basePath}/team`, hidden: isAuthless },
-        { label: 'Service accounts', to: `${basePath}/service-accounts`, hidden: isAuthless },
+        {
+          label: 'Service accounts',
+          to: `${basePath}/service-accounts`,
+          hidden: isAuthless || isLiveDemo,
+        },
         { label: 'Billing', to: `${basePath}/billing`, hidden: !billingEnabled },
       ],
     },
@@ -69,7 +74,11 @@ export function SettingsLayout({ orgSlug, children }: SettingsLayoutProps) {
       label: 'Security',
       items: [
         { label: 'Activity', to: `${basePath}/activity`, hidden: isAuthless },
-        { label: 'Authentication', to: `${basePath}/authentication`, hidden: isAuthless },
+        {
+          label: 'Authentication',
+          to: `${basePath}/authentication`,
+          hidden: isAuthless || isLiveDemo,
+        },
       ],
     },
     {
@@ -208,13 +217,14 @@ export function AdminActions({
   note: string
   children: React.ReactNode
 }) {
+  const { isLiveDemo } = useAppMode()
   if (canManage === false) {
     return (
       <p
         className="flex min-h-7 items-center text-xs text-muted-foreground"
         data-testid="admin-only-note"
       >
-        {note}
+        {isLiveDemo ? 'Read-only in the demo.' : note}
       </p>
     )
   }

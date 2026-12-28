@@ -20,6 +20,9 @@ import {
   isConnectorLimitedToOrganizations,
 } from './connector'
 import { LOST_REPLY, StreamAbortError } from './connector/resp-scanner'
+import type { DemoVisit } from './demo/accounts'
+import { IDLE_LIMIT_MS, readDemoConfig } from './demo/config'
+import { isDemoRequest } from './demo/visitor'
 import { getAuth } from './lib/auth'
 import { isAuthlessMode } from './lib/authless'
 import { getAppVersionPayload } from './lib/build-info'
@@ -233,6 +236,29 @@ function getAppConfig(organizationId?: string | null) {
   }
 }
 
+type AppConfig = ReturnType<typeof getAppConfig>
+
+/** What the page gets on the demo hostname: no statistics, and nothing a visitor could not use. */
+function withoutOutsideServices(config: AppConfig, visit: DemoVisit | undefined) {
+  return {
+    ...config,
+    demo: {
+      endsAt: visit?.endsAt ?? null,
+      idleMinutes: IDLE_LIMIT_MS / 60_000,
+      appUrl: env.APP_BASE_URL,
+    },
+    posthog: { ...config.posthog, enabled: false, key: null },
+    telemetry: { ...config.telemetry, enabled: false },
+    connectors: false,
+    connectorsByOrganization: false,
+    billing: { enabled: false },
+    weeklyEmail: { enabled: false },
+    // Alerts are simulated, and the page should offer them like it does to customers.
+    email: { enabled: true },
+    outboundAddresses: [],
+  }
+}
+
 function getAppMode() {
   const config = getAppConfig()
   return {
@@ -421,6 +447,15 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
     })
   )
 
+  // Before everything that looks at who is asking (docs/adr/0004).
+  const demoConfig = readDemoConfig()
+  if (demoConfig) {
+    const { startDemo } = await import('./demo')
+    const demo = await startDemo(demoConfig)
+    app.use('*', demo.gate)
+    app.route('/api/demo', demo.routes)
+  }
+
   app.use(
     '/api/*',
     cors({
@@ -547,7 +582,8 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
   api
     .get('/app/config', async (c) => {
       await touchUserLastSignIn(c.get('user')?.id)
-      return c.json(getAppConfig(c.get('organizationId')))
+      const config = getAppConfig(c.get('organizationId'))
+      return c.json(isDemoRequest(c) ? withoutOutsideServices(config, c.get('demoVisit')) : config)
     })
     .get('/session', (c) => {
       const user = c.get('user')

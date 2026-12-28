@@ -26,6 +26,7 @@
         "@durabull/dal": "workspace:*",
         "@durabull/email": "workspace:*",
         "@durabull/env": "workspace:*",
+        "@durabull/fleet-demo-workload": "workspace:*",
         "@durabull/mcp": "workspace:*",
         "@durabull/redis-connector": "workspace:*",
         "@durabull/utils": "workspace:*",
@@ -254,6 +255,7 @@
         "ioredis": "^5.4.2",
       },
       "devDependencies": {
+        "@types/bun": "^1.5.0",
         "@types/node": "^22.10.5",
         "typescript": "^5.7.2",
       },

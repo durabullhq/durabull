@@ -25,6 +25,7 @@ import {
   billingRepository,
   type OrganizationEntitlement,
 } from '@durabull/dal'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
 import { recordActivity } from '../activity/recorder'
 import { getRedisHealthRetentionDays } from '../lib/redis-health-history'
 import { recordBillingEvent } from './analytics'
@@ -145,7 +146,9 @@ export async function getEntitlement(
   organizationId: string,
   options: { fresh?: boolean } = {}
 ): Promise<EffectiveEntitlement> {
-  if (!isBillingEnabled()) return selfHostedEntitlement(organizationId)
+  if (!isBillingEnabled() || isDemoAccountId(organizationId)) {
+    return selfHostedEntitlement(organizationId)
+  }
 
   const now = Date.now()
   const cached = cache.get(organizationId)

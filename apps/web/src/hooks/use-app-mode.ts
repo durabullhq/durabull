@@ -18,6 +18,8 @@ export function useAppMode() {
     connectors: config.connectors === true,
     /** The answer above can change with the active organization. */
     connectorsByOrganization: config.connectorsByOrganization === true,
+    /** This is an account a visitor borrowed; nothing leaves it. */
+    isLiveDemo: config.demo !== undefined,
     isLoading,
   }
 }

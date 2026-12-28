@@ -212,8 +212,9 @@ export function getProcessingStages(queueName: string): string[] {
 export function formatJobLog(
   level: 'DEBUG' | 'INFO' | 'WARN' | 'ERROR',
   message: string,
-  context?: Record<string, unknown>
+  context?: Record<string, unknown>,
+  at = Date.now()
 ): string {
   const contextChunk = context ? ` ${JSON.stringify(context)}` : ''
-  return `[${new Date().toISOString()}] ${level}: ${message}${contextChunk}`
+  return `[${new Date(at).toISOString()}] ${level}: ${message}${contextChunk}`
 }

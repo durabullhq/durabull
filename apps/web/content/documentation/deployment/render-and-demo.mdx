@@ -1,6 +1,6 @@
 ---
-title: Render and Demo Account Pipeline
-description: Configure a Render deployment and safely refresh a dedicated demo Redis database.
+title: Deploy on Render
+description: Configure a Render web service for the Durabull Docker image, with MCP on the same hostname.
 ---
 
 ## Deploy on Render
@@ -39,30 +39,3 @@ resource metadata advertises the correct `/mcp` URL.
 Follow the [MCP operations runbook](https://github.com/durabullhq/durabull/blob/main/docs/mcp-operations-runbook.md)
 after deployment. Run `mcp:e2e` only in staging or a disposable local environment: it registers
 OAuth clients and writes tokens to the database.
-
-## Optional demo refresh pipeline
-
-`tooling/scripts/seed-demo-account.ts` creates realistic queues, jobs, schedulers, and Redis keys
-for a dedicated demo instance. It **flushes the entire selected Redis database** before seeding.
-Use an isolated, disposable database containing no production or shared application data.
-
-To run it manually from the repository root:
-
-```bash
-DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING=redis://127.0.0.1:6379 bun run docker:seed:demo
-```
-
-Replace the URL with the dedicated demo target. Confirm the selected host and Redis database
-number before running. The example uses database `0`; it must be dedicated to this demo.
-
-You can schedule the same command in a Render cron job. The script suggests a 12-hour refresh
-cadence, but it does not install or configure that schedule for you.
-
-After a successful run:
-
-1. Check the structured seed logs for completion and errors.
-2. Inspect `durabull:demo:seed-metadata` and `durabull:demo:last-seeded` in Redis.
-3. Open Durabull with the demo connection selected.
-4. Confirm that queues, delayed jobs, and scheduled jobs appear.
-
-A refresh repopulates data; it does not run your workers or prove that jobs can complete.

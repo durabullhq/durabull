@@ -1,6 +1,7 @@
 import { redisDiscoveredQueueRepository } from '@durabull/dal'
 import type { GetWorkersHandlerInput, GetWorkersHandlerOutput } from '@durabull/mcp'
 import { toRedisConnectionOptions } from '../../lib/connection-options'
+import { listQueueWorkers } from '../../lib/queue-workers'
 import { getQueue } from '../../lib/redis'
 import { toRedisClientSummary } from '../../lib/redis-client-time'
 import {
@@ -72,7 +73,7 @@ export async function getWorkersHandler(
     )
     let queueWorkers: Array<Record<string, string>>
     try {
-      queueWorkers = await queue.getWorkers()
+      queueWorkers = await listQueueWorkers(queue)
     } catch {
       throw new McpToolError('internal_error', `Could not fetch workers for queue ${queueName}.`)
     }
