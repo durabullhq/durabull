@@ -68,6 +68,7 @@ const SETTLED_ERROR_CODES = new Set([
   'not_a_member',
   'connection_suspended',
   'connection_disabled',
+  'connection_unreachable',
   'feature_not_entitled',
   'plan_limit_reached',
   'plan_limit_unspecified',
@@ -82,6 +83,11 @@ const ROLE_ERROR_CODES = new Set(['org_admin_required', 'read_only_role', 'not_a
 
 export function isRoleDenial(error: unknown): boolean {
   return error instanceof ApiError && error.code !== undefined && ROLE_ERROR_CODES.has(error.code)
+}
+
+/** The connection was suspended after the list of connections was loaded. */
+export function isUnreachableDenial(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'connection_unreachable'
 }
 
 export function isSettledError(error: unknown): boolean {

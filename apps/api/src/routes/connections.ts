@@ -1,5 +1,6 @@
 import {
   alertCheckCursorRepository,
+  NO_OUTAGE,
   redisConnectionRepository,
   redisDiscoveredQueueRepository,
   shouldUseEnvConnections,
@@ -20,6 +21,7 @@ import {
   suspendedResourceIds,
 } from '../billing/entitlements'
 import { historySource } from '../lib/alert-history'
+import { describeOutage } from '../lib/connection-outage-state'
 import { resetQueueDiscoveryState } from '../lib/queue-discovery'
 import {
   assertCanDial,
@@ -27,6 +29,9 @@ import {
   closeRedisConnection,
   createClientForAddress,
   findRefusedAddress,
+  forgetRedisFailures,
+  getRedis,
+  RedisUnavailableError,
 } from '../lib/redis'
 import { InternalRedisAddressError } from '../lib/redis-target'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
@@ -41,6 +46,61 @@ function connectionKind(url: string): { kind?: 'connector' } {
 
 const CONNECTION_TEST_TIMEOUT_MS = 15_000
 const connectionPrefixSchema = z.string().trim().min(1)
+
+/** Connects with a client of its own, and resolves with the milliseconds until Redis answered. */
+async function dialOnce(url: string, options: { allowSelfSignedCerts?: boolean }): Promise<number> {
+  const startTime = Date.now()
+  let redis: Redis | null = null
+  // A host that accepts the connection but never answers would otherwise hold this forever.
+  const deadline = setTimeout(() => redis?.disconnect(), CONNECTION_TEST_TIMEOUT_MS)
+  try {
+    // A socket whose DNS lookup fails is never freed under Bun, so fail before creating one.
+    await assertCanDial(url)
+    redis = createClientForAddress(url, {
+      connectTimeout: 5000,
+      maxRetriesPerRequest: 1,
+      ...buildDialOptions(options),
+    })
+    // connect() rejects with the same error, which the caller answers.
+    redis.on('error', () => {})
+    await redis.connect()
+    await redis.ping()
+    return Date.now() - startTime
+  } finally {
+    clearTimeout(deadline)
+    // Not QUIT: a Redis that stops answering now would hold the request.
+    redis?.disconnect()
+  }
+}
+
+async function pingThroughConnector(conn: { id: string; url: string; name: string }) {
+  const startTime = Date.now()
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      getRedis(conn.id, conn.url, conn.name).then((redis) => redis.ping()),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error('Redis did not answer through the connector.')),
+          CONNECTION_TEST_TIMEOUT_MS
+        )
+      }),
+    ])
+    return Date.now() - startTime
+  } finally {
+    clearTimeout(deadline)
+  }
+}
+
+/** Sanitized in production, to avoid information leakage. */
+function describeDialError(error: unknown): string {
+  if (error instanceof InternalRedisAddressError) return error.message
+  if (error instanceof RedisUnavailableError && error.publicMessage) return error.publicMessage
+  if (env.NODE_ENV === 'production') {
+    return 'Connection failed. Please verify your Redis URL and credentials.'
+  }
+  return error instanceof Error ? error.message : 'Connection failed'
+}
 
 const URL_VIEW_WINDOW_MS = 10 * 60 * 1000
 const MAX_TRACKED_URL_VIEWS = 1_000
@@ -98,6 +158,8 @@ const app = new Hono()
       ...connectionKind(conn.url),
       // Paused by the plan's connection limit; reversible from Settings → Billing.
       suspended: suspended.has(conn.id),
+      // Its Redis is gone: about to be suspended, or suspended, until somebody reconnects it.
+      unreachable: describeOutage(conn),
     }))
 
     // Travels with the list so the UI knows what to offer as soon as it can show anything.
@@ -139,6 +201,7 @@ const app = new Hono()
         allowSelfSignedCerts: conn.allowSelfSignedCerts,
         enabled: conn.enabled,
         suspended,
+        unreachable: describeOutage(conn),
         createdAt: conn.createdAt.toISOString(),
         updatedAt: conn.updatedAt.toISOString(),
       },
@@ -324,6 +387,14 @@ const app = new Hono()
       }
       if (body.enabled !== undefined) updateData.enabled = body.enabled
 
+      const newTarget =
+        (body.url !== undefined && body.url !== existing.url) ||
+        (body.allowSelfSignedCerts !== undefined &&
+          body.allowSelfSignedCerts !== existing.allowSelfSignedCerts)
+      const switched = body.enabled !== undefined && body.enabled !== existing.enabled
+      // What was unreachable is not what will be polled from now on.
+      if (newTarget || switched) Object.assign(updateData, NO_OUTAGE)
+
       const conn = await redisConnectionRepository.update(id, organizationId, updateData)
       if (!conn) {
         return c.json({ error: 'Failed to update connection' }, 500)
@@ -338,14 +409,7 @@ const app = new Hono()
       if (historySource(conn) !== historySource(existing)) {
         await alertCheckCursorRepository.deleteByConnection(id)
       }
-      if (
-        (body.url !== undefined && body.url !== existing.url) ||
-        (body.allowSelfSignedCerts !== undefined &&
-          body.allowSelfSignedCerts !== existing.allowSelfSignedCerts) ||
-        body.enabled === false
-      ) {
-        closeRedisConnection(id)
-      }
+      if (newTarget || body.enabled === false) closeRedisConnection(id)
       // Disabling a connection frees room for one the plan had paused.
       if (existing.enabled && body.enabled === false) await rebalanceCapacity(organizationId)
 
@@ -359,6 +423,7 @@ const app = new Hono()
           allowSelfSignedCerts: conn.allowSelfSignedCerts,
           enabled: conn.enabled,
           suspended: await isResourceSuspended('connection', conn.id),
+          unreachable: describeOutage(conn),
         },
       })
     }
@@ -430,55 +495,46 @@ const app = new Hono()
         )
       }
 
-      const startTime = Date.now()
-      let redis: Redis | null = null
-      // A host that accepts the connection but never answers would otherwise hold this forever.
-      const deadline = setTimeout(() => redis?.disconnect(), CONNECTION_TEST_TIMEOUT_MS)
-
       try {
-        // A socket whose DNS lookup fails is never freed under Bun, so fail before creating one.
-        await assertCanDial(url)
-        redis = createClientForAddress(url, {
-          connectTimeout: 5000,
-          maxRetriesPerRequest: 1,
-          ...buildDialOptions({ allowSelfSignedCerts }),
-        })
-        // connect() rejects with the same error, which is answered below.
-        redis.on('error', () => {})
-
-        await redis.connect()
-        await redis.ping()
-
-        const latencyMs = Date.now() - startTime
-
-        return c.json({
-          success: true,
-          message: 'Connection successful',
-          latencyMs,
-        })
+        const latencyMs = await dialOnce(url, { allowSelfSignedCerts })
+        return c.json({ success: true, message: 'Connection successful', latencyMs })
       } catch (error) {
-        // Sanitize error messages in production to avoid information leakage
-        const errorMessage =
-          env.NODE_ENV === 'production' && !(error instanceof InternalRedisAddressError)
-            ? 'Connection failed. Please verify your Redis URL and credentials.'
-            : error instanceof Error
-              ? error.message
-              : 'Connection failed'
-
-        return c.json(
-          {
-            success: false,
-            message: errorMessage,
-          },
-          400
-        )
-      } finally {
-        clearTimeout(deadline)
-        if (redis) {
-          await redis.quit().catch(() => {})
-        }
+        return c.json({ success: false, message: describeDialError(error) }, 400)
       }
     }
   )
+
+  // Try a connection that was suspended as unreachable, or is about to be, and resume it if its
+  // Redis answers. Nothing else does: suspended connections are not tried in the background.
+  .post('/:id/reconnect', rejectEnvConnections, adminOnly, connectionTestRateLimiter, async (c) => {
+    const { id } = c.req.param()
+    const organizationId = c.get('organizationId')!
+    const conn = await redisConnectionRepository.findById(id, organizationId)
+    if (!conn) return c.json({ error: 'Connection not found' }, 404)
+    describeActivity(c, { connectionId: id, connectionName: conn.name })
+    if (!conn.enabled) {
+      return c.json({ success: false, message: 'Enable this connection first.' }, 409)
+    }
+    if (await isResourceSuspended('connection', id)) {
+      return c.json(
+        { success: false, message: 'This connection is paused by your plan’s connection limit.' },
+        409
+      )
+    }
+
+    try {
+      // Otherwise a private connection would only repeat its last failure.
+      forgetRedisFailures(id)
+      const latencyMs = await (isConnectorRedisUrl(conn.url)
+        ? pingThroughConnector(conn)
+        : dialOnce(conn.url, { allowSelfSignedCerts: conn.allowSelfSignedCerts }))
+      const resumed = await redisConnectionRepository.update(id, organizationId, NO_OUTAGE)
+      // Deleted while Redis was asked.
+      if (!resumed) return c.json({ error: 'Connection not found' }, 404)
+      return c.json({ success: true, message: 'Connection resumed', latencyMs })
+    } catch (error) {
+      return c.json({ success: false, message: describeDialError(error) }, 400)
+    }
+  })
 
 export default app

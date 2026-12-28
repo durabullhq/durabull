@@ -109,6 +109,11 @@ const envSchema = z.object({
   DURABULL_WEEKLY_EMAIL_ENABLED: optionalBoolean,
   /** Most summaries sent per week, so that the rest of the email quota is left to alerts. */
   DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK: optionalNonNegativeInt,
+  /**
+   * Days after the email about an unreachable connection until it is suspended. 0 turns both off.
+   * Defaults to 7 with DURABULL_CLOUD, and to 0 without.
+   */
+  DURABULL_CONNECTION_SUSPEND_AFTER_DAYS: optionalNonNegativeInt,
   GOOGLE_OAUTH_CLIENT_ID: optionalString,
   GOOGLE_OAUTH_CLIENT_SECRET: optionalString,
   GITHUB_OAUTH_CLIENT_ID: optionalString,

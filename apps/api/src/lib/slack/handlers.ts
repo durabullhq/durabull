@@ -14,6 +14,7 @@ import {
 } from '@durabull/dal'
 import type { ActivityAction } from '../../activity/catalog'
 import { type ActivityInput, recordActivity } from '../../activity/recorder'
+import { isSuspendedAsUnreachable } from '../connection-outage-state'
 import { SLACK_ACTIONS, SNOOZE_OPTIONS } from './alert-message'
 import {
   buildIncidentUrls,
@@ -1185,7 +1186,7 @@ async function buildUnfurl(
     ]
   }
 
-  if (!connection.enabled) return null
+  if (!connection.enabled || isSuspendedAsUnreachable(connection)) return null
   if (link.kind === 'queue') {
     const overview = await getQueueOverview(connection, link.queueName)
     // Unfurls are visible to the whole channel; keep them read-only.

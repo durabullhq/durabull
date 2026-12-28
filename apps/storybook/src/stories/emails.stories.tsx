@@ -1,6 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AlertEmail } from '../../../../packages/email/src/templates/alert'
+import {
+  ConnectionUnreachableEmail,
+  type ConnectionUnreachableEmailProps,
+} from '../../../../packages/email/src/templates/connection-unreachable'
 import { InviteEmail } from '../../../../packages/email/src/templates/invite'
 import {
   WeeklySummaryEmail,
@@ -135,4 +139,38 @@ export const WeeklySummaryNarrow: Story = weeklyStory(
     ],
   },
   '320px'
+)
+
+const unreachable: ConnectionUnreachableEmailProps = {
+  organizationName: 'Acme',
+  connections: [
+    { name: 'Production', environment: 'production', since: new Date('2026-12-01T09:30:00Z') },
+  ],
+  suspendsAt: new Date('2026-12-09T09:30:00Z'),
+  suspendAfterDays: 7,
+  settingsUrl: 'https://example.com/demo-settings',
+}
+
+function unreachableStory(title: string, props: Partial<ConnectionUnreachableEmailProps> = {}) {
+  return {
+    render: () => (
+      <iframe
+        title={title}
+        sandbox=""
+        style={{ width: '100%', height: 760, border: 0 }}
+        srcDoc={renderToStaticMarkup(<ConnectionUnreachableEmail {...unreachable} {...props} />)}
+      />
+    ),
+  } satisfies Story
+}
+
+export const ConnectionUnreachable: Story = unreachableStory('Unreachable connection email')
+export const SeveralConnectionsUnreachable: Story = unreachableStory(
+  'Unreachable connections email',
+  {
+    connections: [
+      ...unreachable.connections,
+      { name: 'Old staging', environment: 'staging', since: new Date('2026-11-30T18:05:00Z') },
+    ],
+  }
 )

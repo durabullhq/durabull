@@ -11,6 +11,7 @@ import {
   Loader2,
   MoreHorizontal,
   Plus,
+  WifiOff,
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
@@ -23,6 +24,7 @@ import {
 import { useConnection } from '@/components/connection-provider'
 import { ConnectorDialog } from '@/components/connections/connector-dialog'
 import { ConnectorSetup } from '@/components/connections/connector-setup'
+import { ReconnectButton } from '@/components/connections/reconnect-button'
 import {
   type RedisNetwork,
   RedisNetworkChoice,
@@ -81,6 +83,7 @@ import { useCreatePrivateConnection, useRefreshConnections } from '@/hooks/use-c
 import { useEntitlement } from '@/hooks/use-entitlement'
 import { ApiError, isPlanDenial } from '@/lib/api'
 import { limitDenial } from '@/lib/billing'
+import { type ConnectionOutage, formatOutageDay } from '@/lib/connection-usable'
 import { cn } from '@/lib/utils'
 
 type ConnectionEnvironment = 'development' | 'staging' | 'production'
@@ -96,6 +99,8 @@ interface RedisConnection {
   enabled?: boolean
   /** Paused by the organization's plan connection limit. */
   suspended?: boolean
+  /** Its Redis is gone: about to be suspended, or suspended. */
+  unreachable?: ConnectionOutage | null
 }
 
 const CONNECTION_TROUBLESHOOTING_DOCS_URL =
@@ -375,6 +380,7 @@ function ConnectionRow({
   const envConfig = getEnvironmentConfig(connection.environment)
   const enabled = connection.enabled !== false
   const suspended = connection.suspended === true
+  const outage = enabled && !suspended ? connection.unreachable : null
   const revealedUrl = showUrl && canViewSecrets ? detail?.url : undefined
 
   return (
@@ -392,6 +398,16 @@ function ConnectionRow({
           >
             Above your plan’s connection limit, so its queues and alerts are paused. Nothing in
             Redis was changed. <BillingLink>Choose which stay enabled or upgrade</BillingLink>
+          </p>
+        ) : null}
+        {outage ? (
+          <p
+            className="mt-1 pl-[18px] text-xs text-muted-foreground"
+            data-testid="connection-outage-note"
+          >
+            {outage.suspendedAt
+              ? `Redis unreachable since ${formatOutageDay(outage.since)}. Polling, analytics and alerts are off until you reconnect.`
+              : `Redis unreachable since ${formatOutageDay(outage.since)}.${outage.suspendsAt ? ` Suspended on ${formatOutageDay(outage.suspendsAt)} unless it answers again.` : ''}`}
           </p>
         ) : null}
       </TableCell>
@@ -459,6 +475,14 @@ function ConnectionRow({
       <TableCell className="whitespace-nowrap">
         {suspended ? (
           <PausedBadge />
+        ) : outage ? (
+          <Badge
+            variant={outage.suspendedAt ? 'destructive' : 'warning'}
+            data-testid="connection-outage-badge"
+          >
+            <WifiOff className="h-3 w-3" aria-hidden />
+            {outage.suspendedAt ? 'Suspended' : 'Unreachable'}
+          </Badge>
         ) : (
           <StatusIndicator status={enabled ? 'enabled' : 'disabled'} showPulse={false} />
         )}
@@ -467,6 +491,9 @@ function ConnectionRow({
       {!readOnly ? (
         <TableCell>
           <div className="flex items-center justify-end gap-1">
+            {outage ? (
+              <ReconnectButton connectionId={connection.id} connectionName={connection.name} />
+            ) : null}
             <Button variant="outline" size="xs" onClick={onEdit}>
               Edit
             </Button>

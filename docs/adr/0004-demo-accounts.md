@@ -33,7 +33,8 @@ container with 0.5 CPU and 512 MB, and it stays the only thing that is deployed.
    Demo accounts are left out of billing, the weekly email and the numbers about customers. Visits are counted
    apart from those, under the anonymous id the visitor has on the public site (`docs/demo-analytics.md`).
 6. **Customers come first.** Four requests of all visits together are answered at a time; the others wait. The alert
-   monitor polls demo accounts after the customers and apart from them, one queue at a time. Where work of all
+   monitor polls demo accounts after the customers and apart from them, one queue at a time. A demo store that
+   answers is no proof that this server reaches anybody else, so it does not count there. Where work of all
    organizations waits in one line (alerts to send, incidents and issues to close, rules to delete), that of customers
    goes first, however old the other is: `customersFirst` in `packages/dal`. Nobody new is let in above 70 % of the
    memory, or while the event loop is 120 ms behind on average. All visits end above 85 %, or when it is 500 ms

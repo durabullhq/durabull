@@ -349,6 +349,7 @@ describe('what is recorded', () => {
     })
     // Durabull reports these itself, and none of them is an attempt.
     expect(unchanged.map(([action]) => action)).toEqual([
+      'connection.suspended',
       'billing.plan_changed',
       'activity.limited',
       'activity.lost',

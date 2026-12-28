@@ -16,8 +16,8 @@ import {
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
-import { type FakeRedis, fakeRedis } from '../connector/testing'
 import { setBillingConfigForTests } from '../billing/config'
+import { type FakeRedis, fakeRedis } from '../connector/testing'
 
 const KEY = '0123456789abcdef'.repeat(4)
 const ORG = 'org-acme'
@@ -35,6 +35,7 @@ const REFUSED_TO_VIEWERS = [
   'PATCH /api/connections/:id',
   'DELETE /api/connections/:id',
   'POST /api/connections/test',
+  'POST /api/connections/:id/reconnect',
   'POST /api/connectors',
   'POST /api/connectors/:id/rotate',
   'POST /api/connectors/:id/revoke',

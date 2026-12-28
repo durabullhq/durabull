@@ -13,7 +13,7 @@ export const Route = createFileRoute('/$orgSlug/c/$connectionId')({
   component: ConnectionLayout,
 })
 
-/** The one page a paused or disabled connection still serves: its alert rules. */
+/** The one page a paused, disabled or suspended connection still serves: its alert rules. */
 function isAlertRulesPath(pathname: string): boolean {
   return /\/alerts\/rules\/?$/.test(pathname)
 }
@@ -36,7 +36,7 @@ function ConnectionLayout() {
   const isAway =
     isPrivate && connector !== undefined && !['online', 'reconnecting'].includes(connector.state)
 
-  // The server refuses every request for a paused or disabled connection.
+  // The server refuses every request for a paused, disabled or suspended connection.
   // Explain that once here rather than letting each page fail separately.
   if (connection && (!usable || isAway)) {
     // Incidents and rules are stored by Durabull. They stay readable without Redis.
@@ -47,8 +47,17 @@ function ConnectionLayout() {
           orgSlug={orgSlug}
           connectionId={connectionId}
           connectionName={connection.name}
-          reason={isAway ? 'connector' : connection.suspended ? 'paused' : 'disabled'}
+          reason={
+            isAway
+              ? 'connector'
+              : connection.suspended
+                ? 'paused'
+                : connection.enabled === false
+                  ? 'disabled'
+                  : 'unreachable'
+          }
           connector={connector}
+          outage={connection.unreachable}
           showRulesLink={!onRules}
           canManageConnection={canManage === true}
         />
@@ -57,5 +66,24 @@ function ConnectionLayout() {
     )
   }
 
-  return <Outlet />
+  // Not suspended yet: the pages still work as far as Redis lets them, and may have older data. The
+  // outlet keeps its place, so that a warning that comes or goes does not reset an open form.
+  return (
+    <>
+      {connection?.unreachable ? (
+        <div className="mb-4">
+          <ConnectionUnavailable
+            orgSlug={orgSlug}
+            connectionId={connectionId}
+            connectionName={connection.name}
+            reason="unreachable"
+            outage={connection.unreachable}
+            showRulesLink={false}
+            canManageConnection={canManage === true}
+          />
+        </div>
+      ) : null}
+      <Outlet />
+    </>
+  )
 }

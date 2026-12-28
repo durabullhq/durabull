@@ -16,6 +16,10 @@ type CreateConnectionResponse = InferResponseType<(typeof api.connections)['$pos
 type UpdateConnectionResponse = InferResponseType<(typeof api.connections)[':id']['$patch'], 200>
 type DeleteConnectionResponse = InferResponseType<(typeof api.connections)[':id']['$delete'], 200>
 type TestConnectionResponse = InferResponseType<(typeof api.connections.test)['$post'], 200>
+type ReconnectResponse = InferResponseType<
+  (typeof api.connections)[':id']['reconnect']['$post'],
+  200
+>
 type QueueDiscoveryResponse = InferResponseType<
   (typeof api.c)[':connectionId']['queues']['discovery']['$get'],
   200
@@ -194,6 +198,21 @@ export function useTestConnection() {
         error_message: error instanceof Error ? error.message : 'Unknown error',
       })
     },
+  })
+}
+
+/** Tries a suspended connection again. The server resumes it only if its Redis answers. */
+export function useReconnectConnection() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async (id: string) =>
+      handleRes<ReconnectResponse>(await api.connections[':id'].reconnect.$post({ param: { id } })),
+    onSuccess: () => {
+      trackEvent(AnalyticsEvents.CONNECTION_TESTED, { success: true })
+      return queryClient.invalidateQueries({ queryKey: connectionsQueryKey })
+    },
+    onError: () => trackEvent(AnalyticsEvents.CONNECTION_TESTED, { success: false }),
   })
 }
 

@@ -211,6 +211,7 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
       ['POST', '/api/connections/test', { url: 'redis://127.0.0.1:6379' }],
       ['PATCH', `/api/connections/${ann.connectionId}`, { url: 'redis://127.0.0.1:6379' }],
       ['DELETE', `/api/connections/${ann.connectionId}`],
+      ['POST', `/api/connections/${ann.connectionId}/reconnect`],
       ['GET', '/api/connectors'],
       ['POST', '/api/service-accounts', { name: 'x', scopes: [] }],
       ['GET', '/api/service-accounts'],

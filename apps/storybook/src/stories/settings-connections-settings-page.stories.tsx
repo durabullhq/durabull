@@ -13,3 +13,5 @@ export const Empty: Story = { parameters: { fixtureState: 'empty-connections' } 
 export const Loading: Story = { parameters: { fixtureState: 'loading' } }
 export const Unavailable: Story = { parameters: { fixtureState: 'error' } }
 export const Member: Story = { parameters: { canManageOrganization: false } }
+export const Suspended: Story = { parameters: { outageFixture: 'suspended' } }
+export const SuspendedSoon: Story = { parameters: { outageFixture: 'soon' } }
