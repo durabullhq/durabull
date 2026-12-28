@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test'
+import { CONNECTOR_REDIS_URL } from '@durabull/utils/connector-url'
 import type { Queue } from 'bullmq'
+import { Redis } from 'ioredis'
 import { listQueueEventClients, listQueueWorkers } from './queue-workers'
 
-const queueWith = (workers: Record<string, string>[], options?: { db?: number }) =>
+const queueWith = (workers: Record<string, string>[], options?: { db?: number; host?: string }) =>
   ({
     getWorkers: async () => workers,
     getQueueEvents: async () => workers,
@@ -23,6 +25,13 @@ describe('listQueueWorkers', () => {
     // What ioredis makes of `redis://host/bullmq`. It stays in database 0 then.
     expect(await listQueueWorkers(queueWith(workers, { db: Number.NaN }))).toEqual([workers[0]!])
     expect(await listQueueEventClients(queueWith(workers, { db: 3 }))).toEqual([workers[1]!])
+  })
+
+  it('counts them all behind a private connector, which alone knows the database', async () => {
+    const client = new Redis(CONNECTOR_REDIS_URL, { lazyConnect: true })
+    for (const { options } of [client, client.duplicate()]) {
+      expect(await listQueueWorkers(queueWith(workers, options))).toEqual(workers)
+    }
   })
 
   it('keeps workers of a server that does not name the database', async () => {

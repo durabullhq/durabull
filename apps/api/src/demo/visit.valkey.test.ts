@@ -329,7 +329,7 @@ describe.skipIf(!hasKvStore)('a visit to the demo', () => {
 describe.skipIf(!hasKvStore)('what one visitor can store', () => {
   let server: TestServer
   beforeAll(async () => {
-    server = await startTestServer()
+    server = await startTestServer({ DURABULL_DEMO_ACCOUNTS: 4 })
   })
   afterAll(() => server?.stop())
 
@@ -376,6 +376,18 @@ describe.skipIf(!hasKvStore)('what one visitor can store', () => {
       1
     )
     expect(schedule.status).toBe(403)
+  })
+
+  it('is a schedule that runs in every month', async () => {
+    const eve = await visit(server)
+    const path = `/api/c/${eve.connectionId}/scheduled-jobs/queue/order-processing`
+    const never = { name: 'x', schedule: { type: 'cron', pattern: '0 0 31 2 *' } }
+    const refused = { status: 400, body: { code: 'demo_restricted' } }
+    expect(await eve.call('POST', path, { ...never, schedulerId: 'x' })).toMatchObject(refused)
+    const before = (await eve.call('GET', path)).body
+    const [{ schedulerId }] = before.scheduledJobs
+    expect(await eve.call('PUT', `${path}/${schedulerId}`, never)).toMatchObject(refused)
+    expect((await eve.call('GET', path)).body.total).toBe(before.total)
   })
 
   it('is two megabytes, where new data for many jobs counts for each of them', async () => {

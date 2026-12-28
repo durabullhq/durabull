@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { totalmem } from 'node:os'
-import { judgePressure, readMemoryLimit } from './pressure'
+import { judgePressure, readMemoryLimit, smoothLag } from './pressure'
 
 const MB = 1024 * 1024
 
@@ -16,6 +16,14 @@ describe('the load a demo may add', () => {
 
   it('lets nobody new in while the server is slow', () => {
     expect(judge(300, 200)).toBe('tight')
+  })
+
+  it('ends when the server can hardly keep up, whatever the reason', () => {
+    expect(judge(300, 501)).toBe('critical')
+    const after = (probes: number[]) => judge(300, probes.reduce(smoothLag, 0))
+    expect(after([60_000])).toBe('none')
+    expect(after(Array(10).fill(900))).toBe('tight')
+    expect(after(Array(30).fill(900))).toBe('critical')
   })
 })
 

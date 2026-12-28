@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'bun:test'
 import { MCP_READ_TOOL_NAMES, MCP_WRITE_TOOL_NAMES } from '@durabull/mcp'
-import { findAllowed, judgeAgentRequest, keepsTooMany, namesOtherQueue, runsTooOften } from './gate'
+import {
+  findAllowed,
+  judgeAgentRequest,
+  keepsTooMany,
+  namesOtherQueue,
+  runsTooOften,
+  skipsMonths,
+} from './gate'
 
 const C = '/api/c/1d0f'
 
@@ -70,6 +77,33 @@ describe('schedules of a visitor', () => {
     'x',
   ])('accepts %j', (body) => {
     expect(runsTooOften(body)).toBe(false)
+  })
+})
+
+describe('a schedule whose next date is hard to find', () => {
+  const cron = (pattern: string) => ({ schedule: { type: 'cron', pattern } })
+
+  it.each([
+    cron('0 0 31 2 *'),
+    cron('0 0 0 31 2,4 1'),
+    // The fields in front may be left out.
+    cron('31 2 *'),
+    cron(' 0  0 29\t2 * '),
+    cron('0 0 30 */2 *'),
+  ])('is refused: %j', (body) => {
+    expect(skipsMonths(body)).toBe(true)
+  })
+
+  it.each([
+    cron('* * * * *'),
+    cron('0 30 9 * * 1-5'),
+    cron('0 0 31 * *'),
+    cron('@monthly'),
+    { schedule: { type: 'every', everyMs: 10_000 } },
+    { schedule: null },
+    null,
+  ])('is not the case for %j', (body) => {
+    expect(skipsMonths(body)).toBe(false)
   })
 })
 

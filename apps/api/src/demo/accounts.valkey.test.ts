@@ -161,6 +161,19 @@ describe.skipIf(!hasKvStore)('how a visit ends', () => {
     await lender.stop()
   })
 
+  it('lets a visit cause 300 incidents, and none once it is over', async () => {
+    const { lender, open } = await lend()
+    const [loud, quiet] = [(await open()).visit, (await open()).visit]
+    for (let index = 0; index < 300; index += 1) {
+      expect(lender.mayAddIncident(loud.connectionId)).toBe(true)
+      lender.countIncident(loud.connectionId)
+    }
+    expect(lender.mayAddIncident(loud.connectionId)).toBe(false)
+    expect(lender.mayAddIncident(quiet.connectionId)).toBe(true)
+    await lender.stop()
+    expect(lender.mayAddIncident(quiet.connectionId)).toBe(false)
+  })
+
   it('gives three accounts at most to one address', async () => {
     const { lender, open } = await lend(5)
     for (let index = 0; index < 3; index += 1) await open('203.0.113.7')

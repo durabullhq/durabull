@@ -49,7 +49,11 @@ describe('redis-url-validation', () => {
       Object.assign(settings, setting)
       expect(validateRedisUrl(socket).valid).toBe(false)
       expect(validateRedisUrlForEnvironment(socket).valid).toBe(false)
+      // Without the two slashes, ioredis takes all of it as a path.
+      expect(validateRedisUrl('redis:/tmp/kv.sock').valid).toBe(false)
+      expect(validateRedisUrlForEnvironment('redis:/tmp/kv.sock').valid).toBe(false)
       expect(validateRedisUrlForEnvironment('redis://localhost/0?family=6').valid).toBe(true)
+      expect(validateRedisUrlForEnvironment(' REDISS://localhost:6380').valid).toBe(true)
     })
 
     it('still works for people who run Durabull themselves', () => {

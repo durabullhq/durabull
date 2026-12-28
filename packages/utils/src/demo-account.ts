@@ -33,7 +33,10 @@ export function demoRedisUrl(leaseId: string): string {
   return `redis://${DEMO_REDIS_HOST}/${leaseId}`
 }
 
-/** By host, so that no spelling of the address gets past a check that wants to keep it out. */
+/**
+ * By host, so that port, password or capitals make no difference. An exotic spelling can still get
+ * past, and then leads nowhere: only `leaseIdFromDemoRedisUrl` leads to a store, and it is strict.
+ */
 export function isDemoRedisUrl(url: string): boolean {
   try {
     return new URL(url.trim()).hostname.toLowerCase().replace(/\.$/, '') === DEMO_REDIS_HOST

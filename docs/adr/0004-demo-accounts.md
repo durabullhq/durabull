@@ -32,9 +32,11 @@ container with 0.5 CPU and 512 MB, and it stays the only thing that is deployed.
 5. **Nothing leaves the server.** Alert emails and webhooks of demo accounts are recorded as simulated and never sent.
    Demo accounts are left out of billing, the weekly email and analytics.
 6. **Customers come first.** Four requests of all visits together are answered at a time; the others wait. The alert
-   monitor polls demo accounts after the customers and apart from them. Nobody new is let in above 70 % of the memory,
-   or while the event loop is 120 ms behind on average. Above 85 % all visits end. Whoever is not let in gets the demo
-   in the browser.
+   monitor polls demo accounts after the customers and apart from them, one queue at a time. Where work of all
+   organizations waits in one line (alerts to send, incidents and issues to close, rules to delete), that of customers
+   goes first, however old the other is: `customersFirst` in `packages/dal`. Nobody new is let in above 70 % of the
+   memory, or while the event loop is 120 ms behind on average. All visits end above 85 %, or when it is 500 ms
+   behind. Whoever is not let in gets the demo in the browser.
 7. **Who has which account is only in memory.** During a deploy the old and the new server share the database, so
    identifiers are random and never shared. A visit ends with its server. Rows of a server that crashed are removed
    by the next one, at the latest 2 hours and 25 minutes after they were made.
@@ -52,6 +54,8 @@ container with 0.5 CPU and 512 MB, and it stays the only thing that is deployed.
 | Make the server call another server | No allowed route does so; deliveries are simulated |
 | Read secrets through the store | It is started without the environment, and the server's memory is closed to other processes of the same user |
 | Fill the memory | 8 KB per change, 2 MB and 1,500 jobs per visit, 40 rules and schedules, 100 finished jobs that a schedule may keep. A visit ends when it has more than 4,000 keys, and the one that stored the most ends when the store is 80 % full |
+| Fill the database, or keep the alerts of customers waiting | 300 incidents per visit and 25 for each queue, rule and minute. Customers go first in every line |
+| Block the server with a schedule | Its next date is looked for step by step. One that skips months, or never comes, takes a hundred times as long and is refused |
 | Keep the server busy | 200 reads and then 2.5 a second, 30 changes and then one every two seconds. Searches and large answers count for more |
 | Make the server remember made-up queues | Only the nine queues of the shop exist |
 | Take all accounts | Three at a time per address (per /64 for IPv6), and a limit on how often it can start one |
@@ -105,6 +109,8 @@ attack (ADR-0003). That is what the limits in 6 are for.
 - What `CLIENT LIST` says about a socket is shown as "local socket" to everybody, also where people run Durabull
   themselves and connect through one.
 - Demo organizations are rows among those of customers. Whatever counts or loops over organizations has to leave them
-  out: `isDemoAccountId` in `@durabull/utils`.
+  out: `isDemoAccountId` in `@durabull/utils`. Whatever takes the oldest first from all of them needs `customersFirst`.
+- A release that does not know demo accounts would send their alerts. `tooling/unified-app/RENDER.md` says what to do
+  before switching them on and before going back.
 - A new feature is invisible or refused in the demo until its routes are added to the list.
 - A deploy or a crash ends all visits. Visitors see "This demo has ended" and can start another.

@@ -16,11 +16,13 @@ export interface RedisUrlValidationResult {
 }
 
 /**
- * ioredis reads its options from the query string too, and `path` there names a socket. The code
- * that connects checks again what ioredis made of the address, because it parses it differently.
+ * ioredis reads its options from the query string too, and `path` there names a socket. So does an
+ * address without the two slashes, such as `redis:/tmp/redis.sock`. The code that connects checks
+ * again what ioredis made of the address, because it parses it differently.
  */
-function namesForbiddenSocket(parsed: URL): boolean {
-  return parsed.searchParams.has('path') && !allowsLocalSockets(env)
+function namesForbiddenSocket(url: string, parsed: URL): boolean {
+  const isSocket = parsed.searchParams.has('path') || !/^\s*rediss?:\/\//i.test(url)
+  return isSocket && !allowsLocalSockets(env)
 }
 
 const LOCAL_SOCKET_ERROR = 'Unix sockets are not supported. Use a redis:// or rediss:// address.'
@@ -39,7 +41,7 @@ export function validateRedisUrl(url: string): RedisUrlValidationResult {
       }
     }
 
-    if (namesForbiddenSocket(parsed)) return { valid: false, error: LOCAL_SOCKET_ERROR }
+    if (namesForbiddenSocket(url, parsed)) return { valid: false, error: LOCAL_SOCKET_ERROR }
 
     const port = parsed.port ? parseInt(parsed.port, 10) : 6379
     if (port < 1 || port > 65535) {
@@ -92,7 +94,7 @@ export function validateRedisUrlForEnvironment(url: string): RedisUrlValidationR
           error: `Invalid protocol "${parsed.protocol}". Only redis:// and rediss:// are allowed.`,
         }
       }
-      if (namesForbiddenSocket(parsed)) return { valid: false, error: LOCAL_SOCKET_ERROR }
+      if (namesForbiddenSocket(url, parsed)) return { valid: false, error: LOCAL_SOCKET_ERROR }
       return {
         valid: true,
         hostname: parsed.hostname,

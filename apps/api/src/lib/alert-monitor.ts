@@ -20,7 +20,7 @@ import { env } from '@durabull/env'
 import { isDemoAccountId } from '@durabull/utils/demo-account'
 import type { Queue } from 'bullmq'
 import { isBillingEnabled } from '../billing/config'
-import { servedDemoConnectionIds } from '../demo/registry'
+import { countIncident, mayAddIncident, servedDemoConnectionIds } from '../demo/registry'
 import { AnnouncementLimit } from './alert-announcements'
 import {
   type AlertEvaluation,
@@ -97,6 +97,8 @@ const EVENT_CLEANUP_MAX_BATCHES = 20
 const LINEAR_IDEMPOTENCY_RETENTION_DAYS = 365
 const DEFAULT_JOB_FAILED_MAX_ISSUES_PER_POLL = 100
 const HARD_CAP_JOB_FAILED_MAX_ISSUES_PER_POLL = 500
+/** Its visitor may add many such rules at once (docs/adr/0004). */
+const MAX_ISSUES_PER_POLL_OF_DEMO = 25
 const DELIVERY_SWEEP_LIMIT = 10
 const MAX_CONCURRENT_DELIVERY_SWEEPS = 10
 const DELIVERY_SWEEP_BUDGET_MS = 20_000
@@ -1005,7 +1007,12 @@ async function processConnection(
     }
 
     try {
-      await processWithConcurrency(queueNames, MAX_CONCURRENT_QUEUES, processQueue)
+      await processWithConcurrency(
+        queueNames,
+        // One at a time leaves the connections to the database to customers.
+        isDemoAccountId(connection.organizationId) ? 1 : MAX_CONCURRENT_QUEUES,
+        processQueue
+      )
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
       await finishPagerDutyPages(pagerDutyPages, connection)
@@ -1353,6 +1360,7 @@ async function processAlertEvaluation(
     }
   }
 
+  if (!mayAddIncident(rule)) return
   const { event, created, staleRule } = await alertEventRepository.createOrGetActive(
     {
       alertRuleId: rule.id,
@@ -1374,7 +1382,10 @@ async function processAlertEvaluation(
 
   if (staleRule || !event) return
 
-  if (created) console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
+  if (created) {
+    countIncident(rule.connectionId)
+    console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
+  }
   if (!created) {
     await announceOpenIncident(event, rule, connection, announcements)
     return
@@ -1499,7 +1510,9 @@ async function scanFailedJobsAndMaybeAlert(
       ? Math.floor(config.maxIssuesPerPoll)
       : DEFAULT_JOB_FAILED_MAX_ISSUES_PER_POLL
   const maxIssuesPerPoll = Math.min(
-    HARD_CAP_JOB_FAILED_MAX_ISSUES_PER_POLL,
+    isDemoAccountId(rule.organizationId)
+      ? MAX_ISSUES_PER_POLL_OF_DEMO
+      : HARD_CAP_JOB_FAILED_MAX_ISSUES_PER_POLL,
     Math.max(1, requestedMax)
   )
 
@@ -1517,6 +1530,7 @@ async function scanFailedJobsAndMaybeAlert(
   for (const rawJob of jobs) {
     const job = normalizeFailedJob(rawJob)
     if (!job.id) continue
+    if (!mayAddIncident(rule)) return
 
     const dedupeKey = toDedupeKey(job.id)
     const result = await alertEventRepository.createOrGetByDedupeKey(
@@ -1545,6 +1559,7 @@ async function scanFailedJobsAndMaybeAlert(
     // The repository checks its revision under the same lock as event creation.
     if (!result) return
     const { event, created } = result
+    if (created) countIncident(rule.connectionId)
     const jobId = job.id
     const settle = async () => {
       await markLegacyNotificationSentIfComplete(event.id)

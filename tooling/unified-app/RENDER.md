@@ -131,9 +131,13 @@ apart from customers.
 
 To switch them on, in this order:
 
-1. Add `demo.durabull.io` to the service at Render, and a `CNAME` at Cloudflare with the proxy off.
-2. Turn the proxy on once Render shows **Verified** and **Certificate Issued**.
-3. Set `DURABULL_DEMO_HOST=demo.durabull.io` and `DURABULL_DEMO_MEMORY_MB=512`. The button on the
+1. Wait until a release that knows them is live, and set nothing before. During a deploy the older
+   release still sends the alerts, and one that does not know demo accounts would send theirs too.
+2. Add `demo.durabull.io` to the service at Render, and a `CNAME` at Cloudflare with the proxy off.
+3. Turn the proxy on once Render shows **Verified** and **Certificate Issued**. The limit
+   of three accounts per address relies on what the proxy says about the sender. Whoever gets around it
+   can take all accounts. Other visitors then get the demo in the browser, and customers notice nothing.
+4. Set `DURABULL_DEMO_HOST=demo.durabull.io` and `DURABULL_DEMO_MEMORY_MB=512`. The button on the
    landing page follows by itself. Until then it opens the demo that runs in the browser.
 
 | Variable | Meaning |
@@ -152,7 +156,22 @@ To switch them on, in this order:
 - A deploy ends all visits.
 - Before going back to a release from before the demo accounts, remove `DURABULL_DEMO_HOST` and let the
   service restart once. That deletes all demo accounts. An older release does not know them and would
-  treat their alerts like those of a customer, and send them.
+  treat their alerts like those of a customer, and send them. If the server crashed, some can be left.
+  This counts them, and has to say 0 before you go back:
+
+  ```sql
+  SELECT count(*) FROM organization WHERE id LIKE 'durabull-demo-%';
+  ```
+
+  If it does not, delete them. Customers never have such an id:
+
+  ```sql
+  BEGIN;
+  DELETE FROM mcp_audit_event WHERE organization_id LIKE 'durabull-demo-%';
+  DELETE FROM "user" WHERE id LIKE 'durabull-demo-%';
+  DELETE FROM organization WHERE id LIKE 'durabull-demo-%';
+  COMMIT;
+  ```
 
 ## Private Redis connectors
 

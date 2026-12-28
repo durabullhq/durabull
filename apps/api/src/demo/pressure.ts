@@ -5,12 +5,16 @@ const MB = 1024 * 1024
 const LAG_PROBE_MS = 500
 /** Weight of the newest probe. About the last ten seconds count. */
 const LAG_SMOOTHING = 0.05
+/** One long pause, such as a machine that was suspended, says nothing about the load. */
+const LONGEST_COUNTED_PAUSE_MS = 2_000
 
 /** Visitors with a running demo keep it, but nobody new gets one. */
 const ADMIT_BELOW_SHARE = 0.7
-/** Customers come first: before the platform stops the whole server, all demos end. */
+/** Customers come first: before the platform stops the whole server or it crawls, all demos end. */
 const END_ALL_ABOVE_SHARE = 0.85
 const ADMIT_BELOW_LAG_MS = 120
+/** Only reached when the server is behind for many seconds. */
+const END_ALL_ABOVE_LAG_MS = 500
 
 const CGROUP_LIMITS = ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']
 
@@ -37,8 +41,14 @@ export function judgePressure(input: {
   lagMs: number
 }): Pressure {
   const share = input.usedBytes / input.limitBytes
-  if (share > END_ALL_ABOVE_SHARE) return 'critical'
+  if (share > END_ALL_ABOVE_SHARE || input.lagMs > END_ALL_ABOVE_LAG_MS) return 'critical'
   return share > ADMIT_BELOW_SHARE || input.lagMs > ADMIT_BELOW_LAG_MS ? 'tight' : 'none'
+}
+
+/** The average after one more probe, which came `lateMs` after it was due. */
+export function smoothLag(averageMs: number, lateMs: number): number {
+  const counted = Math.min(Math.max(0, lateMs), LONGEST_COUNTED_PAUSE_MS)
+  return averageMs + (counted - averageMs) * LAG_SMOOTHING
 }
 
 /** Watches what the demo takes away from everybody else on this server. */
@@ -56,8 +66,7 @@ export class PressureGauge {
   start(): void {
     this.expectedAt = performance.now() + LAG_PROBE_MS
     this.timer = setInterval(() => {
-      const late = Math.max(0, performance.now() - this.expectedAt)
-      this.lagMs += (late - this.lagMs) * LAG_SMOOTHING
+      this.lagMs = smoothLag(this.lagMs, performance.now() - this.expectedAt)
       this.expectedAt = performance.now() + LAG_PROBE_MS
     }, LAG_PROBE_MS)
     this.timer.unref?.()

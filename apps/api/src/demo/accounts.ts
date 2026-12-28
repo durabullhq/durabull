@@ -41,6 +41,8 @@ const PREPARE_TIMEOUT_MS = 10_000
 const STOP_FLEET_TIMEOUT_MS = 3_000
 /** The generator keeps far fewer. More means that somebody is filling the store. */
 const MAX_KEYS = 4_000
+/** Over a whole visit. The rules of the account itself cause a handful. */
+const MAX_INCIDENTS = 300
 /** Ten accounts that nobody has added anything to fill a third. */
 const MAX_FILLED = 0.8
 
@@ -58,6 +60,8 @@ export interface DemoVisit {
   /** How many the visitor has added. */
   rulesAndSchedules: number
   jobs: number
+  /** How many the rules of this account have caused. */
+  incidents: number
   /** Requests that are being answered or wait for that. */
   pending: number
 }
@@ -186,6 +190,20 @@ export class DemoAccounts implements DemoDirectory {
     return [...this.leases.values()].filter(isUsable).map(({ connectionId }) => connectionId)
   }
 
+  private findByConnection(connectionId: string): Lease | undefined {
+    return [...this.leases.values()].find((lease) => lease.connectionId === connectionId)
+  }
+
+  mayAddIncident(connectionId: string): boolean {
+    const lease = this.findByConnection(connectionId)
+    return lease !== undefined && isUsable(lease) && lease.incidents < MAX_INCIDENTS
+  }
+
+  countIncident(connectionId: string): void {
+    const lease = this.findByConnection(connectionId)
+    if (lease) lease.incidents += 1
+  }
+
   redisOptions(connectionUrl: string): RedisOptions | null {
     const lease = this.leases.get(leaseIdFromDemoRedisUrl(connectionUrl) ?? '')
     return lease && isUsable(lease) ? lease.redis : null
@@ -238,6 +256,7 @@ export class DemoAccounts implements DemoDirectory {
       changedBytes: 0,
       rulesAndSchedules: 0,
       jobs: 0,
+      incidents: 0,
       pending: 0,
       client,
       prefix: `shop-${suffix}`,

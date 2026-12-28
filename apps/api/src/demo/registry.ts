@@ -15,6 +15,9 @@ export interface DemoDirectory {
   connectionIds(): string[]
   /** All queues a demo account has. */
   readonly queueNames: readonly string[]
+  /** Whether the visit with this connection may cause another incident. */
+  mayAddIncident(connectionId: string): boolean
+  countIncident(connectionId: string): void
 }
 
 let directory: DemoDirectory | null = null
@@ -34,6 +37,19 @@ export function demoHostname(): string | null {
 /** The connections whose store is in this process. During a deployment there are others. */
 export function servedDemoConnectionIds(): string[] {
   return directory?.connectionIds() ?? []
+}
+
+/**
+ * Every incident is written to the database that customers use as well, and one rule can create one
+ * for each failed job. Always true for the connection of a customer.
+ */
+export function mayAddIncident(rule: { organizationId: string; connectionId: string }): boolean {
+  if (!isDemoAccountId(rule.organizationId)) return true
+  return directory?.mayAddIncident(rule.connectionId) ?? false
+}
+
+export function countIncident(connectionId: string): void {
+  directory?.countIncident(connectionId)
 }
 
 /** Options for the store of a demo connection. Throws for a visit that is over. */

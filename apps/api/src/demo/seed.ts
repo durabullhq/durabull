@@ -213,7 +213,8 @@ export function createDemoRows(
       // When the visit began. Leftovers are found by it.
       createdAt: dateAt(now),
     },
-    users: people.map(({ role: _, ...user }) => ({ ...user, emailVerified: true })),
+    // The weekly summary goes to confirmed addresses, also in a release that knows no demo accounts.
+    users: people.map(({ role: _, ...user }) => ({ ...user, emailVerified: false })),
     members: people.map(({ id, role, createdAt }) => ({
       id: `${id}-member`,
       organizationId,

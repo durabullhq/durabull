@@ -320,15 +320,15 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
     const { jobs } = (await ann.call('GET', `${queues}/payment-processing/jobs?status=failed`)).body
     const { rules } = (await ann.call('GET', `/api/c/${ann.connectionId}/alerts/rules`)).body
     const { events } = (await ann.call('GET', '/api/alerts/events')).body
-    const { jobs: schedules } = (await ann.call('GET', `/api/c/${ann.connectionId}/scheduled-jobs`))
-      .body
+    const { scheduledJobs } = (
+      await ann.call('GET', `/api/c/${ann.connectionId}/scheduled-jobs/queue/order-processing`)
+    ).body
     const common = {
       connectionId: ann.connectionId,
       queueName: 'payment-processing',
       jobId: jobs[0].id,
       ruleId: rules[0].id,
       eventId: events[0].id,
-      schedulerId: schedules?.[0]?.id ?? 'x',
       minutes: 5,
       view: 'overview',
     }
@@ -344,10 +344,15 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
         body,
       })
     for (const tool of MCP_TOOL_NAMES) {
-      const { status, body } = await ask(mcpCall(tool, common))
-      const text = JSON.stringify(body)
+      const input = tool === 'get_scheduled_job' ? { ...common, ...scheduledJobs[0] } : common
+      let answer = await ask(mcpCall(tool, input))
       // It has budgets of its own, which are not what this is about.
-      if (status === 429) continue
+      if (answer.status === 429) {
+        await Bun.sleep(Number(answer.headers.get('Retry-After')) * 1_000)
+        answer = await ask(mcpCall(tool, input))
+      }
+      const { status, body } = answer
+      const text = JSON.stringify(body)
       expect({ tool, status }).toEqual({ tool, status: 200 })
       if (!text.includes('isError')) answered.add(tool)
       for (const secret of [path, password, '.sock', 'durabull-demo.invalid']) {
@@ -355,7 +360,12 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
       }
     }
     expect([...answered]).toEqual(
-      expect.arrayContaining(['get_connection_overview', 'get_workers', 'get_redis_health'])
+      expect.arrayContaining([
+        'get_connection_overview',
+        'get_workers',
+        'get_redis_health',
+        'get_scheduled_job',
+      ])
     )
 
     for (const body of [

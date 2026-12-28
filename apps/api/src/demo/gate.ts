@@ -218,6 +218,19 @@ export function runsTooOften(body: unknown): boolean {
   return first.toLowerCase() === '@secondly' || (rest.length >= 5 && !/^\d+$/.test(first))
 }
 
+/**
+ * The server looks for the next date of a schedule step by step, and does nothing else meanwhile. For
+ * one that hardly ever comes, or never (31 February), that takes a hundred times as long. With a day
+ * in every month it is found at once. The month is the second field from the end, also when others
+ * in front are left out.
+ */
+export function skipsMonths(body: unknown): boolean {
+  const { pattern } = (body as { schedule?: Record<string, unknown> } | null)?.schedule ?? {}
+  if (typeof pattern !== 'string') return false
+  const fields = pattern.trim().split(/\s+/)
+  return fields.length > 1 && fields.at(-2) !== '*'
+}
+
 /** These read every job of the queue, however few they answer. */
 function isSearch(c: Context): boolean {
   const { name, data, jobId } = c.req.query()
@@ -379,6 +392,9 @@ export function createDemoGate(
     const isSchedule = SCHEDULES.test(path)
     if (isSchedule && runsTooOften(body)) {
       return restricted('In the demo, schedules run every ten seconds at most.')
+    }
+    if (isSchedule && skipsMonths(body)) {
+      return restricted('In the demo, schedules have to run in every month.')
     }
     if (isSchedule && keepsTooMany(body)) {
       return restricted(
