@@ -157,6 +157,10 @@ describe('recording outages', () => {
 
   it('ignores errors that say nothing about the network', async () => {
     noteUnreachable(idOf(1), new Error('NOPERM'))
+    noteUnreachable(
+      idOf(1),
+      new redisModule.RedisUnavailableError(idOf(1), 'ERR max number of clients reached')
+    )
     noteReached(idOf(99))
     await recordObservations(at(0))
     expect((await find(1)).unreachableSince).toBeNull()
@@ -251,6 +255,39 @@ describe('warning and suspension', () => {
     await escalate(DAY)
     await escalate(9 * DAY)
     expect((await find(1)).unreachableSuspendedAt).toBeNull()
+  })
+
+  it.each([
+    'before',
+    'after',
+  ] as const)('does not suspend what answers just %s the suspension is written', async (moment) => {
+    await stayDown(0, DAY, [1, 2])
+    await escalate(DAY)
+    await poll(8 * DAY - HOUR, [1, 2])
+    await poll(8 * DAY, [1, 2])
+    const db = await getDb()
+    // The gap in between restarted the clock.
+    await db
+      .update(redisConnection)
+      .set({ unreachableSince: at(0), unreachableWarnedAt: at(DAY) })
+      .where(eq(redisConnection.name, 'Redis 1'))
+    const suspendDue = connectionOutageRepository.suspendDue
+    const write = spyOn(connectionOutageRepository, 'suspendDue').mockImplementation(
+      async (...args) => {
+        if (moment === 'before') noteReached(idOf(1))
+        const result = await suspendDue(...args)
+        if (moment === 'after') noteReached(idOf(1))
+        return result
+      }
+    )
+    try {
+      await escalate(8 * DAY)
+    } finally {
+      write.mockRestore()
+    }
+    expect(await find(1)).toMatchObject({ unreachableSince: null, unreachableSuspendedAt: null })
+    await Bun.sleep(50)
+    expect(await activityRepository.list(ORG, { since: new Date(0) }, 10)).toHaveLength(0)
   })
 
   it('starts the seven days only once the email was accepted', async () => {
@@ -485,6 +522,32 @@ describe('reconnecting', () => {
       expect(await answer.json()).toMatchObject({ success: true })
       expect(answer.status).toBe(200)
       expect(await connectionOutageRepository.findSuspendedIds()).toEqual([])
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  it('says so when the connection was deleted meanwhile', async () => {
+    const server = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        async data(socket, data) {
+          for (const command of data.toString().split(/(?=\*\d+\r\n)/)) {
+            const info = 'redis_version:7.0.0\r\nloading:0\r\n'
+            if (/\r\ninfo\r\n/i.test(command)) socket.write(`$${info.length}\r\n${info}\r\n`)
+            else if (/\r\nping\r\n/i.test(command)) {
+              await (await getDb()).delete(redisConnection).where(eq(redisConnection.name, 'Gone'))
+              socket.write('+PONG\r\n')
+            } else socket.write('+OK\r\n')
+          }
+        },
+      },
+    })
+    try {
+      const { app, id } = await appWithSuspended(`redis://127.0.0.1:${server.port}/0`)
+      const answer = await app.request(`/api/connections/${id}/reconnect`, { method: 'POST' })
+      expect(answer.status).toBe(404)
     } finally {
       server.stop(true)
     }

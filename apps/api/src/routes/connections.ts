@@ -526,7 +526,9 @@ const app = new Hono()
       const latencyMs = await (isConnectorRedisUrl(conn.url)
         ? pingThroughConnector(conn)
         : dialOnce(conn.url, { allowSelfSignedCerts: conn.allowSelfSignedCerts }))
-      await redisConnectionRepository.update(id, organizationId, NO_OUTAGE)
+      const resumed = await redisConnectionRepository.update(id, organizationId, NO_OUTAGE)
+      // Deleted while Redis was asked.
+      if (!resumed) return c.json({ error: 'Connection not found' }, 404)
       return c.json({ success: true, message: 'Connection resumed', latencyMs })
     } catch (error) {
       return c.json({ success: false, message: describeDialError(error) }, 400)

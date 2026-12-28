@@ -48,7 +48,8 @@ export function getRouter({ basepath }: { basepath?: string } = {}) {
   // Shows the suspension, and the way to end it, in place of the failed page.
   const refreshConnections = (error: unknown) => {
     if (!isUnreachableDenial(error)) return
-    void queryClient.invalidateQueries({ queryKey: ['connections'] }, { cancelRefetch: false })
+    // Exact: what is stored below this key asks the same connection, and would be refused again.
+    void queryClient.invalidateQueries({ queryKey: ['connections'], exact: true })
   }
 
   const queryClient: QueryClient = new QueryClient({

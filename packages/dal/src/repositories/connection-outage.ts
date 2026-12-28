@@ -182,6 +182,17 @@ export const connectionOutageRepository = {
     }))
   },
 
+  /** Takes back a suspension from `suspendedAt`, because Redis answered while it was written. */
+  async undoSuspension(connectionIds: string[], suspendedAt: Date): Promise<void> {
+    if (connectionIds.length === 0) return
+    const db = await getDb()
+    await db.execute(sql`
+      UPDATE ${redisConnection} SET unreachable_since = NULL, unreachable_checked_at = NULL,
+        unreachable_warned_at = NULL, unreachable_suspended_at = NULL
+      WHERE id IN ${ids(connectionIds)} AND unreachable_suspended_at = ${time(suspendedAt)}
+    `)
+  },
+
   async findSuspendedIds(): Promise<string[]> {
     const db = await getDb()
     const result = await db.execute<{ id: string }>(

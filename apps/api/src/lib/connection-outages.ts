@@ -1,4 +1,8 @@
-import { connectionOutageRepository, type UnreachableConnection } from '@durabull/dal'
+import {
+  connectionOutageRepository,
+  type OutageSuspension,
+  type UnreachableConnection,
+} from '@durabull/dal'
 import { isEmailConfigured, sendConnectionUnreachableEmail } from '@durabull/email'
 import { env } from '@durabull/env'
 import { recordActivity } from '../activity/recorder'
@@ -30,7 +34,11 @@ const GIVE_UP_EMAIL_AFTER_MS = 3 * DAY_MS
 /** What the polls saw since the last cycle. True once a connection answered in any way. */
 let observations = new Map<string, boolean>()
 
+/** What answered since the current suspension run began, which may be too late for its query. */
+let reachedMeanwhile: Set<string> | null = null
+
 export function noteReached(connectionId: string): void {
+  reachedMeanwhile?.add(connectionId)
   observations.set(connectionId, true)
 }
 
@@ -39,6 +47,7 @@ export function noteUnreachable(connectionId: string, error: unknown): void {
   if (!(error instanceof RedisUnavailableError)) return
   // A connector without room, or a Redis that refuses one more client, is there.
   if (error.problem === 'connector_busy' || error.problem === 'connector_limit') return
+  if (/max number of clients/i.test(error.message)) return
   if (hasOpenRedisClient(connectionId)) return
   if (!observations.has(connectionId)) observations.set(connectionId, false)
 }
@@ -94,12 +103,22 @@ export async function escalateOutages(options: OutageRunOptions = {}): Promise<v
 }
 
 async function suspendDue(now: Date, days: number): Promise<void> {
-  const suspended = await connectionOutageRepository.suspendDue(
-    new Date(now.getTime() - days * DAY_MS),
-    now,
-    backgroundFence()
-  )
+  const reached = new Set([...observations].filter(([, answered]) => answered).map(([id]) => id))
+  reachedMeanwhile = reached
+  let suspended: OutageSuspension[]
+  try {
+    suspended = await connectionOutageRepository.suspendDue(
+      new Date(now.getTime() - days * DAY_MS),
+      now,
+      backgroundFence()
+    )
+  } finally {
+    reachedMeanwhile = null
+  }
+  const back = suspended.filter(({ id }) => reached.has(id)).map(({ id }) => id)
+  await connectionOutageRepository.undoSuspension(back, now)
   for (const { id, name, organizationId } of suspended) {
+    if (back.includes(id)) continue
     closeRedisConnection(id)
     console.log(`[connection-outages] Suspended ${id}: unreachable for more than ${days} days`)
     recordActivity({
