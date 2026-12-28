@@ -71,6 +71,9 @@ Durabull Cloud stops polling a connection whose Redis is gone:
    as [your plan's history retention](/documentation/deployment/plans-and-billing#history-retention)
    allows.
 
+The seven days also start without an email if there is no email provider or no verified owner or admin,
+or if the email still cannot be sent three days into the outage. The app shows the date in every case.
+
 If Redis answers at any time before the suspension, the count ends and there is nothing to do. A Redis
 that refuses Durabull's password counts as unreachable, because Durabull cannot connect.
 
