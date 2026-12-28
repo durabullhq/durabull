@@ -1,11 +1,20 @@
 'use client'
 
 import { FlaskConical } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { DEMO_PATH } from '@/lib/demo'
 import { MarketingLink as Link } from '@/marketing/components/link'
 import { WEB_APP_URL } from '@/marketing/lib/config'
 import { loadSiteConfig } from '@/marketing/lib/site-config'
+
+const DOUBLE_CLICK_MS = 3_000
+
+const label = (
+  <>
+    <FlaskConical className="size-4" aria-hidden />
+    Try the demo
+  </>
+)
 
 /**
  * Opens a live demo account where the server offers them, and the demo that runs in the browser
@@ -17,12 +26,13 @@ export function TryDemo({ className }: { className?: string }) {
     void loadSiteConfig().then((config) => setLiveDemoUrl(config?.liveDemoUrl ?? null))
   }, [])
 
-  const label = (
-    <>
-      <FlaskConical className="size-4" aria-hidden />
-      Try the demo
-    </>
-  )
+  // The second click of two would open a second account, and nobody would ever use the first.
+  const submittedAt = useRef(Number.NEGATIVE_INFINITY)
+  const submitOnce = (event: FormEvent) => {
+    if (event.timeStamp - submittedAt.current < DOUBLE_CLICK_MS) event.preventDefault()
+    else submittedAt.current = event.timeStamp
+  }
+
   if (!liveDemoUrl) {
     return (
       <Link href={`${WEB_APP_URL}${DEMO_PATH}`} className={className}>
@@ -32,7 +42,7 @@ export function TryDemo({ className }: { className?: string }) {
   }
   // A form and not a link: opening an account is a change, which crawlers and previews must not do.
   return (
-    <form method="post" action={`${liveDemoUrl}/api/demo/start`}>
+    <form method="post" action={`${liveDemoUrl}/api/demo/start`} onSubmit={submitOnce}>
       <button type="submit" className={className}>
         {label}
       </button>

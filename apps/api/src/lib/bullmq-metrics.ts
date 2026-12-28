@@ -1,5 +1,5 @@
 import type { Metrics, Queue, QueueMeta } from 'bullmq'
-import { listQueueWorkers } from './queue-workers'
+import { listQueueEventClients, listQueueWorkers } from './queue-workers'
 import { toRedisClientSummary } from './redis-client-time'
 
 export const DEFAULT_METRICS_WINDOW_MINUTES = 360
@@ -231,7 +231,7 @@ export async function collectQueueNativeMetrics(
       warnings
     ),
     safeCall(
-      () => queue.getQueueEvents(),
+      () => listQueueEventClients(queue),
       [] as Array<Record<string, string>>,
       'queue events unavailable',
       warnings

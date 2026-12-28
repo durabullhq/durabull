@@ -71,10 +71,10 @@ export {
   alertDestination,
   alertDestinationTypes,
   alertWebhookDestination,
+  type SlackMentionMode,
   isPagerDutyRegion,
   type PagerDutyRegion,
   pagerDutyRegions,
-  type SlackMentionMode,
   slackMentionModes,
 } from './db/schemas/alert-destination/schema'
 export type {

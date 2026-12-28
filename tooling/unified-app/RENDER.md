@@ -140,15 +140,19 @@ To switch them on, in this order:
 | --- | --- |
 | `DURABULL_DEMO_HOST` | The hostname. **Removing it is the off switch**: the service restarts without the store and without the routes |
 | `DURABULL_DEMO_MEMORY_MB` | What the plan allows. Change it together with the plan |
-| `DURABULL_DEMO_ACCOUNTS` | Visitors at a time, 10 if it is not set |
+| `DURABULL_DEMO_ACCOUNTS` | Visitors at a time, 10 if it is not set, 20 at most |
 
 - The server starts the KV store itself, as a second process. If that fails, the log says
   `[demo] Demo accounts are off`, visitors get the demo in the browser, and customers notice nothing.
 - Every visit writes two lines, `[demo] A visit began` and `[demo] A visit of … min ended`, with the
   memory in use. The reason `pressure` means that the server ended all visits to protect customers. If
   that repeats, lower `DURABULL_DEMO_ACCOUNTS`.
-- With ten visitors the container used 203 MB instead of 94 MB in a test without customers.
+- With ten visitors the container used 240 MB at most, instead of 103 MB, in a test
+  without customers.
 - A deploy ends all visits.
+- Before going back to a release from before the demo accounts, remove `DURABULL_DEMO_HOST` and let the
+  service restart once. That deletes all demo accounts. An older release does not know them and would
+  treat their alerts like those of a customer, and send them.
 
 ## Private Redis connectors
 

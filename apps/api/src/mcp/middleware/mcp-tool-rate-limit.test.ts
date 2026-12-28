@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { mcpPolicyRepository } from '@durabull/dal'
 import { Hono } from 'hono'
+import type { DemoVisit } from '../../demo/accounts'
 
 import {
   createMcpToolRateLimitMiddleware,
@@ -90,6 +91,19 @@ describe('createMcpToolRateLimitMiddleware', () => {
     ])
     now += 1000
     expect((await call(app, 'get_job_logs')).status).toBe(200)
+  })
+
+  it('records whose demo account it was, because the record is deleted with it', async () => {
+    const app = new Hono()
+    app.use('*', async (c, next) => {
+      c.set('demoVisit', { organization: { id: 'durabull-demo-org-1' } } as DemoVisit)
+      await next()
+    })
+    app.route('/', appFor())
+    for (let i = 0; i < 101; i++) await call(app, 'get_job_logs')
+    expect(mcpPolicyRepository.createAuditEvents).toHaveBeenCalledWith([
+      expect.objectContaining({ organizationId: 'durabull-demo-org-1' }),
+    ])
   })
 
   it('shares costly work across tools and token refreshes but isolates users and clients', async () => {

@@ -11,6 +11,12 @@
 - Retains a bounded number of completed jobs, failed jobs, events, metrics, and per-job log entries.
 - Upserts 38 scheduled jobs across 9 queues using realistic cron patterns.
 
+## In the demo accounts
+
+The server of Durabull uses this package as a library (`src/demo-fleet.ts`): `seedDemoStore` fills the
+store of a demo account with a past, and `startDemoFleet` runs its queues with less work than the
+command below. See `docs/adr/0004-demo-accounts.md`. Of the variables below, only those that limit what is retained apply there.
+
 ## Queue set
 
 - `user-welcome`

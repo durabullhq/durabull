@@ -1,11 +1,12 @@
-import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Subprocess } from 'bun'
 import { Redis, type RedisOptions } from 'ioredis'
+import { parseRedisInfo } from '../lib/redis-health'
 import { hideMemoryFromOtherProcesses } from './process-hardening'
+import { createSecret, sha256 } from './secrets'
 
 const READY_TIMEOUT_MS = 8_000
 const COMMAND_TIMEOUT_MS = 5_000
@@ -29,11 +30,8 @@ export function findKvBinary(): string | null {
   return null
 }
 
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
-const createPassword = () => randomBytes(32).toString('base64url')
-
 /** `databases` has one more than there are accounts, because 0 belongs to nobody. */
-export function kvConfig(input: {
+function kvConfig(input: {
   directory: string
   socketPath: string
   passwordHash: string
@@ -64,10 +62,11 @@ export function kvConfig(input: {
 }
 
 /**
- * What the server may do with the store on behalf of one visit. Each has a database and a key
- * prefix of its own; the prefix is what the store itself enforces, whatever database is selected.
+ * What the server may do with the store on behalf of one visit. Each has a key prefix and a
+ * database of its own, and the store enforces both: SCAN lists the names of all keys in a database,
+ * whatever the prefix.
  */
-export function accountAcl(password: string, prefix: string): string[] {
+function accountAcl(password: string, database: number, prefix: string): string[] {
   return [
     'reset',
     'on',
@@ -82,6 +81,8 @@ export function accountAcl(password: string, prefix: string): string[] {
     '-move',
     '-copy',
     '-randomkey',
+    '-select',
+    `+select|${database}`,
     // BullMQ runs scripts, sorts nothing outside its keys, reads INFO and looks for its workers.
     '+eval',
     '+evalsha',
@@ -95,6 +96,8 @@ export function accountAcl(password: string, prefix: string): string[] {
 export interface KvUsage {
   /** Memory the store takes from the machine. */
   residentBytes: number
+  /** How much of what it may store is taken, from 0 to 1. At 1 it refuses every write. */
+  filled: number
   /** Number of keys by database. */
   keys: Map<number, number>
 }
@@ -115,6 +118,8 @@ export class DemoKvStore {
   private socketPath = ''
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   private failures = 0
+  /** Accounts that are in use, by name. */
+  private readonly users = new Set<string>()
   private stopped = false
 
   constructor(
@@ -127,12 +132,13 @@ export class DemoKvStore {
     return this.admin?.status === 'ready'
   }
 
+  /** If it fails, the store is still tried again, after longer and longer breaks. */
   async start(): Promise<void> {
     hideMemoryFromOtherProcesses()
     const directory = await mkdtemp(join(tmpdir(), 'durabull-demo-'))
     this.directory = directory
     this.socketPath = join(directory, 'kv.sock')
-    const password = createPassword()
+    const password = createSecret()
 
     const child = Bun.spawn([this.binary, '-'], {
       // Everything this process knows is in its environment, and none of it is for the store.
@@ -153,10 +159,19 @@ export class DemoKvStore {
     const startedAt = Date.now()
     void child.exited.then((code) => this.handleExit(child, code, startedAt))
 
+    try {
+      this.admin = await this.connect(child, password)
+    } catch (error) {
+      // It counts as lost then, and is started again like any other store that ended.
+      child.kill('SIGKILL')
+      throw error
+    }
+  }
+
+  private async connect(child: Subprocess, password: string): Promise<Redis> {
     const deadline = Date.now() + READY_TIMEOUT_MS
     while (!existsSync(this.socketPath)) {
       if (child.exitCode !== null || Date.now() > deadline) {
-        child.kill('SIGKILL')
         throw new Error('The KV store of the demo accounts did not start')
       }
       await Bun.sleep(20)
@@ -171,41 +186,57 @@ export class DemoKvStore {
     })
     // Whoever sent a command gets the error. A lost store is reported by the process that ended.
     admin.on('error', () => {})
-    await admin.connect()
-    this.admin = admin
+    try {
+      await admin.connect()
+      return admin
+    } catch (error) {
+      admin.disconnect()
+      throw error
+    }
   }
 
   /** Prepares an empty database and returns how to reach it, as the only one who knows. */
   async open(database: number, name: string, prefix: string): Promise<RedisOptions> {
     const admin = this.requireAdmin()
-    const password = createPassword()
+    const password = createSecret()
     await this.flush(admin, database)
-    await admin.call('ACL', 'SETUSER', name, ...accountAcl(password, prefix))
-    return { path: this.socketPath, username: name, password, db: database }
+    await admin.call('ACL', 'SETUSER', name, ...accountAcl(password, database, prefix))
+    this.users.add(name)
+    return {
+      path: this.socketPath,
+      username: name,
+      password,
+      db: database,
+      // Without a visit or its store nothing comes back, and whoever waits for it would hang.
+      retryStrategy: (attempts) => (this.users.has(name) ? Math.min(attempts * 50, 500) : null),
+    }
   }
 
   /** Ends every connection of the account and removes what it stored. */
   async close(database: number, name: string): Promise<void> {
+    this.users.delete(name)
     if (!this.admin || this.child?.exitCode !== null) return
     await this.admin.call('ACL', 'DELUSER', name)
     await this.flush(this.admin, database)
   }
 
   async usage(): Promise<KvUsage> {
-    const info = await this.requireAdmin().info()
+    const info = parseRedisInfo(await this.requireAdmin().info())
+    const keys = new Map<number, number>()
+    for (let database = 1; database <= this.accounts; database += 1) {
+      // Such as `keys=241,expires=0,avg_ttl=0`, and missing when it is empty.
+      keys.set(database, Number(/^keys=(\d+)/.exec(info[`db${database}`] ?? '')?.[1] ?? 0))
+    }
     return {
-      residentBytes: Number(/^used_memory_rss:(\d+)/m.exec(info)?.[1] ?? 0),
-      keys: new Map(
-        [...info.matchAll(/^db(\d+):keys=(\d+)/gm)].map(([, db, keys]) => [
-          Number(db),
-          Number(keys),
-        ])
-      ),
+      residentBytes: Number(info.used_memory_rss ?? 0),
+      filled: Number(info.used_memory ?? 0) / (MAX_MEMORY_MB * 1024 * 1024),
+      keys,
     }
   }
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.users.clear()
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.admin?.disconnect()
     this.admin = null
@@ -235,7 +266,8 @@ export class DemoKvStore {
   private handleExit(child: Subprocess, code: number, startedAt: number): void {
     if (this.stopped || this.child !== child) return
     this.child = null
-    this.admin?.disconnect()
+    this.users.clear()
+    // It ends by itself at the next attempt, and only then tells those who wait for an answer.
     this.admin = null
     this.failures = Date.now() - startedAt > HEALTHY_AFTER_MS ? 1 : this.failures + 1
     const delay = Math.min(RESTART_MIN_MS * 2 ** (this.failures - 1), RESTART_MAX_MS)
@@ -244,7 +276,10 @@ export class DemoKvStore {
     this.restartTimer = setTimeout(async () => {
       await this.removeDirectory()
       if (this.stopped) return
-      await this.start().catch((error) => console.error('[demo] KV store failed:', error))
+      await this.start().then(
+        () => console.log('[demo] The KV store runs again'),
+        (error) => console.error('[demo] The KV store failed:', error)
+      )
     }, delay)
   }
 

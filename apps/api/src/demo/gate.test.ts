@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { findAllowed, runsTooOften } from './gate'
+import { MCP_READ_TOOL_NAMES, MCP_WRITE_TOOL_NAMES } from '@durabull/mcp'
+import { findAllowed, judgeAgentRequest, keepsTooMany, namesOtherQueue, runsTooOften } from './gate'
 
 const C = '/api/c/1d0f'
 
@@ -69,5 +70,70 @@ describe('schedules of a visitor', () => {
     'x',
   ])('accepts %j', (body) => {
     expect(runsTooOften(body)).toBe(false)
+  })
+})
+
+describe('what a schedule leaves behind', () => {
+  it.each([
+    { options: { removeOnComplete: false } },
+    { options: { removeOnFail: false } },
+    { options: { removeOnComplete: 101 } },
+    { options: { removeOnComplete: true, removeOnFail: 1_000_000 } },
+  ])('refuses %j', (body) => {
+    expect(keepsTooMany(body)).toBe(true)
+  })
+
+  it.each([
+    { options: { removeOnComplete: true, removeOnFail: 100 } },
+    { options: {} },
+    {},
+    null,
+  ])('accepts %j, because the workers of the demo keep few', (body) => {
+    expect(keepsTooMany(body)).toBe(false)
+  })
+})
+
+describe('the queues of an alert rule', () => {
+  it('have to be those of the shop', () => {
+    expect(namesOtherQueue({ queueName: 'order-processing' })).toBe(false)
+    expect(namesOtherQueue({ queueName: null, filterQueueNames: ['order-processing'] })).toBe(false)
+    expect(namesOtherQueue({ enabled: false })).toBe(false)
+    expect(namesOtherQueue(null)).toBe(false)
+    expect(namesOtherQueue({ queueName: 'x' })).toBe(true)
+    expect(namesOtherQueue({ filterQueueNames: ['order-processing', 'x'] })).toBe(true)
+    expect(namesOtherQueue({ filterQueueNames: 'x' })).toBe(true)
+  })
+})
+
+describe('what an agent may do', () => {
+  const call = (name: unknown) => ({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name },
+  })
+
+  // A new tool fails here until somebody decides whether it is safe for strangers (gate.ts).
+  it.each([...MCP_READ_TOOL_NAMES])('counts %s as a read', (tool) => {
+    expect(judgeAgentRequest(call(tool))).toBe('read')
+  })
+  it.each([...MCP_WRITE_TOOL_NAMES])('counts %s as a change', (tool) => {
+    expect(judgeAgentRequest(call(tool))).toBe('change')
+  })
+
+  it('refuses everything else', () => {
+    for (const body of [
+      call('new_tool'),
+      call(undefined),
+      { method: 'tools/call' },
+      { method: 'tools/call', params: null },
+      [call('ping')],
+      null,
+      undefined,
+      'x',
+    ]) {
+      expect(judgeAgentRequest(body)).toBeNull()
+    }
+    expect(judgeAgentRequest({ method: 'tools/list' })).toBe('read')
   })
 })

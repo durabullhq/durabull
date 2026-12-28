@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 async function open(answer: () => Response) {
@@ -19,6 +19,15 @@ it('opens a live demo account where the server offers them', async () => {
   const form = button.closest('form')
   expect(form).toHaveAttribute('method', 'post')
   expect(form).toHaveAttribute('action', 'https://demo.example.com/api/demo/start')
+})
+
+it('opens one account for a double click', async () => {
+  await open(() => Response.json({ liveDemoUrl: 'https://demo.example.com' }))
+  const form = (await screen.findByRole('button', { name: 'Try the demo' })).closest('form')
+  if (!form) throw new Error('No form')
+  // `fireEvent` returns false when the page prevents what the browser would do.
+  expect(fireEvent.submit(form)).toBe(true)
+  expect(fireEvent.submit(form)).toBe(false)
 })
 
 it.each([

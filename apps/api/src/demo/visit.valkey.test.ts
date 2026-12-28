@@ -1,9 +1,22 @@
-import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout, spyOn } from 'bun:test'
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setDefaultTimeout,
+  setSystemTime,
+  spyOn,
+} from 'bun:test'
 import http from 'node:http'
 import https from 'node:https'
-import { demoAccountRepository, eq, getDb, organization } from '@durabull/dal'
+import { alertDelivery, demoAccountRepository, eq, getDb, organization } from '@durabull/dal'
 import * as email from '@durabull/email'
+import { demoRedisUrl } from '@durabull/utils/demo-account'
+import { Redis } from 'ioredis'
 import { __alertMonitorTestUtils } from '../lib/alert-monitor'
+import { ALLOWED } from './gate'
+import { demoRedisOptions } from './registry'
 import { APP, DEMO, hasKvStore, send, startTestServer, type TestServer, visit } from './test-server'
 
 setDefaultTimeout(30_000)
@@ -19,6 +32,20 @@ async function until<T>(read: () => Promise<T | false | undefined>, ms = 10_000)
     if (Date.now() > deadline) throw new Error('Timed out')
     await Bun.sleep(100)
   }
+}
+
+/** What the gate allows, with one entry for each alternative such as `(?:pause|resume)`. */
+function everyAllowedPath(): Set<string> {
+  const expand = (path: string): string[] => {
+    const choice = /\(\?:([^)]+)\)/.exec(path)
+    if (!choice?.[1]) return [path]
+    return choice[1].split('|').flatMap((option) => expand(path.replace(choice[0], option)))
+  }
+  return new Set(
+    Object.entries(ALLOWED).flatMap(([method, paths]) =>
+      paths.flatMap(expand).map((path) => `${method} ${path}`)
+    )
+  )
 }
 
 describe.skipIf(!hasKvStore)('a visit to the demo', () => {
@@ -74,82 +101,175 @@ describe.skipIf(!hasKvStore)('a visit to the demo', () => {
     }
   })
 
-  it('offers every action the gate allows, within the rights the store gives', async () => {
-    const queue = `${base}/queues/order-processing`
-    const schedule = `${base}/scheduled-jobs/queue/order-processing`
-    const failed = (await ann.call('GET', `${base}/queues/payment-processing/jobs?status=failed`))
-      .body.jobs
-    const job = `${base}/queues/payment-processing/jobs/${encodeURIComponent(failed[0].id)}`
-    const nightly = {
-      name: 'tidy-up',
-      data: {},
-      schedule: { type: 'cron', pattern: '0 3 * * *' },
+  describe('with everything the gate allows', () => {
+    type Step = [method: string, path: string, body?: unknown]
+    const untried = everyAllowedPath()
+
+    /** Every step has to work, and no answer may show how the store is reached. */
+    const walk = async (visitor: Visitor, steps: Step[]) => {
+      const lease = visitor.organization.id.replace('durabull-demo-org-', '')
+      const { path: socket, password } = demoRedisOptions(demoRedisUrl(lease))
+      const problems: string[] = []
+      for (const [method, path, body] of steps) {
+        const answer = await visitor.call(method, path, body)
+        const text = JSON.stringify(answer.body)
+        if (answer.status >= 300) problems.push(`${method} ${path}: ${answer.status} ${text}`)
+        for (const secret of [socket, password, '.sock', 'durabull-demo.invalid']) {
+          if (text.includes(String(secret))) problems.push(`${method} ${path} shows ${secret}`)
+        }
+        const [pathname = ''] = path.split('?')
+        for (const entry of untried) {
+          const [allowedMethod, pattern] = entry.split(' ')
+          if (allowedMethod === method && new RegExp(`^${pattern}$`).test(pathname)) {
+            untried.delete(entry)
+          }
+        }
+      }
+      expect(problems).toEqual([])
     }
-    const { rules } = (await ann.call('GET', `${base}/alerts/rules`)).body
-    const steps: [string, string, unknown?][] = [
-      ['GET', '/api/connections'],
-      ['GET', `/api/connections/${ann.connectionId}`],
-      ['GET', '/api/team/members'],
-      ['GET', '/api/activity/export'],
-      ['GET', '/api/alerts/summary'],
-      ['GET', '/api/alerts/destinations'],
-      ['GET', '/api/alerts/webhook-destinations'],
-      ['GET', '/api/alerts/integrations/linear'],
-      ['GET', '/api/integrations/slack'],
-      ['GET', `${base}/queues/discovery`],
-      ['POST', `${base}/queues/discovery`],
-      ['GET', queue],
-      ['GET', `${queue}/metrics`],
-      ['GET', `${queue}/history`],
-      ['GET', `${queue}/flow-controls`],
-      ['GET', `${queue}/can-delete`],
-      ['GET', `${base}/queues/payment-processing/failed-groups`],
-      ['GET', `${queue}/jobs?status=completed`],
-      ['GET', job],
-      ['GET', `${job}/dependencies`],
-      ['GET', `${job}/stacktraces`],
-      ['GET', `${job}/logs`],
-      ['POST', `${job}/data`, { data: { amount: 1 } }],
-      ['POST', `${job}/logs/clear`, { keepMostRecent: 1 }],
-      ['POST', `${job}/stacktraces/clear`, { keepMostRecent: 0 }],
-      ['DELETE', `${job}/logs`],
-      ['POST', `${job}/retry`],
-      ['POST', `${base}/queues/payment-processing/jobs/retry`, { jobIds: [failed[1].id] }],
-      ['POST', `${base}/queues/payment-processing/jobs/remove`, { jobIds: [failed[2].id] }],
-      ['POST', `${queue}/jobs`, { name: 'place-order', data: { id: 1 } }],
-      ['POST', `${queue}/pause`],
-      ['POST', `${queue}/jobs`, { name: 'place-order', data: { id: 2 }, opts: { delay: 60_000 } }],
-      ['PUT', `${queue}/flow-controls`, { globalConcurrency: 3 }],
-      ['POST', `${queue}/flow-controls/clear-rate-limit`],
-      ['POST', `${queue}/resume`],
-      ['POST', `${queue}/clean`, { status: 'completed' }],
-      ['POST', `${queue}/purge`, { confirmName: 'order-processing', statuses: ['completed'] }],
-      ['POST', schedule, { ...nightly, schedulerId: 'nightly' }],
-      ['GET', schedule],
-      ['GET', `${schedule}/nightly`],
-      ['PUT', `${schedule}/nightly`, nightly],
-      ['DELETE', `${schedule}/nightly`],
-      ['GET', `${base}/scheduled-jobs`],
-      ['GET', `${base}/metrics`],
-      ['GET', `${base}/redis-keys/search?pattern=*order*`],
-      ['GET', `${base}/alerts/suggestions`],
-      ['PATCH', `${base}/alerts/rules/${rules[0].id}`, { cooldownMinutes: 5 }],
-      ['POST', `${base}/alerts/rules/${rules[0].id}/snooze`, { minutes: 5 }],
-      ['DELETE', `${base}/alerts/rules/${rules[0].id}/snooze`],
-      ['POST', `${base}/queues/webhook-dispatch/obliterate`],
-    ]
-    for (const [method, path, body] of steps) {
-      const answer = await ann.call(method, path, body)
-      // Conflicts and the like are answers too. A 403 or 500 would be the gate or the store.
-      const refused = answer.status === 401 || answer.status === 403 || answer.status >= 500
-      expect({ method, path, refused, body: refused ? answer.body : null }).toEqual({
-        method,
-        path,
-        refused: false,
-        body: null,
-      })
-      expect(answer.status).not.toBe(404)
-    }
+
+    it('shows and changes queues, jobs, schedules and keys', async () => {
+      const ben = await visit(server)
+      const base = `/api/c/${ben.connectionId}`
+      const queue = `${base}/queues/order-processing`
+      const payments = `${base}/queues/payment-processing`
+      const schedule = `${base}/scheduled-jobs/queue/order-processing`
+      const failed = (await ben.call('GET', `${payments}/jobs?status=failed`)).body.jobs
+      const [group] = (await ben.call('GET', `${payments}/failed-groups`)).body.groups
+      const job = `${payments}/jobs/${failed[0].id}`
+      const note = `${ben.organization.slug.replace('demo-', 'shop-')}:note`
+      const store = new Redis(
+        demoRedisOptions(demoRedisUrl(ben.organization.id.replace('durabull-demo-org-', '')))
+      )
+      await store.set(note, 'made up')
+      store.disconnect()
+      const nightly = {
+        name: 'tidy-up',
+        data: {},
+        schedule: { type: 'cron', pattern: '0 3 * * *' },
+      }
+
+      await walk(ben, [
+        ['GET', '/api/health'],
+        ['GET', '/api/app/version'],
+        ['GET', '/api/app/config'],
+        ['GET', '/api/mode'],
+        ['GET', '/api/session'],
+        ['GET', '/api/connections'],
+        ['GET', `/api/connections/${ben.connectionId}`],
+        ['GET', '/api/team/members'],
+        ['GET', '/api/activity'],
+        ['GET', '/api/activity/export'],
+        ['GET', '/api/alerts/summary'],
+        ['GET', '/api/alerts/events'],
+        ['GET', '/api/alerts/destinations'],
+        ['GET', '/api/alerts/webhook-destinations'],
+        ['GET', '/api/alerts/integrations/linear'],
+        ['GET', '/api/integrations/slack'],
+        ['GET', `${base}/queues`],
+        ['GET', `${base}/queues/discovery`],
+        ['POST', `${base}/queues/discovery`],
+        ['GET', queue],
+        ['GET', `${queue}/metrics`],
+        ['GET', `${queue}/history`],
+        ['GET', `${queue}/flow-controls`],
+        ['GET', `${queue}/can-delete`],
+        ['GET', `${payments}/failed-groups`],
+        ['GET', `${queue}/jobs?status=completed`],
+        ['GET', job],
+        ['GET', `${job}/dependencies`],
+        ['GET', `${job}/stacktraces`],
+        ['GET', `${job}/logs`],
+        ['POST', `${job}/data`, { data: { amount: 1 } }],
+        ['POST', `${job}/logs/clear`, { keepMostRecent: 1 }],
+        ['POST', `${job}/stacktraces/clear`, { keepMostRecent: 0 }],
+        ['DELETE', `${job}/logs`],
+        ['POST', `${job}/retry`],
+        ['POST', `${payments}/jobs/retry`, { jobIds: [failed[1].id] }],
+        ['POST', `${payments}/jobs/remove`, { jobIds: [failed[2].id] }],
+        [
+          'POST',
+          `${payments}/failed-groups/retry`,
+          {
+            failures: group.failures.slice(0, 2),
+            oldest: group.firstSeen,
+            newest: group.lastSeen,
+          },
+        ],
+        ['POST', `${queue}/jobs`, { name: 'place-order', data: { id: 1 } }],
+        ['POST', `${queue}/pause`],
+        ['POST', `${queue}/jobs`, { name: 'place-order', data: { id: 2 }, delay: 60_000 }],
+        ['POST', `${queue}/jobs/invoke`, { jobIds: ['none'], jobData: { id: 3 } }],
+        ['PUT', `${queue}/flow-controls`, { globalConcurrency: 3 }],
+        ['POST', `${queue}/flow-controls/clear-rate-limit`],
+        ['POST', `${queue}/resume`],
+        ['POST', `${queue}/clean`, { status: 'completed' }],
+        ['POST', `${queue}/purge`, { confirmName: 'order-processing', statuses: ['completed'] }],
+        ['POST', schedule, { ...nightly, schedulerId: 'nightly' }],
+        ['GET', schedule],
+        ['GET', `${schedule}/nightly`],
+        ['PUT', `${schedule}/nightly`, nightly],
+        ['DELETE', `${schedule}/nightly`],
+        ['GET', `${base}/scheduled-jobs`],
+        ['GET', `${base}/metrics`],
+        ['GET', `${base}/metrics/redis-health`],
+        ['GET', `${base}/metrics/queue-history`],
+        ['GET', `${base}/workers`],
+        ['GET', `${base}/redis-keys/search?pattern=*`],
+        ['GET', `${base}/redis-keys/value/${encodeURIComponent(note)}`],
+        ['DELETE', `${base}/redis-keys/${encodeURIComponent(note)}`],
+        ['POST', `${base}/queues/return-processing/pause`],
+        ['POST', `${base}/queues/return-processing/obliterate`],
+        ['DELETE', `${base}/queues/return-processing`, { confirmName: 'return-processing' }],
+      ])
+    })
+
+    it('shows and changes alerts', async () => {
+      const cem = await visit(server)
+      const base = `/api/c/${cem.connectionId}`
+      const [rule] = (await cem.call('GET', `${base}/alerts/rules`)).body.rules
+      const { events } = (await cem.call('GET', '/api/alerts/events')).body
+      const firing = events.find(({ status }: { status: string }) => status === 'firing')
+      const db = await getDb()
+      const [delivery] = await db
+        .update(alertDelivery)
+        .set({ status: 'failed' })
+        .where(eq(alertDelivery.alertEventId, firing.id))
+        .returning()
+      const event = `${base}/alerts/events/${firing.id}`
+      const newRule = {
+        name: 'Slow queue',
+        type: 'failure_threshold',
+        queueName: 'order-processing',
+        config: { count: 5, windowMinutes: 5 },
+      }
+
+      await walk(cem, [
+        ['GET', `${base}/alerts/suggestions`],
+        ['GET', `${base}/alerts/rules`],
+        ['POST', `${base}/alerts/rules`, newRule],
+        ['PATCH', `${base}/alerts/rules/${rule.id}`, { cooldownMinutes: 5 }],
+        ['POST', `${base}/alerts/rules/${rule.id}/snooze`, { minutes: 5 }],
+        ['DELETE', `${base}/alerts/rules/${rule.id}/snooze`],
+        ['POST', `${base}/alerts/rules/${rule.id}/test`],
+        ['POST', `${base}/alerts/webhooks/test`, { url: 'https://hooks.example.com/x' }],
+        ['GET', `${base}/alerts/events`],
+        ['POST', `${event}/deliveries/${delivery?.id}/retry`],
+        ['POST', `${event}/acknowledge`],
+        ['DELETE', `${event}/acknowledge`],
+        ['POST', `/api/alerts/events/${firing.id}/acknowledge`],
+        ['DELETE', `/api/alerts/events/${firing.id}/acknowledge`],
+        ['POST', `${event}/resolve`],
+        ['POST', `${base}/alerts/events/resolve-bulk`, { eventIds: [firing.id] }],
+        ['DELETE', `${base}/alerts/rules/${rule.id}`],
+      ])
+    })
+
+    it('leaves nothing out', () => {
+      // The same as the one below its connection, which has already resolved the only incident.
+      untried.delete('POST /api/alerts/events/[^/]+/resolve')
+      expect([...untried]).toEqual([])
+    })
   })
 
   it('raises alerts, and sends nothing', async () => {
@@ -190,21 +310,93 @@ describe.skipIf(!hasKvStore)('a visit to the demo', () => {
     }
   })
 
-  it('limits how much one visitor can ask for and store', async () => {
-    const schedule = `${base}/scheduled-jobs/queue/order-processing`
-    const often = await ann.call('POST', schedule, {
-      schedulerId: 'often',
-      name: 'x',
-      schedule: { type: 'every', everyMs: 1_000 },
-    })
-    expect(often.status).toBe(400)
-
+  it('answers a burst, and then asks to wait', async () => {
     const answers = await Promise.all(
+      Array.from({ length: 30 }, () => ann.call('GET', `${base}/queues`))
+    )
+    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([200]))
+
+    // More at once than any page asks for.
+    const crowd = await Promise.all(
       Array.from({ length: 300 }, () => ann.call('GET', '/api/connections'))
     )
-    const refused = answers.filter(({ status }) => status === 429)
-    expect(refused.length).toBeGreaterThan(50)
+    const refused = crowd.filter(({ status }) => status === 429)
+    expect(refused.length).toBeGreaterThan(200)
     expect(Number(refused[0]?.headers.get('retry-after'))).toBeGreaterThan(0)
+  })
+})
+
+describe.skipIf(!hasKvStore)('what one visitor can store', () => {
+  let server: TestServer
+  beforeAll(async () => {
+    server = await startTestServer()
+  })
+  afterAll(() => server?.stop())
+
+  /** Sends one change after the other, as if there was enough time in between. */
+  const repeat = async (
+    visitor: Visitor,
+    method: string,
+    path: string,
+    body: (index: number) => unknown,
+    limit: number
+  ) => {
+    const start = Date.now()
+    try {
+      for (let index = 0; index < limit; index += 1) {
+        setSystemTime(start + index * 2_000)
+        const answer = await visitor.call(
+          method,
+          `/api/c/${visitor.connectionId}/${path}`,
+          body(index)
+        )
+        if (answer.status >= 300) return { index, ...answer }
+      }
+      return { index: limit, status: 0, body: null }
+    } finally {
+      setSystemTime()
+    }
+  }
+  const rule = {
+    name: 'x',
+    type: 'failure_threshold',
+    queueName: 'order-processing',
+    config: { count: 1_000, windowMinutes: 5 },
+  }
+
+  it('is forty rules and schedules', async () => {
+    const ann = await visit(server)
+    const rules = await repeat(ann, 'POST', 'alerts/rules', () => rule, 60)
+    expect(rules).toMatchObject({ index: 40, status: 403, body: { code: 'demo_restricted' } })
+    const schedule = await repeat(
+      ann,
+      'POST',
+      'scheduled-jobs/queue/order-processing',
+      () => ({ schedulerId: 'x', name: 'x', schedule: { type: 'cron', pattern: '0 3 * * *' } }),
+      1
+    )
+    expect(schedule.status).toBe(403)
+  })
+
+  it('is two megabytes, where new data for many jobs counts for each of them', async () => {
+    const ben = await visit(server)
+    const jobIds = Array.from({ length: 100 }, (_, index) => `none-${index}`)
+    const data = { jobIds, jobData: { text: 'x'.repeat(6_000) } }
+    const filled = await repeat(ben, 'POST', 'queues/order-processing/jobs/invoke', () => data, 10)
+    expect(filled).toMatchObject({ index: 2, status: 413, body: { code: 'demo_too_large' } })
+  })
+
+  it('is 1,500 jobs', async () => {
+    const cem = await visit(server)
+    const jobIds = Array.from({ length: 100 }, (_, index) => `none-${index}`)
+    const added = await repeat(
+      cem,
+      'POST',
+      'queues/order-processing/jobs/invoke',
+      () => ({ jobIds }),
+      20
+    )
+    expect(added).toMatchObject({ index: 15, status: 403, body: { code: 'demo_restricted' } })
   })
 })
 
@@ -258,11 +450,14 @@ describe.skipIf(!hasKvStore)('lending demo accounts', () => {
     await ben.call('POST', '/api/auth/sign-out')
   })
 
-  it('does not let one address start demos all day', async () => {
-    const from = { 'CF-Connecting-IP': '203.0.113.7' }
+  it.each([
+    ['one address', () => '203.0.113.7'],
+    // A household gets a whole /64 of them.
+    ['one IPv6 network', (index: number) => `2001:db8:1:2::${index + 1}`],
+  ])('does not let %s start demos all day', async (_name, address) => {
     const places = []
     for (let index = 0; index < 12; index += 1) {
-      const started = await start(from)
+      const started = await start({ 'CF-Connecting-IP': address(index) })
       places.push(started.headers.get('location'))
       const cookie = started.headers.get('set-cookie')?.split(';')[0]
       if (cookie) {

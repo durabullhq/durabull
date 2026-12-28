@@ -9,7 +9,7 @@ import { connectorHub } from '../connector/hub'
 import { createIoRedisConnector } from '../connector/ioredis-connector'
 import { StreamAbortError } from '../connector/resp-scanner'
 import { ConnectorError, type ConnectorProblem } from '../connector/tunnel-stream'
-import { demoRedisOptions } from '../demo/registry'
+import { assertDemoQueue, demoRedisOptions } from '../demo/registry'
 import { buildIoRedisConnectionOptions, type RedisConnectionOptions } from './connection-options'
 import { OutageLog } from './outage-log'
 import { listQueueWorkers } from './queue-workers'
@@ -731,6 +731,7 @@ export async function getQueue(
   prefix = 'bull',
   options?: RedisConnectionOptions
 ): Promise<Queue> {
+  assertDemoQueue(connectionUrl, name)
   const connectionKey = redisFailureKey(connectionId, connectionUrl, options)
   const cacheKey = JSON.stringify([connectionKey, prefix, name])
 

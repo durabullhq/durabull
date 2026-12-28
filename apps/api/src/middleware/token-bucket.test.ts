@@ -18,6 +18,17 @@ describe('TokenBucketStore', () => {
     for (let i = 0; i < 100; i++) expect(store.take('a', policy, 500).allowed).toBe(false)
     expect(store.take('a', policy, 1500).allowed).toBe(true)
   })
+  it('lets work cost more once its size is known, and then waits for all of it', () => {
+    const store = new TokenBucketStore()
+    store.charge('unknown', 5)
+    expect(store.take('unknown', policy, 0).allowed).toBe(true)
+
+    store.take('a', policy, 0)
+    store.charge('a', 5)
+    expect(store.take('a', policy, 0)).toMatchObject({ allowed: false, retryAfter: 3 })
+    expect(store.take('a', policy, 2_000).allowed).toBe(false)
+    expect(store.take('a', policy, 2_500).allowed).toBe(true)
+  })
   it('expires full buckets before evicting an active budget under bounded storage', () => {
     const store = new TokenBucketStore(2)
     store.take('active', { capacity: 1, refillPerSecond: 0.1 }, 0)

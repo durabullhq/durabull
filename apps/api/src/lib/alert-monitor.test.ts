@@ -23,6 +23,7 @@ import {
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { inArray } from 'drizzle-orm'
+import { setDemoDirectory } from '../demo/registry'
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
 import type { NotificationChannel } from './alert-notifier'
 import * as alertNotifierModule from './alert-notifier'
@@ -1226,6 +1227,65 @@ describe('alert monitor', () => {
     }
 
     expect(visitedConnectionIds).toEqual([testConnectionId])
+  })
+
+  it('polls demo accounts after the customers, and never lets them hold up the next round', async () => {
+    const demoIds: string[] = []
+    for (const name of ['Demo 1', 'Demo 2']) {
+      const { id } = await redisConnectionRepository.create({
+        name,
+        url: 'redis://localhost:6379/1',
+        environment: 'development',
+        isDefault: false,
+        organizationId: TEST_ORG_ID,
+      })
+      demoIds.push(id)
+    }
+    const visited: string[] = []
+    let release = () => {}
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let reachedDemo = () => {}
+    const waitsForDemo = new Promise<void>((resolve) => {
+      reachedDemo = resolve
+    })
+    mock.module('./redis', () => ({
+      ...realRedisModule,
+      getRedis: mock(async (connectionId: string) => {
+        visited.push(connectionId)
+        if (demoIds.includes(connectionId)) {
+          reachedDemo()
+          await stalled
+        }
+        return {
+          info: mock(async () => 'used_memory:1\r\nmaxmemory:100'),
+          disconnect: mock(() => {}),
+        }
+      }),
+    }))
+    setDemoDirectory({
+      hostname: 'demo.localhost',
+      redisOptions: () => null,
+      connectionIds: () => demoIds,
+      queueNames: [],
+    })
+    try {
+      const { __alertMonitorTestUtils } = await loadMonitorModule()
+      const first = __alertMonitorTestUtils.runPollCycle()
+      await waitsForDemo
+      expect(visited).toEqual([testConnectionId, demoIds[0]!])
+
+      // The first round still waits for a visitor's store.
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(visited).toEqual([testConnectionId, demoIds[0]!, testConnectionId])
+      release()
+      await first
+      expect(visited.at(-1)).toBe(demoIds[1]!)
+    } finally {
+      release()
+      setDemoDirectory(null)
+    }
   })
 
   it('prunes expired Redis health history during cleanup in bounded batches', async () => {

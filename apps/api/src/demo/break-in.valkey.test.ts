@@ -1,5 +1,9 @@
+import { dlopen, FFIType } from 'bun:ffi'
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from 'bun:test'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { getDb, member, organization, redisConnectionRepository, sql } from '@durabull/dal'
+import { MCP_TOOL_NAMES } from '@durabull/mcp'
 import { demoRedisUrl } from '@durabull/utils/demo-account'
 import { Redis, type RedisOptions } from 'ioredis'
 import { demoRedisOptions } from './registry'
@@ -22,11 +26,13 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
   let server: TestServer
   let ann: Visitor
   let ben: Visitor
+  /** Has not used up any limit yet. */
+  let cem: Visitor
   let customer: { cookie: string; connectionId: string }
 
   beforeAll(async () => {
     server = await startTestServer()
-    ;[ann, ben] = [await visit(server), await visit(server)]
+    ;[ann, ben, cem] = [await visit(server), await visit(server), await visit(server)]
 
     // A real customer with a real sign-in, on the dashboard's own hostname.
     const signUp = await send(server, `${APP}/api/auth/sign-up/email`, {
@@ -103,7 +109,7 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
         await ann.call('GET', `/api/c/${id}/queues?connectionId=${ann.connectionId}`)
       )
     }
-    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([404]))
+    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([401]))
     expect(new Set(answers.map(({ body }) => JSON.stringify(body))).size).toBe(1)
   })
 
@@ -307,6 +313,59 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
     expect((await ask(DEMO, mcpCall('list_connections'), 'dbsa_wrong')).status).toBe(401)
   })
 
+  it('shows no address or password of the store to an agent, with any tool', async () => {
+    const { token } = (await ann.call('POST', '/api/demo/agent')).body
+    const { path, password } = demoRedisOptions(demoRedisUrl(leaseIdOf(ann)))
+    const queues = `/api/c/${ann.connectionId}/queues`
+    const { jobs } = (await ann.call('GET', `${queues}/payment-processing/jobs?status=failed`)).body
+    const { rules } = (await ann.call('GET', `/api/c/${ann.connectionId}/alerts/rules`)).body
+    const { events } = (await ann.call('GET', '/api/alerts/events')).body
+    const { jobs: schedules } = (await ann.call('GET', `/api/c/${ann.connectionId}/scheduled-jobs`))
+      .body
+    const common = {
+      connectionId: ann.connectionId,
+      queueName: 'payment-processing',
+      jobId: jobs[0].id,
+      ruleId: rules[0].id,
+      eventId: events[0].id,
+      schedulerId: schedules?.[0]?.id ?? 'x',
+      minutes: 5,
+      view: 'overview',
+    }
+    const answered = new Set<string>()
+    const ask = (body: unknown) =>
+      send(server, `${DEMO}/mcp`, {
+        method: 'POST',
+        headers: {
+          Host: 'demo.localhost',
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json, text/event-stream',
+        },
+        body,
+      })
+    for (const tool of MCP_TOOL_NAMES) {
+      const { status, body } = await ask(mcpCall(tool, common))
+      const text = JSON.stringify(body)
+      // It has budgets of its own, which are not what this is about.
+      if (status === 429) continue
+      expect({ tool, status }).toEqual({ tool, status: 200 })
+      if (!text.includes('isError')) answered.add(tool)
+      for (const secret of [path, password, '.sock', 'durabull-demo.invalid']) {
+        expect(text, tool).not.toContain(String(secret))
+      }
+    }
+    expect([...answered]).toEqual(
+      expect.arrayContaining(['get_connection_overview', 'get_workers', 'get_redis_health'])
+    )
+
+    for (const body of [
+      mcpCall('a_tool_nobody_thought_about'),
+      [mcpCall('list_connections'), mcpCall('list_connections')],
+    ]) {
+      expect(await ask(body)).toMatchObject({ status: 403, body: { code: 'demo_restricted' } })
+    }
+  })
+
   it('refuses the address of a demo store to customers', async () => {
     const url = demoRedisUrl(leaseIdOf(ann))
     for (const [path, body] of [
@@ -320,35 +379,137 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
         headers: { Cookie: customer.cookie, Origin: APP },
         body,
       })
-      expect(answer.status).toBeGreaterThanOrEqual(400)
-      expect(answer.status).toBeLessThan(500)
+      expect({ path, body, status: answer.status }).toEqual({ path, body, status: 400 })
     }
   })
 
-  it('shows no address or password of the store', async () => {
-    const { password, path } = demoRedisOptions(demoRedisUrl(leaseIdOf(ann)))
-    expect(password).toBeTruthy()
-    const base = `/api/c/${ann.connectionId}`
-    for (const url of [
-      '/api/connections',
-      `/api/connections/${ann.connectionId}`,
-      `${base}/workers`,
-      `${base}/metrics/redis-health`,
-      `${base}/queues`,
-      `${base}/redis-keys/search?pattern=*`,
-      '/api/app/config',
-    ]) {
-      const text = JSON.stringify((await ann.call('GET', url)).body)
-      expect(text).not.toContain(String(password))
-      expect(text).not.toContain(String(path))
-      expect(text).not.toContain('durabull-demo.invalid')
+  it('keeps the password of the store out of the database', async () => {
+    const { path, password } = demoRedisOptions(demoRedisUrl(leaseIdOf(ann)))
+    const row = await redisConnectionRepository.findByIdUnsafe(ann.connectionId)
+    // What a stolen database would give away: an address that leads nowhere.
+    expect(row?.url).toBe(demoRedisUrl(leaseIdOf(ann)))
+    expect(new URL(row?.url ?? '')).toMatchObject({
+      hostname: 'durabull-demo.invalid',
+      username: '',
+      password: '',
+    })
+    for (const secret of [path, password, ann.cookie.split('=')[1]]) {
+      expect(await findTraces(String(secret))).toEqual([])
     }
+  })
+
+  it('gives the store none of the secrets of the server', async () => {
+    if (process.platform !== 'linux') return
+    const socket = String(demoRedisOptions(demoRedisUrl(leaseIdOf(ann))).path)
+    const processes = readdirSync('/proc').filter((entry) => /^\d+$/.test(entry))
+    const command = (id: string) => {
+      try {
+        return readFileSync(`/proc/${id}/cmdline`, 'utf8')
+      } catch {
+        return ''
+      }
+    }
+    const stores = processes.filter((id) => /(valkey|redis)-server/.test(command(id)))
+    expect(stores.length).toBeGreaterThan(0)
+    for (const id of stores) expect(readFileSync(`/proc/${id}/environ`, 'utf8')).toBe('')
+    expect(statSync(socket).mode & 0o777).toBe(0o700)
+    expect(statSync(dirname(socket)).mode & 0o777).toBe(0o700)
+
+    const libc = dlopen('libc.so.6', { prctl: { args: [FFIType.i32], returns: FFIType.i32 } })
+    const PR_GET_DUMPABLE = 3
+    expect(libc.symbols.prctl(PR_GET_DUMPABLE)).toBe(0)
+  })
+
+  it('checks the very body that the route then reads', async () => {
+    const schedule = `/api/c/${cem.connectionId}/scheduled-jobs/queue/order-processing`
+    const often = JSON.stringify({
+      schedulerId: 'often',
+      name: 'x',
+      schedule: { type: 'every', everyMs: 1_000 },
+    })
+    const post = async (body: string | Uint8Array) => {
+      const response = await server.app.request(`${DEMO}${schedule}`, {
+        method: 'POST',
+        headers: { Cookie: cem.cookie, Origin: DEMO, 'Content-Type': 'application/json' },
+        body,
+      })
+      return { status: response.status, body: await response.text() }
+    }
+    const bytes = new TextEncoder().encode(often)
+    for (const body of [
+      often,
+      // `Request.json()` skips a byte order mark, and a parser that does not would see no JSON.
+      new Uint8Array([0xef, 0xbb, 0xbf, ...bytes]),
+      // The last one of two counts.
+      often.replace('"everyMs"', '"everyMs":60000,"everyMs"'),
+    ]) {
+      expect(await post(body)).toMatchObject({
+        status: 400,
+        body: expect.stringContaining('ten seconds'),
+      })
+    }
+    expect(await post(`${often}x`)).toMatchObject({
+      status: 400,
+      body: expect.stringContaining('demo_invalid'),
+    })
+    const kept = await cem.call('GET', schedule)
+    expect(JSON.stringify(kept.body)).not.toContain('often')
+  })
+
+  it('does not let somebody who sends very slowly keep others waiting', async () => {
+    const parts: ReadableStreamDefaultController[] = []
+    const slow = Array.from({ length: 8 }, () =>
+      server.app.request(`${DEMO}/api/c/${cem.connectionId}/queues/order-processing/jobs`, {
+        method: 'POST',
+        headers: { Cookie: cem.cookie, Origin: DEMO, 'Content-Type': 'application/json' },
+        body: new ReadableStream({ start: (controller) => void parts.push(controller) }),
+      })
+    )
+    const startedAt = performance.now()
+    expect((await ben.call('GET', '/api/connections')).status).toBe(200)
+    expect(performance.now() - startedAt).toBeLessThan(2_000)
+    for (const part of parts) part.close()
+    // An empty body is no job.
+    for (const { status } of await Promise.all(slow)) expect(status).toBe(400)
+  })
+
+  it('has only the queues of the shop, whatever name somebody asks for', async () => {
+    const base = `/api/c/${cem.connectionId}`
+    for (const [method, path, body] of [
+      ['GET', 'queues/made-up'],
+      ['GET', 'queues/made-up/jobs'],
+      ['POST', 'queues/made-up/jobs', { name: 'x', data: {} }],
+      ['POST', 'queues/made-up/pause'],
+      ['GET', 'scheduled-jobs/queue/made-up'],
+    ] as const) {
+      const answer = await cem.call(method, `${base}/${path}`, body)
+      expect({ path, status: answer.status }).toEqual({ path, status: 404 })
+    }
+    const rule = {
+      name: 'x',
+      type: 'failure_threshold',
+      config: { count: 1, windowMinutes: 5 },
+    }
+    const { rules } = (await cem.call('GET', `${base}/alerts/rules`)).body
+    for (const names of [
+      { queueName: 'made-up' },
+      { queueFilterMode: 'include', filterQueueNames: ['order-processing', 'made-up'] },
+    ]) {
+      const created = await cem.call('POST', `${base}/alerts/rules`, { ...rule, ...names })
+      const changed = await cem.call('PATCH', `${base}/alerts/rules/${rules[0].id}`, names)
+      expect([created.status, changed.status]).toEqual([400, 400])
+    }
+    const store = new Redis(demoRedisOptions(demoRedisUrl(leaseIdOf(cem))))
+    const [, keys] = await store.scan(0, 'MATCH', '*made-up*', 'COUNT', 10_000)
+    store.disconnect()
+    expect(keys).toEqual([])
   })
 
   describe('with the password of an account, which nobody gets', () => {
     let options: RedisOptions
     let redis: Redis
     let bensKey: string
+    let bensDatabase: number
 
     beforeAll(async () => {
       options = demoRedisOptions(demoRedisUrl(leaseIdOf(ann)))
@@ -359,7 +520,7 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
       bensKey = keys[0] ?? ''
       expect(await other.exists(bensKey)).toBe(1)
       other.disconnect()
-      await redis.select(bens.db ?? 0)
+      bensDatabase = bens.db ?? 0
     })
     afterAll(() => redis?.disconnect())
 
@@ -377,6 +538,21 @@ describe.skipIf(!hasKvStore)('breaking out of a demo account', () => {
       ]) {
         await expect(attempt()).rejects.toThrow(/NOPERM|ACL|permission/i)
       }
+    })
+
+    it('cannot even look at which keys another account has', async () => {
+      // A database lists the names of its keys to everybody who may select it.
+      for (const database of [0, bensDatabase]) {
+        await expect(redis.select(database)).rejects.toThrow(/NOPERM/)
+        await expect(redis.eval(`return redis.call('SELECT', '${database}')`, 0)).rejects.toThrow(
+          /NOPERM|ACL/
+        )
+        await expect(redis.multi().select(database).dbsize().exec()).rejects.toThrow(/EXECABORT/)
+      }
+      await redis.select(options.db ?? -1)
+      const [, keys] = await redis.scan(0, 'COUNT', 10_000)
+      expect(keys.length).toBeGreaterThan(0)
+      expect(keys).not.toContain(bensKey)
     })
 
     it('cannot run a command that reaches beyond its keys', async () => {

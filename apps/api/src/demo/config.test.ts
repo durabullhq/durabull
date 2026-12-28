@@ -31,6 +31,6 @@ describe('readDemoConfig', () => {
     expect(() => read({ DURABULL_DEMO_HOST: 'demo.example.com/x' })).toThrow('hostname')
     expect(() =>
       read({ DURABULL_DEMO_HOST: 'demo.example.com', DURABULL_DEMO_ACCOUNTS: 500 })
-    ).toThrow('between 1 and 50')
+    ).toThrow('between 1 and 20')
   })
 })

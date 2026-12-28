@@ -1,3 +1,5 @@
+import { isOpeningLiveDemo } from '@/lib/live-demo'
+
 export function isUnauthorizedError(error: unknown): boolean {
   return error instanceof Error && 'status' in error && (error as { status: number }).status === 401
 }
@@ -6,6 +8,8 @@ export function isUnauthorizedError(error: unknown): boolean {
 export function handleUnauthorized(error?: unknown) {
   if (typeof window === 'undefined') return
   if ((error as { code?: unknown } | undefined)?.code === 'demo_ended') {
+    // Leaving now would lose the answer with the new visit.
+    if (isOpeningLiveDemo()) return
     // Nobody can sign in to the live demo. Its start page offers a new one.
     if (window.location.pathname !== '/') window.location.href = '/?demo=ended'
     return

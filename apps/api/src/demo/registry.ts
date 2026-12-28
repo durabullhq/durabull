@@ -1,4 +1,5 @@
 import { isDemoAccountId, isDemoRedisUrl } from '@durabull/utils/demo-account'
+import { HTTPException } from 'hono/http-exception'
 import type { RedisOptions } from 'ioredis'
 
 /**
@@ -12,6 +13,8 @@ export interface DemoDirectory {
   redisOptions(connectionUrl: string): RedisOptions | null
   /** Connections of the visits this process serves. */
   connectionIds(): string[]
+  /** All queues a demo account has. */
+  readonly queueNames: readonly string[]
 }
 
 let directory: DemoDirectory | null = null
@@ -38,6 +41,19 @@ export function demoRedisOptions(connectionUrl: string): RedisOptions {
   const options = isDemoRedisUrl(connectionUrl) ? directory?.redisOptions(connectionUrl) : null
   if (!options) throw new Error('This demo account is no longer in use.')
   return options
+}
+
+/**
+ * BullMQ creates a queue as soon as somebody asks for it by name, and the server then keeps an
+ * object for it. A stranger must not be able to do that with one made-up name after the other.
+ */
+export function assertDemoQueue(connectionUrl: string, queueName: string): void {
+  if (!isDemoRedisUrl(connectionUrl) || directory?.queueNames.includes(queueName)) return
+  const message = 'The demo has no such queue.'
+  throw new HTTPException(404, {
+    message,
+    res: Response.json({ error: message, code: 'demo_restricted', message }, { status: 404 }),
+  })
 }
 
 /**

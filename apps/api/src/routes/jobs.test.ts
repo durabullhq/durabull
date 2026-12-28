@@ -50,6 +50,28 @@ describe('jobs routes', () => {
     }))
   })
 
+  it('lists a page at most, whatever size somebody asks for', async () => {
+    const getRanges = mock(async () => [])
+    mock.module('../lib/redis', () => ({
+      getQueue: mock(async () => ({
+        getJobs: getRanges,
+        getJobCountByTypes: mock(async () => 500),
+      })),
+    }))
+    const app = await createJobsRouteApp()
+    const sizes: number[] = []
+    for (const pageSize of ['-1', '0', 'x', '7', '100000']) {
+      const res = await app.request(`/emails/jobs?status=failed&pageSize=${pageSize}`)
+      sizes.push(((await res.json()) as { pageSize: number }).pageSize)
+    }
+    expect(sizes).toEqual([1, 20, 20, 7, 100])
+    // To Redis, an end of -1 means "up to the last job".
+    for (const [, start, end] of getRanges.mock.calls as unknown as [unknown, number, number][]) {
+      expect(end).toBeGreaterThanOrEqual(start)
+      expect(end - start).toBeLessThan(100)
+    }
+  })
+
   it('update-data succeeds on a failed job and calls updateData with the parsed payload', async () => {
     const app = await createJobsRouteApp()
     const payload = { message: 'rewritten', nested: { ok: true } }

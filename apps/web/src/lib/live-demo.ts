@@ -14,10 +14,21 @@ export interface LiveDemoConfig {
   appUrl?: string
 }
 
-/** Ends the current visit, if any, and returns the address of a new one. */
+let isOpening = false
+
+/** While this is true, "the demo has ended" is no news: the next one is on its way. */
+export const isOpeningLiveDemo = () => isOpening
+
+/** Ends the current visit, if any, and returns the address of a new one, which has to be opened. */
 export async function openLiveDemo(): Promise<string> {
-  const { url } = await fetchApi<{ url: string }>('/api/demo/restart', { method: 'POST' })
-  return url
+  isOpening = true
+  try {
+    const { url } = await fetchApi<{ url: string }>('/api/demo/restart', { method: 'POST' })
+    return url
+  } catch (error) {
+    isOpening = false
+    throw error
+  }
 }
 
 /** Requests of an open page do not count as somebody being there, so the page has to say it. */

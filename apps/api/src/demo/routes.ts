@@ -1,6 +1,7 @@
 import { env } from '@durabull/env'
 import { type Context, Hono } from 'hono'
 import { deleteCookie, setCookie } from 'hono/cookie'
+import { addressKey } from '../connector/gateway'
 import { trustedClientIp } from '../middleware/rate-limit'
 import { TokenBucketStore } from '../middleware/token-bucket'
 import type { DemoAccounts, DemoVisit } from './accounts'
@@ -13,7 +14,7 @@ const BROWSER_DEMO_PATH = '/~demo'
 const STARTS = { capacity: 10, refillPerSecond: 10 / 3600 }
 
 /** Pages that may send somebody here: the public site, the dashboard and the demo itself. */
-export function allowedStartOrigins(config: DemoConfig, settings = process.env): Set<string> {
+function allowedStartOrigins(config: DemoConfig, settings = process.env): Set<string> {
   const origins = new Set([config.origin])
   if (env.APP_BASE_URL) origins.add(new URL(env.APP_BASE_URL).origin)
   for (const entry of (settings.DURABULL_MARKETING_HOSTS ?? '').split(',')) {
@@ -42,7 +43,9 @@ export function createDemoRoutes(accounts: DemoAccounts, config: DemoConfig) {
   const browserDemo = new URL(BROWSER_DEMO_PATH, env.APP_BASE_URL ?? config.origin).toString()
 
   const open = async (c: Context): Promise<DemoVisit | null> => {
-    const client = trustedClientIp((name) => c.req.header(name))
+    const address = trustedClientIp((name) => c.req.header(name))
+    // One household has more IPv6 addresses than there are demo accounts.
+    const client = address && addressKey(address)
     if (client && !starts.take(client, STARTS).allowed) return null
     const opened = await accounts.open(client)
     if (!opened) return null

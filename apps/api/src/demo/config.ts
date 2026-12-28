@@ -7,8 +7,8 @@ export const IDLE_LIMIT_MS = 30 * MINUTE_MS
 export const VISIT_LIMIT_MS = 120 * MINUTE_MS
 
 const DEFAULT_ACCOUNTS = 10
-/** Valkey is told how many databases to have, and each account costs a few megabytes. */
-const MAX_ACCOUNTS = 50
+/** Each takes eleven connections to the store, which accepts 400, and a few megabytes. */
+const MAX_ACCOUNTS = 20
 
 export interface DemoConfig {
   hostname: string
@@ -19,7 +19,7 @@ export interface DemoConfig {
   memoryLimitBytes: number | null
 }
 
-export function isLocalHostname(hostname: string): boolean {
+function isLocalHostname(hostname: string): boolean {
   return hostname === 'localhost' || hostname.endsWith('.localhost')
 }
 

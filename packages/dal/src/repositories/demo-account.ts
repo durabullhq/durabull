@@ -112,6 +112,3 @@ export const demoAccountRepository = {
     })
   },
 }
-
-/** For queries about customers, such as statistics and e-mails. */
-export const isNotDemoOrganization = sql`${organization.id} not like ${DEMO_ID_PATTERN}`

@@ -24,5 +24,11 @@ export const Ended: Story = {
   render: () => <LiveDemoStart demo={demo} ended />,
 }
 export const ConnectAgent: Story = {
-  render: () => <LiveDemoAgentDialog open onOpenChange={() => {}} />,
+  render: () => (
+    <LiveDemoAgentDialog
+      open
+      onOpenChange={() => {}}
+      agent={{ url: 'https://demo.example.com/mcp', token: 'dbsa_example' }}
+    />
+  ),
 }

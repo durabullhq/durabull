@@ -111,6 +111,7 @@ let jobAutoResolveTimer: ReturnType<typeof setInterval> | null = null
 let startupTimer: ReturnType<typeof setTimeout> | null = null
 let isRunning = false
 let pollInProgress = false
+let demoPollInProgress = false
 let deliverySweepInProgress = false
 let resolutionRecoveryInProgress = false
 let slackSyncInProgress = false
@@ -434,9 +435,12 @@ async function loadBillingSuspensions(): Promise<{
   return { connections, rules }
 }
 
+type ConnectionRules = [connectionId: string, rules: AlertRule[]]
+
 async function runPollCycle(): Promise<void> {
   if (pollInProgress) return
   pollInProgress = true
+  let ofDemoAccounts: ConnectionRules[] = []
 
   try {
     // Skips disabled rules and rules snoozed via mutedUntil; snoozed rules
@@ -452,11 +456,11 @@ async function runPollCycle(): Promise<void> {
         : Promise.resolve([]),
       loadBillingSuspensions(),
     ])
-    // Plan-suspended connections and rules stop polling and evaluation; their
-    // configuration is preserved and nothing in the customer's Redis changes.
     // The store of a demo account is only reachable from the process that serves the visit, and
     // during a deployment there is another one. The query above leaves all of them out.
     const demoConnections = new Set(servedDemoConnectionIds())
+    // Plan-suspended connections and rules stop polling and evaluation; their
+    // configuration is preserved and nothing in the customer's Redis changes.
     const connections = [...allConnections, ...demoConnections].filter(
       (id) => !suspended.connections.has(id)
     )
@@ -480,28 +484,48 @@ async function runPollCycle(): Promise<void> {
       }
     }
 
-    await processWithConcurrency(
-      Array.from(rulesByConnection.entries()),
-      MAX_CONCURRENT_CONNECTIONS,
-      async ([connectionId, connectionRules]) => {
-        if (!mayContinueBackgroundWork()) return
-        await runConnectionPollOnce(connectionId, async () => {
-          const queueHistory: QueueHistoryProbe | undefined = isQueueHistoryDue(connectionId)
-            ? {}
-            : undefined
-          await processConnection(connectionId, connectionRules, {
-            collectRedisHealth,
-            queueHistory,
-          })
-          if (queueHistory) await sampleQueueHistory(queueHistory)
-        })
-      }
+    const entries = Array.from(rulesByConnection.entries())
+    ofDemoAccounts = entries.filter(([id]) => demoConnections.has(id))
+    await pollConnections(
+      entries.filter(([id]) => !demoConnections.has(id)),
+      MAX_CONCURRENT_CONNECTIONS
     )
   } catch (error) {
     console.error('[alert-monitor] Poll cycle failed:', error)
   } finally {
     pollInProgress = false
   }
+  await pollDemoAccounts(ofDemoAccounts)
+}
+
+/** After the customers and apart from them, so that no visitor can delay an alert of theirs. */
+async function pollDemoAccounts(entries: ConnectionRules[]): Promise<void> {
+  if (demoPollInProgress) return
+  demoPollInProgress = true
+  try {
+    await pollConnections(entries, 1)
+  } catch (error) {
+    console.error('[alert-monitor] Poll cycle of the demo accounts failed:', error)
+  } finally {
+    demoPollInProgress = false
+  }
+}
+
+async function pollConnections(entries: ConnectionRules[], concurrency: number): Promise<void> {
+  const collectRedisHealth = isRedisHealthHistoryEnabled()
+  await processWithConcurrency(entries, concurrency, async ([connectionId, connectionRules]) => {
+    if (!mayContinueBackgroundWork()) return
+    await runConnectionPollOnce(connectionId, async () => {
+      const queueHistory: QueueHistoryProbe | undefined = isQueueHistoryDue(connectionId)
+        ? {}
+        : undefined
+      await processConnection(connectionId, connectionRules, {
+        collectRedisHealth,
+        queueHistory,
+      })
+      if (queueHistory) await sampleQueueHistory(queueHistory)
+    })
+  })
 }
 
 async function runDeliverySweepCycle(): Promise<void> {

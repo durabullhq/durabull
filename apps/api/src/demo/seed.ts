@@ -36,9 +36,9 @@ export interface DemoStoreHealth {
   maxClients: number
 }
 
-const iso = (at: number) => new Date(at)
+const dateAt = (at: number) => new Date(at)
 /** Lists are ordered by these ids, so an entry from the past needs an id from then. */
-export function uuidAt(at: number): string {
+function uuidAt(at: number): string {
   const time = Math.floor(at).toString(16).padStart(12, '0')
   return `${time.slice(0, 8)}-${time.slice(8)}${uuidv7().slice(13)}`
 }
@@ -53,7 +53,7 @@ export function createDemoRows(
 ): DemoAccountRows {
   const { leaseId, slug, prefix, connectionId } = identity
   const organizationId = demoOrganizationId(leaseId)
-  const daysAgo = (days: number) => iso(now - days * 24 * HOUR_MS)
+  const daysAgo = (days: number) => dateAt(now - days * 24 * HOUR_MS)
   const person = (key: string, name: string, role: string, days: number) => ({
     id: demoUserId(leaseId, key),
     name,
@@ -119,7 +119,7 @@ export function createDemoRows(
   const pastRate = pastWindow.failed / pastTotal
 
   const incident = { organizationId, connectionId }
-  const firedAt = iso(outageAt + 3 * MINUTE_MS)
+  const firedAt = dateAt(outageAt + 3 * MINUTE_MS)
   const firing = {
     ...incident,
     id: uuidAt(firedAt.getTime()),
@@ -136,10 +136,10 @@ export function createDemoRows(
       windowMinutes: 15,
     },
     firedAt,
-    notificationSentAt: iso(firedAt.getTime() + 2_000),
+    notificationSentAt: dateAt(firedAt.getTime() + 2_000),
     createdAt: firedAt,
   }
-  const pastFiredAt = iso(pastOutageAt + 6 * MINUTE_MS)
+  const pastFiredAt = dateAt(pastOutageAt + 6 * MINUTE_MS)
   const resolved = {
     ...incident,
     id: uuidAt(pastFiredAt.getTime()),
@@ -158,10 +158,10 @@ export function createDemoRows(
       windowMinutes: 15,
     },
     firedAt: pastFiredAt,
-    notificationSentAt: iso(pastFiredAt.getTime() + 2_000),
-    acknowledgedAt: iso(pastFiredAt.getTime() + 4 * MINUTE_MS),
+    notificationSentAt: dateAt(pastFiredAt.getTime() + 2_000),
+    acknowledgedAt: dateAt(pastFiredAt.getTime() + 4 * MINUTE_MS),
     acknowledgedBy: marco.id,
-    resolvedAt: iso(pastOutageEnd + 12 * MINUTE_MS),
+    resolvedAt: dateAt(pastOutageEnd + 12 * MINUTE_MS),
     linearResolutionReason: 'auto_condition_cleared' as const,
     createdAt: pastFiredAt,
   }
@@ -194,7 +194,7 @@ export function createDemoRows(
     more: { queueName?: string; targetId?: string; targetName?: string; count?: number } = {}
   ) => ({
     id: uuidAt(at),
-    createdAt: iso(at),
+    createdAt: dateAt(at),
     organizationId,
     source: 'app' as const,
     actorId: actor.id,
@@ -211,7 +211,7 @@ export function createDemoRows(
       name: DEMO_ORGANIZATION_NAME,
       slug,
       // When the visit began. Leftovers are found by it.
-      createdAt: iso(now),
+      createdAt: dateAt(now),
     },
     users: people.map(({ role: _, ...user }) => ({ ...user, emailVerified: true })),
     members: people.map(({ id, role, createdAt }) => ({
@@ -236,7 +236,7 @@ export function createDemoRows(
       connectionId,
       name,
       state: 'confirmed' as const,
-      lastDiscoveredAt: iso(now),
+      lastDiscoveredAt: dateAt(now),
       createdAt: daysAgo(210),
     })),
     destinations: [
@@ -338,7 +338,7 @@ function createQueueHistory(
     return {
       connectionId,
       resolutionMinutes: minutes,
-      capturedAt: iso(capturedAt),
+      capturedAt: dateAt(capturedAt),
       sampleCount: minutes / SAMPLE_MINUTES,
       source,
       countedSeconds: seconds,
@@ -392,7 +392,7 @@ function createHealthHistory(
     )
     rows.push({
       connectionId,
-      capturedAt: iso(minute * MINUTE_MS),
+      capturedAt: dateAt(minute * MINUTE_MS),
       memoryCapacitySource: 'maxmemory',
       memoryCapacityBytes: health.memoryCapacityBytes,
       memoryUsagePercent: (usedMemoryBytes / health.memoryCapacityBytes) * 100,

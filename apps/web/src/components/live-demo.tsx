@@ -1,7 +1,8 @@
 import { useMutation } from '@tanstack/react-query'
 import { Navigate, useLocation } from '@tanstack/react-router'
-import { ArrowRight, Bot, FlaskConical, Loader2, RotateCcw } from 'lucide-react'
+import { ArrowRight, Bot, FlaskConical, Loader2, type LucideIcon, RotateCcw } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/settings/settings-layout'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,11 +13,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/empty-state'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAuth } from '@/hooks/use-auth'
 import {
   connectLiveDemoAgent,
   formatTimeLeft,
   keepLiveDemo,
+  type LiveDemoAgent,
   type LiveDemoConfig,
   openLiveDemo,
 } from '@/lib/live-demo'
@@ -99,6 +102,8 @@ export function LiveDemoStart({ demo, ended }: { demo: LiveDemoConfig; ended: bo
 
 export function LiveDemoBanner({ demo }: { demo: LiveDemoConfig }) {
   const [isAgentOpen, setIsAgentOpen] = useState(false)
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false)
+  const agent = useMutation({ mutationFn: connectLiveDemoAgent })
   const restart = useOpenLiveDemo()
   const isRestarting = restart.isPending || restart.isSuccess
   const timeLeft = useTimeLeft(demo.endsAt)
@@ -122,26 +127,73 @@ export function LiveDemoBanner({ demo }: { demo: LiveDemoConfig }) {
           </span>
         ) : null}
       </p>
-      <Button variant="ghost" size="xs" onClick={() => setIsAgentOpen(true)}>
-        <Bot className="h-3.5 w-3.5" aria-hidden />
-        <span className="sr-only sm:not-sr-only">Connect your agent</span>
-      </Button>
-      <Button variant="ghost" size="xs" onClick={() => restart.mutate()} disabled={isRestarting}>
-        {isRestarting ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-        ) : (
-          <RotateCcw className="h-3.5 w-3.5" aria-hidden />
-        )}
-        <span className="sr-only sm:not-sr-only">Start over</span>
-      </Button>
+      <BannerButton
+        icon={Bot}
+        label="Connect your agent"
+        onClick={() => {
+          setIsAgentOpen(true)
+          agent.mutate()
+        }}
+      />
+      <BannerButton icon={RotateCcw} label="Start over" onClick={() => setIsConfirmOpen(true)} />
       <Button asChild size="xs">
         <a href={signUpHref(demo)}>
           Create a free account
           <ArrowRight className="h-3.5 w-3.5" aria-hidden />
         </a>
       </Button>
-      <LiveDemoAgentDialog open={isAgentOpen} onOpenChange={setIsAgentOpen} />
+      <LiveDemoAgentDialog
+        open={isAgentOpen}
+        onOpenChange={setIsAgentOpen}
+        agent={agent.data}
+        error={agent.error}
+      />
+      <ConfirmDialog
+        open={isConfirmOpen}
+        onOpenChange={setIsConfirmOpen}
+        title="Start over?"
+        description={
+          <>
+            Everything you changed in this demo is deleted, and an agent you connected loses access.
+            You get a new shop with two more hours.
+            {restart.isError ? (
+              <span role="alert" className="mt-2 block text-status-danger">
+                {restart.error.message}
+              </span>
+            ) : null}
+          </>
+        }
+        confirmLabel="Start over"
+        destructive
+        isConfirming={isRestarting}
+        onConfirm={() => restart.mutate()}
+      />
     </section>
+  )
+}
+
+/** Only an icon on a phone, where the tooltip says what it is. */
+function BannerButton({
+  icon: Icon,
+  label,
+  onClick,
+}: {
+  icon: LucideIcon
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <TooltipProvider delayDuration={200}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="xs" aria-label={label} onClick={onClick}>
+            <Icon className="h-3.5 w-3.5" aria-hidden />
+            <span className="hidden sm:inline">{label}</span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent className="sm:hidden">{label}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 
@@ -175,15 +227,15 @@ function useKeepLiveDemo(): void {
 export function LiveDemoAgentDialog({
   open,
   onOpenChange,
+  agent,
+  error,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Missing while the token is being created. */
+  agent?: LiveDemoAgent
+  error?: Error | null
 }) {
-  const { mutate, data, error } = useMutation({ mutationFn: connectLiveDemoAgent })
-  useEffect(() => {
-    if (open) mutate()
-  }, [open, mutate])
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -194,14 +246,14 @@ export function LiveDemoAgentDialog({
             ends with it.
           </DialogDescription>
         </DialogHeader>
-        {data ? (
+        {agent ? (
           <div className="min-w-0 space-y-4">
             <Snippet
               label="Claude Code"
-              value={`claude mcp add --transport http durabull-demo ${data.url} --header "Authorization: Bearer ${data.token}"`}
+              value={`claude mcp add --transport http durabull-demo ${agent.url} --header "Authorization: Bearer ${agent.token}"`}
             />
-            <Snippet label="Any other MCP client: address" value={data.url} />
-            <Snippet label="Header" value={`Authorization: Bearer ${data.token}`} />
+            <Snippet label="Any other MCP client: address" value={agent.url} />
+            <Snippet label="Header" value={`Authorization: Bearer ${agent.token}`} />
             <p className="text-[13px] leading-5 text-muted-foreground">
               Then ask: “Which queue is in trouble, and why?”
             </p>

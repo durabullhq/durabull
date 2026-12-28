@@ -24,8 +24,8 @@ import { isDemoAccountId } from '@durabull/utils/demo-account'
 import { hasFeature, isResourceSuspended } from '../billing/entitlements'
 import { buildAlertAppUrls } from './alert-app-urls'
 import {
-  findWebhookSecretFromChannels,
   getSavedWebhookDeliveryTarget,
+  findWebhookSecretFromChannels,
   sanitizeDeliveryProviderMetadata,
   toWebhookDeliveryMetadata,
 } from './alert-webhook-channels'

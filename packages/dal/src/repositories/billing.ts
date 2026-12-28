@@ -1,5 +1,6 @@
+import { DEMO_ID_PATTERN } from '@durabull/utils/demo-account'
 import { isOwnerRole } from '@durabull/utils/roles'
-import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, notLike, or, sql } from 'drizzle-orm'
 import { getDatabaseMode, getDb, getPgLockPool } from '../db/client'
 import { alertDestination } from '../db/schemas/alert-destination/schema'
 import { alertRule } from '../db/schemas/alert-rule/schema'
@@ -32,7 +33,6 @@ import { invitation, member, organization } from '../db/schemas/organization/sch
 import { redisConnection } from '../db/schemas/redis-connection/schema'
 import { user } from '../db/schemas/user/schema'
 import { type BackgroundFence, ownsBackgroundWorkSql } from './background-lease'
-import { isNotDemoOrganization } from './demo-account'
 
 export const CAPACITY_USAGE_KEYS = [
   'connections.enabled',
@@ -464,7 +464,7 @@ export const billingRepository = {
     return db
       .select({ id: organization.id, createdAt: organization.createdAt })
       .from(organization)
-      .where(isNotDemoOrganization)
+      .where(notLike(organization.id, DEMO_ID_PATTERN))
       .orderBy(asc(organization.createdAt))
   },
 

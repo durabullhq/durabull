@@ -1,7 +1,12 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { demoAccountRepository, serviceAccountRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
-import { type Logger, seedDemoStore, startDemoFleet } from '@durabull/fleet-demo-workload'
+import {
+  DEMO_QUEUE_NAMES,
+  type Logger,
+  seedDemoStore,
+  startDemoFleet,
+} from '@durabull/fleet-demo-workload'
 import {
   getCanonicalMcpResourceUri,
   MCP_ALL_SCOPES,
@@ -14,10 +19,12 @@ import {
 } from '@durabull/utils/demo-account'
 import { Redis, type RedisOptions } from 'ioredis'
 import { closeRedisConnection } from '../lib/redis'
+import { parseRedisInfo } from '../lib/redis-health'
 import { type DemoConfig, IDLE_LIMIT_MS, VISIT_LIMIT_MS } from './config'
 import type { KvStoreEvents, KvUsage } from './kv-store'
 import { PressureGauge } from './pressure'
 import type { DemoDirectory } from './registry'
+import { createSecret, sha256 } from './secrets'
 import { createDemoRows, type DemoStoreHealth } from './seed'
 import { DEMO_ORGANIZATION_NAME } from './seed-names'
 
@@ -29,9 +36,13 @@ const LEFTOVER_AFTER_MS = VISIT_LIMIT_MS + 15 * MINUTE_MS
 const MAX_STARTING = 3
 /** People in one office share an address, so more than one. */
 const MAX_PER_CLIENT = 3
+/** Takes about a second. */
+const PREPARE_TIMEOUT_MS = 10_000
 const STOP_FLEET_TIMEOUT_MS = 3_000
 /** The generator keeps far fewer. More means that somebody is filling the store. */
 const MAX_KEYS = 4_000
+/** Ten accounts that nobody has added anything to fill a third. */
+const MAX_FILLED = 0.8
 
 export interface DemoVisit {
   readonly id: string
@@ -44,9 +55,11 @@ export interface DemoVisit {
   lastUsedAt: number
   /** Limits what a visitor can store: bytes sent in changes so far. */
   changedBytes: number
-  /** How many alert rules and schedules the visitor has added, and how many jobs. */
-  created: number
+  /** How many the visitor has added. */
+  rulesAndSchedules: number
   jobs: number
+  /** Requests that are being answered or wait for that. */
+  pending: number
 }
 
 interface Lease extends DemoVisit {
@@ -75,7 +88,7 @@ export type EndReason =
   | 'store'
   | 'stop'
 
-/** The part of the store that accounts need, so that tests can do without a real one. */
+/** The part of the store that accounts need, so that tests can stand in for it. */
 export interface KvStore {
   readonly isReady: boolean
   start(): Promise<void>
@@ -86,14 +99,22 @@ export interface KvStore {
 }
 
 const isUsable = (lease: Lease) => lease.redis !== null && lease.ending === null
-const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
-/** Only warnings of the generator matter here, and failing jobs are what it is there for. */
+const loggedAt = new Map<string, number>()
+
+/**
+ * Only errors: failing jobs, which the generator warns about, are what it is there for. And each
+ * once a minute, because ninety workers repeat the same one many times a second.
+ */
 const fleetLogger: Logger = {
   debug() {},
   info() {},
   warn() {},
-  error: (event, text) => console.error(`[demo] ${event}: ${text}`),
+  error(event, text) {
+    if (Date.now() - (loggedAt.get(event) ?? 0) < MINUTE_MS) return
+    loggedAt.set(event, Date.now())
+    console.error(`[demo] ${event}: ${text}`)
+  },
   child: () => fleetLogger,
 }
 
@@ -103,6 +124,7 @@ const fleetLogger: Logger = {
  */
 export class DemoAccounts implements DemoDirectory {
   readonly hostname: string
+  readonly queueNames = DEMO_QUEUE_NAMES
   private readonly limit: number
   private readonly leases = new Map<string, Lease>()
   private readonly places: number[]
@@ -124,7 +146,7 @@ export class DemoAccounts implements DemoDirectory {
   }
 
   async start(): Promise<void> {
-    await this.store.start()
+    // Before the store: it is tried again when it fails, and then no visit may be without limits.
     this.gauge.start()
     const every = (ms: number, task: () => Promise<unknown>) => {
       const timer = setInterval(
@@ -139,6 +161,7 @@ export class DemoAccounts implements DemoDirectory {
     void removeLeftovers().catch((error) =>
       console.error('[demo] Could not remove old demo accounts:', message(error))
     )
+    await this.store.start()
   }
 
   /** Ends all visits and removes what they left. The process is about to end. */
@@ -177,7 +200,7 @@ export class DemoAccounts implements DemoDirectory {
   }
 
   private find(field: 'tokenHash' | 'agentTokenHash', token: string): Lease | null {
-    const wanted = hash(token)
+    const wanted = sha256(token)
     for (const lease of this.leases.values()) {
       if (lease[field] === wanted && isUsable(lease)) return lease
     }
@@ -195,13 +218,13 @@ export class DemoAccounts implements DemoDirectory {
     const place = this.places.shift()
     if (place === undefined) return null
 
-    const token = randomBytes(32).toString('base64url')
+    const token = createSecret()
     const id = randomBytes(12).toString('hex')
     const suffix = randomBytes(4).toString('hex')
     const now = Date.now()
     const lease: Lease = {
       id,
-      tokenHash: hash(token),
+      tokenHash: sha256(token),
       organization: {
         id: demoOrganizationId(id),
         name: DEMO_ORGANIZATION_NAME,
@@ -213,8 +236,9 @@ export class DemoAccounts implements DemoDirectory {
       endsAt: now + VISIT_LIMIT_MS,
       lastUsedAt: now,
       changedBytes: 0,
-      created: 0,
+      rulesAndSchedules: 0,
       jobs: 0,
+      pending: 0,
       client,
       prefix: `shop-${suffix}`,
       place,
@@ -229,14 +253,15 @@ export class DemoAccounts implements DemoDirectory {
     this.starting += 1
     try {
       lease.preparing = this.prepare(lease)
-      await lease.preparing
+      await withinTime(lease.preparing, PREPARE_TIMEOUT_MS)
       // The store may have been lost, or the server told to stop, in the meantime.
       if (!isUsable(lease)) throw new Error('It ended while it was prepared')
       console.log(`[demo] A visit began: ${this.active} of ${this.limit}, ${this.gauge.describe()}`)
       return { token, visit: lease }
     } catch (error) {
       console.error('[demo] Could not prepare an account:', message(error))
-      await this.end(lease, 'store')
+      // Nobody waits for the cleanup, which first waits for what is still being prepared.
+      void this.end(lease, 'store')
       return null
     } finally {
       this.starting -= 1
@@ -290,7 +315,7 @@ export class DemoAccounts implements DemoDirectory {
         expiresAt: new Date(expiresAt),
         createdByUserId: lease.userId,
       })
-      lease.agentTokenHash = hash(token)
+      lease.agentTokenHash = sha256(token)
       return { token, expiresAt }
     })().catch((error) => {
       lease.agent = null
@@ -309,7 +334,7 @@ export class DemoAccounts implements DemoDirectory {
 
   private async release(lease: Lease, reason: EndReason): Promise<void> {
     // Or the rest of the preparation would come after the cleanup and stay.
-    await lease.preparing?.catch(() => {})
+    await withinTime(lease.preparing, PREPARE_TIMEOUT_MS).catch(() => {})
     const steps: [string, () => Promise<unknown> | undefined][] = [
       ['stop its jobs', () => withinTime(lease.fleet?.stop(), STOP_FLEET_TIMEOUT_MS)],
       ['close its connections', async () => closeRedisConnection(lease.connectionId)],
@@ -346,13 +371,25 @@ export class DemoAccounts implements DemoDirectory {
       const reason = due(lease)
       if (reason && isUsable(lease)) void this.end(lease, reason)
     }
+    await this.checkStore().catch((error) =>
+      // The memory of the server counts all the more when the store does not answer.
+      console.error('[demo] Could not check the KV store:', message(error))
+    )
+    if (this.gauge.read() === 'critical') await this.endAll('pressure')
+  }
+
+  private async checkStore(): Promise<void> {
     if (!this.store.isReady) return
     const usage = await this.store.usage()
     this.gauge.setStoreBytes(usage.residentBytes)
     for (const lease of this.leases.values()) {
       if ((usage.keys.get(lease.place) ?? 0) > MAX_KEYS) void this.end(lease, 'abuse')
     }
-    if (this.gauge.read() === 'critical') await this.endAll('pressure')
+    // Everybody shares it, and nobody can write any more once it is full.
+    const [heaviest] = [...this.leases.values()]
+      .filter(isUsable)
+      .sort((a, b) => b.changedBytes - a.changedBytes)
+    if (usage.filled > MAX_FILLED && heaviest) void this.end(heaviest, 'abuse')
   }
 }
 
@@ -362,7 +399,8 @@ export async function removeLeftovers(): Promise<void> {
 }
 
 function readHealth(info: string): DemoStoreHealth {
-  const read = (name: string) => Number(new RegExp(`^${name}:(\\d+)`, 'm').exec(info)?.[1] ?? 0)
+  const values = parseRedisInfo(info)
+  const read = (name: string) => Number(values[name] ?? 0)
   return {
     usedMemoryBytes: Math.max(1, read('used_memory')),
     residentMemoryBytes: read('used_memory_rss'),
@@ -372,7 +410,7 @@ function readHealth(info: string): DemoStoreHealth {
   }
 }
 
-async function withinTime(work: Promise<unknown> | undefined, ms: number): Promise<void> {
+async function withinTime(work: Promise<unknown> | null | undefined, ms: number): Promise<void> {
   if (!work) return
   let timer: ReturnType<typeof setTimeout> | undefined
   try {

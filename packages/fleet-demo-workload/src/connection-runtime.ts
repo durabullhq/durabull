@@ -143,6 +143,9 @@ export class ConnectionRuntime {
         metrics: {
           maxDataPoints: METRICS_MAX_DATA_POINTS,
         },
+        // For jobs that somebody else added without saying how many to keep.
+        removeOnComplete: { count: COMPLETED_JOB_RETENTION },
+        removeOnFail: { count: FAILED_JOB_RETENTION },
       })
 
       worker.on('completed', () => {
