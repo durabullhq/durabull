@@ -63,6 +63,8 @@ export async function recordObservations(now = new Date()): Promise<boolean> {
 }
 
 let emailsPausedUntil = 0
+/** One organization's bad address must not hold up the emails to the others. */
+let organizationsPausedUntil = new Map<string, number>()
 let inFlight = false
 
 export interface OutageRunOptions {
@@ -125,9 +127,13 @@ async function warn(now: Date, days: number, options: OutageRunOptions): Promise
     byOrganization.set(connection.organizationId, list)
   }
 
+  organizationsPausedUntil = new Map(
+    [...organizationsPausedUntil].filter(([, until]) => now.getTime() < until)
+  )
   let emails = 0
   for (const [organizationId, connections] of byOrganization) {
     if (emails >= EMAILS_PER_RUN || !mayContinueBackgroundWork()) return
+    if (organizationsPausedUntil.has(organizationId)) continue
     const to = isEmailConfigured()
       ? await connectionOutageRepository.listRecipients(organizationId, MAX_RECIPIENTS)
       : []
@@ -135,7 +141,7 @@ async function warn(now: Date, days: number, options: OutageRunOptions): Promise
       if (emails > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs))
       emails += 1
       // Until the email is written down as sent, so that a database error cannot repeat it at once.
-      emailsPausedUntil = now.getTime() + PAUSE_AFTER_FAILURE_MS
+      organizationsPausedUntil.set(organizationId, now.getTime() + PAUSE_AFTER_FAILURE_MS)
       const [{ organizationName, organizationSlug }] = connections
       const outcome = await send({
         to,
@@ -150,21 +156,21 @@ async function warn(now: Date, days: number, options: OutageRunOptions): Promise
         settingsUrl: `${env.APP_BASE_URL.replace(/\/+$/, '')}/${organizationSlug}/settings/connections`,
       })
       if (outcome === 'rate_limited') {
+        organizationsPausedUntil.delete(organizationId)
         emailsPausedUntil = now.getTime() + PAUSE_AFTER_RATE_LIMIT_MS
         return
       }
       // Nobody was told, so the time until the suspension does not start either.
-      if (outcome === 'quota_exceeded') return
+      if (outcome === 'quota_exceeded') {
+        emailsPausedUntil = now.getTime() + PAUSE_AFTER_FAILURE_MS
+        return
+      }
       const longest = Math.min(...connections.map(({ since }) => since.getTime()))
-      if (outcome === 'failed' && now.getTime() - longest < GIVE_UP_EMAIL_AFTER_MS) return
+      if (outcome === 'failed' && now.getTime() - longest < GIVE_UP_EMAIL_AFTER_MS) continue
     }
     // Without anybody to write to, the app still shows the date.
-    await connectionOutageRepository.markWarned(
-      connections.map(({ id }) => id),
-      now,
-      backgroundFence()
-    )
-    emailsPausedUntil = 0
+    await connectionOutageRepository.markWarned(connections, now, backgroundFence())
+    organizationsPausedUntil.delete(organizationId)
   }
 }
 
@@ -172,6 +178,7 @@ export const __connectionOutageTestUtils = {
   reset: () => {
     observations = new Map()
     emailsPausedUntil = 0
+    organizationsPausedUntil = new Map()
     inFlight = false
   },
 }

@@ -174,6 +174,15 @@ describe('recording outages', () => {
     })
   })
 
+  it('does not start over because the last failure was not written down', async () => {
+    await stayDown(0, DAY, [1])
+    await escalate(DAY)
+    // Within the hour after the last write, so only seen.
+    await poll(DAY + 59 * 60_000, [1])
+    await poll(2 * DAY + 30 * 60_000, [1])
+    expect(await find(1)).toMatchObject({ unreachableSince: at(0), unreachableWarnedAt: at(DAY) })
+  })
+
   it('does not blame the connections when this server reaches none of many', async () => {
     const warning = spyOn(console, 'warn').mockImplementation(() => {})
     for (const index of [3, 4, 5]) await addConnection(index)
@@ -266,6 +275,58 @@ describe('warning and suspension', () => {
     await stayDown(2 * DAY + HOUR, 3 * DAY, [1])
     await escalate(3 * DAY)
     expect((await find(1)).unreachableWarnedAt).toEqual(at(3 * DAY))
+  })
+
+  it('emails the other organizations when one cannot be reached', async () => {
+    const db = await getDb()
+    await db.insert(organization).values({ id: 'z-org', name: 'Zeta', slug: 'zeta' })
+    await addPerson('zoe', 'owner', 'z-org')
+    await addConnection(3, 'z-org')
+    await stayDown(0, DAY, [1, 3])
+    const failing = async (message: Message): Promise<Outcome> => {
+      outbox.push(message)
+      return message.organizationName === 'Acme' ? 'failed' : 'sent'
+    }
+    const run = (ms: number) => escalateOutages({ now: at(ms), pauseMs: 0, send: failing })
+    await run(DAY)
+    expect(outbox.map(({ organizationName }) => organizationName)).toEqual(['Acme', 'Zeta'])
+    expect((await find(1)).unreachableWarnedAt).toBeNull()
+    expect((await find(3)).unreachableWarnedAt).toEqual(at(DAY))
+
+    // The one that failed waits for an hour.
+    await run(DAY + 59 * 60_000)
+    expect(outbox).toHaveLength(2)
+    await run(DAY + HOUR)
+    expect(outbox).toHaveLength(3)
+  })
+
+  it('stops for every organization when the provider has no quota left', async () => {
+    const db = await getDb()
+    await db.insert(organization).values({ id: 'z-org', name: 'Zeta', slug: 'zeta' })
+    await addPerson('zoe', 'owner', 'z-org')
+    await addConnection(3, 'z-org')
+    await stayDown(0, DAY, [1, 3])
+    outcome = 'quota_exceeded'
+    await escalate(DAY)
+    await escalate(DAY + 59 * 60_000)
+    expect(outbox).toHaveLength(1)
+  })
+
+  it('does not count an email about an earlier outage for a new one', async () => {
+    await stayDown(0, DAY, [1])
+    await escalateOutages({
+      now: at(DAY),
+      pauseMs: 0,
+      send: async () => {
+        await poll(DAY + 1_000, [], [1])
+        await poll(DAY + 5_000, [1])
+        return 'sent'
+      },
+    })
+    expect(await find(1)).toMatchObject({
+      unreachableSince: at(DAY + 5_000),
+      unreachableWarnedAt: null,
+    })
   })
 
   it('shows the date in the app when there is no email provider', async () => {
@@ -384,14 +445,15 @@ describe('reconnecting', () => {
     expect(await connectionOutageRepository.findSuspendedIds()).toEqual([id])
   })
 
-  it('resumes once Redis answers', async () => {
+  it('resumes once Redis answers, even if it does not answer anything after that', async () => {
     const server = Bun.listen({
       hostname: '127.0.0.1',
       port: 0,
       socket: {
         data(socket, data) {
-          // INFO of the ready check, CLIENT SETINFO, PING and QUIT.
+          // INFO of the ready check, CLIENT SETINFO and PING.
           for (const command of data.toString().split(/(?=\*\d+\r\n)/)) {
+            if (/\r\nquit\r\n/i.test(command)) continue
             const info = 'redis_version:7.0.0\r\nloading:0\r\n'
             if (/\r\ninfo\r\n/i.test(command)) socket.write(`$${info.length}\r\n${info}\r\n`)
             else socket.write(/\r\nping\r\n/i.test(command) ? '+PONG\r\n' : '+OK\r\n')

@@ -66,23 +66,24 @@ function ConnectionLayout() {
     )
   }
 
-  // Not suspended yet: the pages still work as far as Redis lets them, and may have older data.
-  if (connection?.unreachable) {
-    return (
-      <div className="space-y-4">
-        <ConnectionUnavailable
-          orgSlug={orgSlug}
-          connectionId={connectionId}
-          connectionName={connection.name}
-          reason="unreachable"
-          outage={connection.unreachable}
-          showRulesLink={false}
-          canManageConnection={canManage === true}
-        />
-        <Outlet />
-      </div>
-    )
-  }
-
-  return <Outlet />
+  // Not suspended yet: the pages still work as far as Redis lets them, and may have older data. The
+  // outlet keeps its place, so that a warning that comes or goes does not reset an open form.
+  return (
+    <>
+      {connection?.unreachable ? (
+        <div className="mb-4">
+          <ConnectionUnavailable
+            orgSlug={orgSlug}
+            connectionId={connectionId}
+            connectionName={connection.name}
+            reason="unreachable"
+            outage={connection.unreachable}
+            showRulesLink={false}
+            canManageConnection={canManage === true}
+          />
+        </div>
+      ) : null}
+      <Outlet />
+    </>
+  )
 }

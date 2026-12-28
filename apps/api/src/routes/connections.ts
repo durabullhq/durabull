@@ -67,7 +67,8 @@ async function dialOnce(url: string, options: { allowSelfSignedCerts?: boolean }
     return Date.now() - startTime
   } finally {
     clearTimeout(deadline)
-    if (redis) await redis.quit().catch(() => {})
+    // Not QUIT: a Redis that stops answering now would hold the request.
+    redis?.disconnect()
   }
 }
 

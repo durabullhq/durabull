@@ -250,6 +250,13 @@ describe.each(TEST_DATABASES)('weekly email on $database', ({ url }) => {
       resolved: 1,
       open: 2,
     })
+    // Nothing checks a suspended connection, so its incidents would stay open for good.
+    await db.update(redisConnection).set({ unreachableSuspendedAt: WEEK_END })
+    expect(await repository.countIncidents(ORG, WEEK, WEEK_END)).toEqual({
+      opened: 0,
+      resolved: 0,
+      open: 0,
+    })
   })
 
   it('adds up two weeks inside the database', async () => {

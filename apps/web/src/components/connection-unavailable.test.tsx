@@ -96,9 +96,9 @@ describe('ConnectionUnavailable', () => {
   it('says that a connection is suspended, and lets only owners and admins reconnect it', () => {
     setTestEntitlement({ plan: 'free' })
     const outage = {
-      since: '2026-12-01T12:00:00Z',
+      since: new Date(2026, 11, 1, 12).toISOString(),
       suspendsAt: null,
-      suspendedAt: '2026-12-09T12:00:00Z',
+      suspendedAt: new Date(2026, 11, 9, 12).toISOString(),
     }
     const { rerender } = render(
       <ConnectionUnavailable {...PROPS} reason="unreachable" outage={outage} showRulesLink />
@@ -128,8 +128,8 @@ describe('ConnectionUnavailable', () => {
         {...PROPS}
         reason="unreachable"
         outage={{
-          since: '2026-12-01T12:00:00Z',
-          suspendsAt: '2026-12-09T12:00:00Z',
+          since: new Date(2026, 11, 1, 12).toISOString(),
+          suspendsAt: new Date(2026, 11, 9, 12).toISOString(),
           suspendedAt: null,
         }}
         showRulesLink={false}

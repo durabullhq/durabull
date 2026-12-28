@@ -10,8 +10,11 @@ const HOUR_MS = 60 * 60_000
 
 /** A failure is written down at most this often, however often it is seen. */
 const RECORD_INTERVAL_MS = HOUR_MS
-/** A connection nobody tried for this long may have been back in between, so its outage restarts. */
-const MAX_UNOBSERVED_MS = 24 * HOUR_MS
+/**
+ * A connection nobody tried for 24 hours may have been back in between, so its outage restarts. The
+ * last failure can be newer than the one written down, by up to the interval above.
+ */
+const MAX_UNOBSERVED_MS = 24 * HOUR_MS + RECORD_INTERVAL_MS
 /** Only an outage seen this recently may lead to an email or a suspension. */
 const FRESH_MS = 2 * RECORD_INTERVAL_MS
 
@@ -137,17 +140,24 @@ export const connectionOutageRepository = {
     return result.rows.map((row) => row.email)
   },
 
-  /** The time until the suspension starts here. */
+  /**
+   * The time until the suspension starts here. Not for an outage that began while the email about an
+   * earlier one was on its way.
+   */
   async markWarned(
-    connectionIds: string[],
+    outages: Pick<UnreachableConnection, 'id' | 'since'>[],
     now: Date,
     fence?: BackgroundFence | null
   ): Promise<void> {
-    if (connectionIds.length === 0) return
+    if (outages.length === 0) return
     const db = await getDb()
+    const told = sql.join(
+      outages.map(({ id, since }) => sql`(${id}::uuid, ${time(since)})`),
+      sql`, `
+    )
     await db.execute(sql`
       UPDATE ${redisConnection} c SET unreachable_warned_at = ${time(now)}
-      WHERE c.id IN ${ids(connectionIds)} AND ${isStillDown(now)}
+      WHERE (c.id, c.unreachable_since) IN (${told}) AND ${isStillDown(now)}
         AND c.unreachable_warned_at IS NULL AND ${ownsBackgroundWorkSql(fence)}
     `)
   },
