@@ -84,6 +84,11 @@ export function isRoleDenial(error: unknown): boolean {
   return error instanceof ApiError && error.code !== undefined && ROLE_ERROR_CODES.has(error.code)
 }
 
+/** The connection was suspended after the list of connections was loaded. */
+export function isUnreachableDenial(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'connection_unreachable'
+}
+
 export function isSettledError(error: unknown): boolean {
   return (
     error instanceof ApiError && error.code !== undefined && SETTLED_ERROR_CODES.has(error.code)

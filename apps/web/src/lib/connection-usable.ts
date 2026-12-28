@@ -22,7 +22,11 @@ export function isUsableConnection(connection: {
   )
 }
 
-/** "December 4", for the day of an outage or a suspension. */
+/** "December 4", for the day of an outage or a suspension. In UTC, like the email about it. */
 export function formatOutageDay(value: string): string {
-  return new Date(value).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
+  return new Date(value).toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
 }

@@ -67,7 +67,9 @@ Durabull Cloud stops polling a connection whose Redis is gone:
 1. After a full day without an answer, owners and admins get one email, and the connection shows
    **Unreachable** with the day it will be suspended.
 2. Seven days after that email, the connection is **Suspended**. Polling, analytics, alert checks, and
-   access from MCP and Slack stop. Its settings, alert rules and history are kept.
+   access from MCP and Slack stop. Its settings and alert rules are kept. Its history is kept for as long
+   as [your plan's history retention](/documentation/deployment/plans-and-billing#history-retention)
+   allows.
 
 If Redis answers at any time before the suspension, the count ends and there is nothing to do. A Redis
 that refuses Durabull's password counts as unreachable, because Durabull cannot connect.

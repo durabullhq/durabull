@@ -139,6 +139,8 @@ async function warn(now: Date, days: number, options: OutageRunOptions): Promise
       : []
     if (to.length > 0) {
       if (emails > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs))
+      // Another process may have taken over meanwhile, and would send the same email.
+      if (!mayContinueBackgroundWork()) return
       emails += 1
       // Until the email is written down as sent, so that a database error cannot repeat it at once.
       organizationsPausedUntil.set(organizationId, now.getTime() + PAUSE_AFTER_FAILURE_MS)

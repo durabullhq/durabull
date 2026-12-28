@@ -134,28 +134,20 @@ it('shows everybody the state of a connector, and its token to owners and admins
 })
 
 it('marks connections whose Redis is gone, and lets owners and admins reconnect them', () => {
-  const since = new Date(2026, 11, 1, 12).toISOString()
+  const since = '2026-12-01T12:00:00Z'
   const row = { environment: 'production', prefix: 'bull', enabled: true, suspended: false }
   access.connections = [
     {
       ...row,
       id: 'c1',
       name: 'Gone',
-      unreachable: {
-        since,
-        suspendsAt: null,
-        suspendedAt: new Date(2026, 11, 9, 12).toISOString(),
-      },
+      unreachable: { since, suspendsAt: null, suspendedAt: '2026-12-09T12:00:00Z' },
     },
     {
       ...row,
       id: 'c2',
       name: 'Going',
-      unreachable: {
-        since,
-        suspendsAt: new Date(2026, 11, 9, 12).toISOString(),
-        suspendedAt: null,
-      },
+      unreachable: { since, suspendsAt: '2026-12-09T12:00:00Z', suspendedAt: null },
     },
     { ...row, id: 'c3', name: 'Fine', unreachable: null },
   ]

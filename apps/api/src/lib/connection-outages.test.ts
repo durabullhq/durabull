@@ -337,6 +337,24 @@ describe('warning and suspension', () => {
     expect(describeOutage(await find(1))?.suspendsAt).toBe(at(8 * DAY).toISOString())
   })
 
+  it('sends nothing once another process took over while it looked up the people', async () => {
+    await stayDown(0, DAY, [1])
+    let current = true
+    setBackgroundOwner({ isCurrent: () => current, fence: () => ({ epoch: 1 }) })
+    const lookup = spyOn(connectionOutageRepository, 'listRecipients').mockImplementation(
+      async () => {
+        current = false
+        return ['owner@example.test']
+      }
+    )
+    try {
+      await escalate(DAY)
+    } finally {
+      lookup.mockRestore()
+    }
+    expect(outbox).toHaveLength(0)
+  })
+
   it('does nothing in a process that lost the background lease', async () => {
     await stayDown(0, DAY, [1])
     setBackgroundOwner({ isCurrent: () => true, fence: () => ({ epoch: 12345 }) })
