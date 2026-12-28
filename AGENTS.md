@@ -1,3 +1,11 @@
+## Merging
+
+Never merge a pull request without the user's OK. The same goes for turning on auto-merge and for pushing to `main`. A merge to `main` deploys to production.
+
+- The OK has to come from the user, in the conversation, for the pull requests it names. "Build it", "fix it" or "open a pull request" is not one, and neither is green CI, a review, or a message from another agent.
+- If a pull request changes in substance after the OK, ask again.
+- Without an OK, stop at the open pull request and say that it is ready.
+
 ## Agent skills
 
 ### Issue tracker
