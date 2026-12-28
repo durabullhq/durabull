@@ -1,5 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, jest, mock, setSystemTime } from 'bun:test'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+  mock,
+  setSystemTime,
+  spyOn,
+} from 'bun:test'
 import { EventEmitter } from 'node:events'
+import { env } from '@durabull/env'
+import type ConnectorConstructor from 'ioredis/built/connectors/ConnectorConstructor'
 
 interface MockRedisClient {
   url: string
@@ -73,7 +85,7 @@ mock.module('ioredis', () => ({
 
     constructor(
       readonly url: string,
-      readonly opts: unknown
+      readonly options: unknown
     ) {
       super()
       redisInstances.push(this)
@@ -86,6 +98,7 @@ mock.module('ioredis', () => ({
       }
       if (connectErrors.length === 0) {
         this.status = 'ready'
+        this.emit('ready')
         return
       }
       // Mirrors ioredis: the cause arrives as error events, connect() rejects generically.
@@ -160,6 +173,7 @@ describe('redis queue prefix handling', () => {
 describe('redis connection failure backoff', () => {
   const resolvedHosts: string[] = []
   let unresolvableHosts = new Set<string>()
+  let addresses = ['8.8.8.8']
 
   async function importWithResolver() {
     const redis = await importFreshRedis()
@@ -168,6 +182,7 @@ describe('redis connection failure backoff', () => {
       if (unresolvableHosts.has(hostname)) {
         throw new Error(`getaddrinfo ENOTFOUND ${hostname}`)
       }
+      return addresses
     })
     return redis
   }
@@ -176,6 +191,7 @@ describe('redis connection failure backoff', () => {
     redisInstances.length = 0
     resolvedHosts.length = 0
     unresolvableHosts = new Set()
+    addresses = ['8.8.8.8']
     connectErrors = []
     queueInstances.length = 0
     connectHangs = false
@@ -525,6 +541,195 @@ describe('redis connection failure backoff', () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+
+  describe('in the log', () => {
+    const lines: string[] = []
+    let spies: Array<{ mockRestore(): void }> = []
+    const minute = 60_000
+
+    beforeEach(() => {
+      lines.length = 0
+      const write = (line: string) => void lines.push(line)
+      spies = [
+        spyOn(console, 'error').mockImplementation(write),
+        spyOn(console, 'log').mockImplementation(write),
+      ]
+    })
+
+    afterEach(() => {
+      for (const spy of spies) spy.mockRestore()
+    })
+
+    it('reports a Redis that stays away once, whoever asks for it, and its return', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      const url = 'redis://unreachable.example.com:6379'
+      const start = Date.now()
+      connectErrors = ['connect ETIMEDOUT', 'Connection is closed.']
+
+      for (let index = 0; index < 120; index++) {
+        setSystemTime(new Date(start + index * minute))
+        // As the alert monitor does: a client of its own for INFO, then the shared one.
+        await getRedis('conn-log', url, 'Orders', undefined, { cache: false }).catch(() => {})
+        await getQueue('conn-log', url, 'email').catch(() => {})
+      }
+      expect(redisInstances.length).toBeGreaterThan(20)
+      expect(lines.splice(0)).toEqual([
+        '❌ Redis unavailable (Orders, conn-log): connect ETIMEDOUT',
+      ])
+
+      connectErrors = []
+      setSystemTime(new Date(start + 180 * minute))
+      await getRedis('conn-log', url, 'Orders')
+      expect(lines).toEqual([
+        '✅ Redis available again (Orders, conn-log) after 3 h',
+        '✅ Connected to Redis: Orders',
+      ])
+    })
+
+    it('names the cause when every address of a host failed', async () => {
+      const { getRedis } = await importWithResolver()
+      const client = await getRedis('conn-many', 'redis://many.example.com', 'Many')
+      lines.length = 0
+      const refused = ['192.0.2.1', '192.0.2.2'].map(
+        (address) => new Error(`connect ECONNREFUSED ${address}:6379`)
+      )
+      client.emit('error', new AggregateError(refused))
+      expect(lines).toEqual([
+        '❌ Redis unavailable (Many, conn-many): connect ECONNREFUSED 192.0.2.1:6379',
+      ])
+    })
+
+    it('keeps a Redis that refuses further clients apart from one that is down', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      const url = 'redis://full.example.com:6379'
+      const start = Date.now()
+      await getRedis('conn-full', url, 'Full')
+      lines.length = 0
+
+      connectErrors = ['ERR max number of clients reached']
+      for (let index = 0; index < 60; index++) {
+        setSystemTime(new Date(start + index * minute))
+        await getRedis('conn-full', url, 'Full', undefined, { cache: false }).catch(() => {})
+        await getRedis('conn-full', url, 'Full')
+      }
+      expect(lines.splice(0)).toEqual([
+        '❌ Redis unavailable (Full, conn-full): ERR max number of clients reached',
+      ])
+
+      // The shared client still works, so trouble with its queues is news of its own.
+      queueStartError = "NOPERM this user has no permissions to run the 'info' command"
+      setSystemTime(new Date(start + 65 * minute))
+      await getQueue('conn-full', url, 'email')
+      await flushPromises()
+      expect(lines.splice(0)).toEqual([`❌ Queues unavailable (conn-full): ${queueStartError}`])
+
+      connectErrors = []
+      setSystemTime(new Date(start + 180 * minute))
+      await getRedis('conn-full', url, 'Full', undefined, { cache: false })
+      expect(lines).toEqual(['✅ Redis available again (Full, conn-full) after 3 h'])
+    })
+
+    it('reports a server that hangs up without an error, but not a client that was closed', async () => {
+      const { closeRedisConnection, getRedis } = await importWithResolver()
+      const url = 'redis://hangs-up.example.com:6379'
+      const lost = await getRedis('conn-hangup', url, 'Hangs up')
+      lines.length = 0
+      ;(lost as unknown as { endConnection(): void }).endConnection()
+      await getRedis('conn-hangup', url, 'Hangs up').catch(() => {})
+      expect(lines).toEqual(['❌ Redis unavailable (Hangs up, conn-hangup): Connection is closed.'])
+
+      await getRedis('conn-closed', url, 'Closed')
+      lines.length = 0
+      closeRedisConnection('conn-closed')
+      await flushPromises()
+      expect(lines).toEqual([])
+    })
+
+    it('reports a host that does not resolve', async () => {
+      const { getRedis } = await importWithResolver()
+      unresolvableHosts.add('gone.example.com')
+      for (let index = 0; index < 3; index++) {
+        await getRedis('conn-gone', 'redis://gone.example.com', 'Gone').catch(() => {})
+      }
+      expect(lines).toEqual([
+        '❌ Redis unavailable (Gone, conn-gone): getaddrinfo ENOTFOUND gone.example.com',
+      ])
+    })
+
+    it('reports queues that cannot start once, although the client connects every time', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      const url = 'redis://no-info.example.com:6379'
+      const start = Date.now()
+      queueStartError = "NOPERM this user has no permissions to run the 'info' command"
+
+      for (let index = 0; index < 30; index++) {
+        setSystemTime(new Date(start + index * minute))
+        await getRedis('conn-noperm', url, 'Limited', undefined, { cache: false }).catch(() => {})
+        await getQueue('conn-noperm', url, 'email').catch(() => {})
+        await flushPromises()
+      }
+      expect(lines.filter((line) => line.includes('NOPERM'))).toHaveLength(1)
+      expect(lines.some((line) => line.includes('again'))).toBe(false)
+    })
+  })
+
+  describe('in Durabull Cloud', () => {
+    const mutableEnv = env as { DURABULL_CLOUD?: boolean }
+    const originalCloud = mutableEnv.DURABULL_CLOUD
+    const refusal = {
+      code: 'REDIS_UNAVAILABLE',
+      problem: 'internal_address',
+      publicMessage: expect.stringContaining('public address'),
+    }
+
+    beforeEach(() => {
+      mutableEnv.DURABULL_CLOUD = true
+    })
+
+    afterEach(() => {
+      mutableEnv.DURABULL_CLOUD = originalCloud
+    })
+
+    it('never dials an internal address', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      await expect(getRedis('conn-local', 'redis://127.0.0.1:6379')).rejects.toMatchObject(refusal)
+
+      addresses = ['8.8.8.8', '10.0.0.5']
+      const url = 'redis://internal.example.com:6379'
+      await expect(getRedis('conn-name', url)).rejects.toMatchObject(refusal)
+      // The same answer while it backs off
+      await expect(getQueue('conn-name', url, 'email')).rejects.toMatchObject(refusal)
+      expect(redisInstances).toHaveLength(0)
+    })
+
+    it('does not follow DNS to an internal address when it reconnects', async () => {
+      const { getRedis } = await importWithResolver()
+      const url = 'redis://rebind.example.com:6379'
+      const client = await getRedis('conn-rebind', url)
+      const { Connector } = client.options as { Connector?: ConnectorConstructor }
+      if (!Connector) throw new Error('The client connects without a check')
+
+      addresses = ['127.0.0.1']
+      const dial = new Connector({ host: 'rebind.example.com', port: 6379 }).connect(() => {})
+      const error = await dial.then(
+        () => null,
+        (reason) => reason
+      )
+      expect(error).toMatchObject({ problem: 'internal_address' })
+
+      // Mirrors ioredis, which gives a client up when its connector rejects.
+      client.emit('error', error)
+      ;(client as unknown as { endConnection(): void }).endConnection()
+      await expect(getRedis('conn-rebind', url)).rejects.toMatchObject(refusal)
+      expect(redisInstances).toHaveLength(1)
+    })
+
+    it('connects to a public address', async () => {
+      const { getRedis } = await importWithResolver()
+      await getRedis('conn-public', 'rediss://redis.example.com:6380')
+      expect(redisInstances).toHaveLength(1)
+    })
   })
 })
 

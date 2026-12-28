@@ -360,7 +360,8 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
         const where = `${c.req.method} ${routePath(c, -1)} (${c.get('connectionId' as never)})`
         const stack = !(error instanceof StreamAbortError) && error.stack
         console.error(`[redis] ${where}: ${stack ? redactSensitiveErrorData(stack) : detail}`)
-      } else {
+      } else if (!(error instanceof RedisUnavailableError)) {
+        // The Redis client reports an unreachable Redis itself, once instead of with every request.
         console.error(`[redis] ${detail}`)
       }
       return c.json(

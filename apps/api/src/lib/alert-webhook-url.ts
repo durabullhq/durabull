@@ -1,12 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { env } from '@durabull/env'
-
-const BLOCKED_HOSTNAMES = new Set([
-  'localhost',
-  'localhost.localdomain',
-  'metadata.google.internal',
-])
+import { isInternalAddress, isInternalHostname } from './internal-address'
 
 export interface ResolvedWebhookEndpoint {
   hostname: string
@@ -14,50 +9,6 @@ export interface ResolvedWebhookEndpoint {
   protocol: 'http:' | 'https:'
   path: string
   pinnedAddress: string
-}
-
-function isPrivateIpv4(octets: number[]): boolean {
-  const [a, b, c] = octets
-  if (a === 0) return true
-  if (a === 10) return true
-  if (a === 127) return true
-  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 192 && b === 0) return true // 192.0.0.0/24
-  if (a === 192 && b === 0 && c === 2) return true // TEST-NET-1
-  if (a === 192 && b === 88 && c === 99) return true
-  if (a === 198 && (b === 18 || b === 19)) return true // benchmarking
-  if (a === 198 && b === 51 && c === 100) return true // TEST-NET-2
-  if (a === 203 && b === 0 && c === 113) return true // TEST-NET-3
-  if (a >= 224) return true // multicast + reserved
-  return false
-}
-
-function isPrivateIpv6(address: string): boolean {
-  const normalized = address.toLowerCase()
-  if (normalized === '::1') return true
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true
-  if (normalized.startsWith('fe80:')) return true
-  if (normalized.startsWith('::ffff:')) {
-    const mapped = normalized.slice('::ffff:'.length)
-    if (isIP(mapped) === 4) {
-      return isPrivateIpv4(mapped.split('.').map(Number))
-    }
-  }
-  return false
-}
-
-function isPrivateIpAddress(address: string): boolean {
-  const version = isIP(address)
-  if (version === 4) {
-    return isPrivateIpv4(address.split('.').map(Number))
-  }
-  if (version === 6) {
-    return isPrivateIpv6(address)
-  }
-  return true
 }
 
 function isHttpAllowed(): boolean {
@@ -71,8 +22,7 @@ function assertAllowedProtocol(parsed: URL): void {
 }
 
 function assertAllowedHostname(hostname: string): void {
-  const normalized = hostname.toLowerCase()
-  if (BLOCKED_HOSTNAMES.has(normalized) || normalized.endsWith('.localhost')) {
+  if (isInternalHostname(hostname)) {
     throw new WebhookUrlError('Webhook URL hostname is not allowed.')
   }
 }
@@ -83,7 +33,7 @@ function assertAllowedAddresses(addresses: string[]): string {
   }
 
   for (const address of addresses) {
-    if (isPrivateIpAddress(address)) {
+    if (isInternalAddress(address)) {
       throw new WebhookUrlError('Webhook URL must not target private or local IP addresses.')
     }
   }
@@ -127,7 +77,7 @@ export async function resolveAllowedWebhookEndpoint(
 
   const directIpVersion = isIP(hostname)
   if (directIpVersion !== 0) {
-    if (isPrivateIpAddress(hostname)) {
+    if (isInternalAddress(hostname)) {
       throw new WebhookUrlError('Webhook URL must not target private or local IP addresses.')
     }
     return {

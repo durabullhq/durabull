@@ -25,7 +25,8 @@ Environment variables stay as they were. The image brings its own values for `DU
 `DURABULL_PUBLIC_DIR`, `DURABULL_MARKETING_HOSTS`, `DURABULL_MIGRATIONS_DIR`,
 `DURABULL_BACKGROUND_LEASE` and `DURABULL_SHUTDOWN_DRAIN_MS`, so none of those may be set in the
 dashboard: a value there wins. `DURABULL_CLOUD` was never set at Render before. It gives every visitor
-a rate limit of their own instead of one for all, and stops a start with the wrong encryption keys.
+a rate limit of their own instead of one for all, stops a start with the wrong encryption keys, and
+refuses Redis connections to private addresses, which would lead into Render's own network.
 `DURABULL_BACKGROUND_ENABLED=false` turns the jobs off.
 
 `DURABULL_OUTBOUND_IPS` holds the ranges from **Connect → Outbound**, separated by commas. Customers see

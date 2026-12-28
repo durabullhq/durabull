@@ -19,9 +19,14 @@ import {
   suspendedResourceIds,
 } from '../billing/entitlements'
 import { historySource } from '../lib/alert-history'
-import { buildIoRedisConnectionOptions } from '../lib/connection-options'
 import { resetQueueDiscoveryState } from '../lib/queue-discovery'
-import { assertHostnameResolves, closeRedisConnection } from '../lib/redis'
+import {
+  assertCanDial,
+  buildDialOptions,
+  closeRedisConnection,
+  findRefusedAddress,
+} from '../lib/redis'
+import { InternalRedisAddressError } from '../lib/redis-target'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
 import { canOperate, isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
@@ -163,6 +168,8 @@ const app = new Hono()
       if (!validation.valid) {
         return c.json({ error: validation.error ?? 'Invalid Redis URL' }, 400)
       }
+      const refused = await findRefusedAddress(body.url)
+      if (refused) return c.json({ error: refused.message, code: refused.problem }, 400)
 
       // Enabled connections are the plan's capacity boundary. The database
       // trigger re-checks atomically, so concurrent creates cannot overshoot.
@@ -271,6 +278,9 @@ const app = new Hono()
         if (!validation.valid) {
           return c.json({ error: validation.error ?? 'Invalid Redis URL' }, 400)
         }
+        // The form sends the address with every change, and a rename must not fail because of it.
+        const refused = body.url === existing.url ? null : await findRefusedAddress(body.url)
+        if (refused) return c.json({ error: refused.message, code: refused.problem }, 400)
       }
 
       // Validate the resulting name/environment pair, including environment-only changes.
@@ -424,13 +434,15 @@ const app = new Hono()
 
       try {
         // A socket whose DNS lookup fails is never freed under Bun, so fail before creating one.
-        await assertHostnameResolves(url)
+        await assertCanDial(url)
         redis = new Redis(url, {
           connectTimeout: 5000,
           maxRetriesPerRequest: 1,
           lazyConnect: true,
-          ...buildIoRedisConnectionOptions({ allowSelfSignedCerts }),
+          ...buildDialOptions({ allowSelfSignedCerts }),
         })
+        // connect() rejects with the same error, which is answered below.
+        redis.on('error', () => {})
 
         await redis.connect()
         await redis.ping()
@@ -445,7 +457,7 @@ const app = new Hono()
       } catch (error) {
         // Sanitize error messages in production to avoid information leakage
         const errorMessage =
-          env.NODE_ENV === 'production'
+          env.NODE_ENV === 'production' && !(error instanceof InternalRedisAddressError)
             ? 'Connection failed. Please verify your Redis URL and credentials.'
             : error instanceof Error
               ? error.message

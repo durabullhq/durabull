@@ -20,7 +20,7 @@ import {
   type QueueReading,
   toHistoryEntry,
 } from './queue-history-reading'
-import { getRedis } from './redis'
+import { getRedis, RedisUnavailableError } from './redis'
 
 /**
  * Five minutes: enough points for a day's chart (288), a fifth of the traffic of sampling with
@@ -134,6 +134,8 @@ export async function sampleQueueHistory(probe: QueueHistoryProbe): Promise<void
       slot,
     })
   } catch (error) {
+    // The Redis client reports an unreachable Redis itself, once instead of with every sample.
+    if (error instanceof RedisUnavailableError) return
     console.error(
       `[queue-history] Sample failed for ${connection?.id}:`,
       // Only the message: a refused command carries its arguments.

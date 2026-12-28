@@ -320,9 +320,9 @@ async function loadDiscoveredQueueNames(connectionId: string): Promise<string[]>
   return names
 }
 
-/** Unreachable tenant Redis is expected; its message names the cause without a stack trace. */
-function describeMonitorError(error: unknown): unknown {
-  return error instanceof RedisUnavailableError ? error.message : error
+/** The Redis client reports an unreachable Redis itself, once instead of with every check. */
+function logMonitorError(message: string, error: unknown): void {
+  if (!(error instanceof RedisUnavailableError)) console.error(message, error)
 }
 
 class TimeoutError extends Error {}
@@ -987,7 +987,7 @@ async function processConnection(
       }
     }
   } catch (error) {
-    console.error(`[alert-monitor] Connection ${connectionId} failed:`, describeMonitorError(error))
+    logMonitorError(`[alert-monitor] Connection ${connectionId} failed:`, error)
   }
 }
 
@@ -1162,10 +1162,7 @@ async function processRedisHealthRules(
       evaluationApplied: true,
     })
   } catch (error) {
-    console.error(
-      `[alert-monitor] Redis INFO health check failed for ${connection.id}:`,
-      describeMonitorError(error)
-    )
+    logMonitorError(`[alert-monitor] Redis INFO health check failed for ${connection.id}:`, error)
   }
 }
 
@@ -1661,10 +1658,7 @@ async function runJobAutoResolveCycle(): Promise<void> {
           )
           resolvedEvents.push(...resolved)
         } catch (error) {
-          console.error(
-            `[alert-monitor] Job auto-resolve failed for ${connectionId}:`,
-            describeMonitorError(error)
-          )
+          logMonitorError(`[alert-monitor] Job auto-resolve failed for ${connectionId}:`, error)
         }
       }
     )

@@ -151,6 +151,8 @@ try {
     DURABULL_REDIS_URL_ENCRYPTION_KEY:
       crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', ''),
     DURABULL_BILLING_ENABLED: 'false',
+    // Its Redis is a container on the same private network.
+    DURABULL_ALLOW_INTERNAL_REDIS: 'true',
     DURABULL_ALERT_POLL_INTERVAL_MS: '1000',
     DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS: '1000',
     SLACK_CLIENT_ID: 'proof-client',
