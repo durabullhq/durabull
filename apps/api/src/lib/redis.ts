@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
 import { Queue } from 'bullmq'
-import { Redis } from 'ioredis'
+import { Redis, type RedisOptions } from 'ioredis'
 import { connectorHub } from '../connector/hub'
 import { createIoRedisConnector } from '../connector/ioredis-connector'
 import { StreamAbortError } from '../connector/resp-scanner'
@@ -10,9 +10,10 @@ import { buildIoRedisConnectionOptions, type RedisConnectionOptions } from './co
 import { OutageLog } from './outage-log'
 import {
   assertRedisTarget,
-  hasForbiddenPeer,
+  createVerifiedConnector,
   InternalRedisAddressError,
   refusesInternalRedis,
+  resolvePublicAddresses,
 } from './redis-target'
 
 export type { RedisConnectionOptions } from './connection-options'
@@ -52,6 +53,8 @@ export class RedisUnavailableError extends Error {
 interface CachedRedis {
   redis: Redis
   connectionId: string
+  /** Names the connection in the log. */
+  label: string
   lastUsedAt: number
 }
 
@@ -234,14 +237,15 @@ function forgetRedisClient(connectionKey: string, redis: Redis): boolean {
  * so the next caller rebuilds after the usual backoff rather than reconnecting on every tick.
  */
 function handleRedisClientEnd(connectionKey: string, redis: Redis) {
-  if (!forgetRedisClient(connectionKey, redis)) return
+  const cached = redisConnections.get(connectionKey)
+  if (!cached || !forgetRedisClient(connectionKey, redis)) return
+  const { connectionId, label } = cached
+  const message = redisErrorCauses.get(redis) ?? 'Connection is closed.'
+  // A server that hangs up without an error gives ioredis nothing to report.
+  if (!redisOutages.isDown(connectionId)) redisOutages.failed(connectionId, label, message)
   const recentFailure = recentRedisConnectionFailures.get(connectionKey)
   if (!recentFailure || Date.now() >= recentFailure.retryAt) {
-    recordRedisConnectionFailure(
-      connectionKey,
-      redisErrorCauses.get(redis) ?? 'Connection is closed.',
-      knownProblems.get(redis)
-    )
+    recordRedisConnectionFailure(connectionKey, message, knownProblems.get(redis))
   }
 }
 
@@ -306,6 +310,18 @@ let resolveHostname = async (hostname: string): Promise<string[]> => {
  */
 export function assertCanDial(connectionUrl: string): Promise<void> {
   return assertRedisTarget(connectionUrl, resolveHostname)
+}
+
+/** For a client that connects by itself, not through a private-network connector. */
+export function buildDialOptions(
+  options?: RedisConnectionOptions
+): Pick<RedisOptions, 'tls' | 'Connector'> {
+  const dialOptions = buildIoRedisConnectionOptions(options)
+  if (!refusesInternalRedis()) return dialOptions
+  const Connector = createVerifiedConnector((target) =>
+    resolvePublicAddresses(target, resolveHostname)
+  )
+  return { ...dialOptions, Connector }
 }
 
 /**
@@ -434,12 +450,14 @@ function buildRedisClient(
     // The connector does TLS itself, so the certificate option does not apply to it.
     ...(isConnectorRedisUrl(connectionUrl)
       ? { Connector: createIoRedisConnector(connectionId) }
-      : buildIoRedisConnectionOptions(options)),
+      : buildDialOptions(options)),
   })
 
   redis.on('error', (error) => {
     const message = getSafeRedisErrorMessage(error)
-    if (error instanceof ConnectorError) knownProblems.set(redis, error)
+    if (error instanceof ConnectorError || error instanceof InternalRedisAddressError) {
+      knownProblems.set(redis, error)
+    }
 
     const permanent = isPermanentRedisConnectionError(message)
     const previous = redisErrorCauses.get(redis)
@@ -467,13 +485,6 @@ function buildRedisClient(
     }
   })
 
-  redis.on('connect', () => {
-    if (isConnectorRedisUrl(connectionUrl) || !hasForbiddenPeer(redis)) return
-    const refused = new InternalRedisAddressError()
-    redisErrorCauses.set(redis, refused.message)
-    knownProblems.set(redis, refused)
-    disconnectRedisClient(redis)
-  })
   redis.on('ready', () => redisOutages.recovered(connectionId, label))
   redis.on('end', () => handleRedisClientEnd(cacheKey, redis))
 
@@ -539,7 +550,12 @@ export async function getRedis(
       }, REDIS_READY_TIMEOUT_MS)
       await client.connect()
       if (shouldCache) {
-        redisConnections.set(cacheKey, { redis: client, connectionId, lastUsedAt: Date.now() })
+        redisConnections.set(cacheKey, {
+          redis: client,
+          connectionId,
+          label,
+          lastUsedAt: Date.now(),
+        })
       }
       recentRedisConnectionFailures.delete(sharedCacheKey)
       if (shouldCache) console.log(`✅ Connected to Redis: ${connectionName ?? connectionId}`)

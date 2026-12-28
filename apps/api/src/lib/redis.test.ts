@@ -11,13 +11,13 @@ import {
 } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { env } from '@durabull/env'
+import type ConnectorConstructor from 'ioredis/built/connectors/ConnectorConstructor'
 
 interface MockRedisClient {
   url: string
   status: string
   quits: number
   disconnects: number
-  stream?: { remoteAddress: string }
   emit(event: string, error?: Error): void
   listenerCount(event: string): number
   endConnection(): void
@@ -82,11 +82,10 @@ mock.module('ioredis', () => ({
     status = 'wait'
     quits = 0
     disconnects = 0
-    stream?: { remoteAddress: string }
 
     constructor(
       readonly url: string,
-      readonly opts: unknown
+      readonly options: unknown
     ) {
       super()
       redisInstances.push(this)
@@ -601,6 +600,22 @@ describe('redis connection failure backoff', () => {
       ])
     })
 
+    it('reports a server that hangs up without an error, but not a client that was closed', async () => {
+      const { closeRedisConnection, getRedis } = await importWithResolver()
+      const url = 'redis://hangs-up.example.com:6379'
+      const lost = await getRedis('conn-hangup', url, 'Hangs up')
+      lines.length = 0
+      ;(lost as unknown as { endConnection(): void }).endConnection()
+      await getRedis('conn-hangup', url, 'Hangs up').catch(() => {})
+      expect(lines).toEqual(['❌ Redis unavailable (Hangs up, conn-hangup): Connection is closed.'])
+
+      await getRedis('conn-closed', url, 'Closed')
+      lines.length = 0
+      closeRedisConnection('conn-closed')
+      await flushPromises()
+      expect(lines).toEqual([])
+    })
+
     it('reports a host that does not resolve', async () => {
       const { getRedis } = await importWithResolver()
       unresolvableHosts.add('gone.example.com')
@@ -658,20 +673,26 @@ describe('redis connection failure backoff', () => {
       expect(redisInstances).toHaveLength(0)
     })
 
-    it('drops a client that DNS led to an internal address after the check', async () => {
+    it('does not follow DNS to an internal address when it reconnects', async () => {
       const { getRedis } = await importWithResolver()
-      connectHangs = true
-      const attempt = getRedis('conn-rebind', 'redis://rebind.example.com:6379')
-      attempt.catch(() => {})
-      await flushPromises()
+      const url = 'redis://rebind.example.com:6379'
+      const client = await getRedis('conn-rebind', url)
+      const { Connector } = client.options as { Connector?: ConnectorConstructor }
+      if (!Connector) throw new Error('The client connects without a check')
 
-      const [client] = redisInstances
-      if (!client) throw new Error('No client was created')
-      client.stream = { remoteAddress: '127.0.0.1' }
-      client.emit('connect')
+      addresses = ['127.0.0.1']
+      const dial = new Connector({ host: 'rebind.example.com', port: 6379 }).connect(() => {})
+      const error = await dial.then(
+        () => null,
+        (reason) => reason
+      )
+      expect(error).toMatchObject({ problem: 'internal_address' })
 
-      await expect(attempt).rejects.toMatchObject(refusal)
-      expect(client.status).toBe('end')
+      // Mirrors ioredis, which gives a client up when its connector rejects.
+      client.emit('error', error)
+      ;(client as unknown as { endConnection(): void }).endConnection()
+      await expect(getRedis('conn-rebind', url)).rejects.toMatchObject(refusal)
+      expect(redisInstances).toHaveLength(1)
     })
 
     it('connects to a public address', async () => {

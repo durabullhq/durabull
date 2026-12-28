@@ -64,6 +64,24 @@ describe('OutageLog', () => {
     expect(take()).toHaveLength(5)
   })
 
+  it('reports a new cause right after an outage that had many', () => {
+    for (let index = 0; index < 5; index++) log.failed('a', 'a', `ERR ${'x'.repeat(index)}`)
+    at(5 * MINUTE)
+    log.recovered('a', 'a')
+    take()
+
+    for (let minute = 6; minute < 60; minute++) {
+      at(minute * MINUTE)
+      log.failed('a', 'a', 'connect ETIMEDOUT')
+    }
+    at(66 * MINUTE)
+    log.recovered('a', 'a')
+    expect(take()).toEqual([
+      '❌ Redis unavailable (a): connect ETIMEDOUT',
+      '✅ Redis available again (a) after 60 min',
+    ])
+  })
+
   it('reports the recovery and then the next outage', () => {
     log.failed('a', 'a', 'connect ETIMEDOUT')
     expect(log.isDown('a')).toBe(true)

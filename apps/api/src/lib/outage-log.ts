@@ -3,7 +3,7 @@ const DAY_MS = 24 * 60 * 60_000
 const REPEAT_MS = 10 * 60_000
 // Shorter interruptions are over before anyone could look, so their end is not reported.
 const WORTH_REPORTING_MS = 60_000
-// For a server whose errors never read the same twice.
+// Per outage, for a server whose errors never read the same twice.
 const MAX_CAUSES = 5
 
 interface Entry {
@@ -56,7 +56,8 @@ export class OutageLog {
     const loggedAt = entry.loggedAt.get(cause)
     const reported = loggedAt !== undefined && loggedAt >= since
     if (loggedAt === undefined) {
-      if (entry.loggedAt.size >= MAX_CAUSES) return
+      const causes = [...entry.loggedAt.values()].filter((at) => at >= since)
+      if (causes.length >= MAX_CAUSES) return
     } else if (now - loggedAt < (reported ? DAY_MS : REPEAT_MS)) {
       return
     }

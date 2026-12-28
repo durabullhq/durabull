@@ -19,10 +19,14 @@ import {
   suspendedResourceIds,
 } from '../billing/entitlements'
 import { historySource } from '../lib/alert-history'
-import { buildIoRedisConnectionOptions } from '../lib/connection-options'
 import { resetQueueDiscoveryState } from '../lib/queue-discovery'
-import { assertCanDial, closeRedisConnection, findRefusedAddress } from '../lib/redis'
-import { hasForbiddenPeer, InternalRedisAddressError } from '../lib/redis-target'
+import {
+  assertCanDial,
+  buildDialOptions,
+  closeRedisConnection,
+  findRefusedAddress,
+} from '../lib/redis'
+import { InternalRedisAddressError } from '../lib/redis-target'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
 import { canOperate, isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
@@ -431,19 +435,17 @@ const app = new Hono()
       try {
         // A socket whose DNS lookup fails is never freed under Bun, so fail before creating one.
         await assertCanDial(url)
-        const client = new Redis(url, {
+        redis = new Redis(url, {
           connectTimeout: 5000,
           maxRetriesPerRequest: 1,
           lazyConnect: true,
-          ...buildIoRedisConnectionOptions({ allowSelfSignedCerts }),
+          ...buildDialOptions({ allowSelfSignedCerts }),
         })
-        redis = client
-        client.on('connect', () => {
-          if (hasForbiddenPeer(client)) client.disconnect(false)
-        })
+        // connect() rejects with the same error, which is answered below.
+        redis.on('error', () => {})
 
-        await client.connect()
-        await client.ping()
+        await redis.connect()
+        await redis.ping()
 
         const latencyMs = Date.now() - startTime
 

@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { once } from 'node:events'
+import { type AddressInfo, createServer, type Server, type Socket } from 'node:net'
 import { env } from '@durabull/env'
-import type { Redis } from 'ioredis'
+import { Redis } from 'ioredis'
 import { isInternalAddress } from './internal-address'
-import { assertRedisTarget, hasForbiddenPeer, InternalRedisAddressError } from './redis-target'
+import {
+  assertRedisTarget,
+  createVerifiedConnector,
+  InternalRedisAddressError,
+} from './redis-target'
 
 const mutableEnv = env as { DURABULL_CLOUD?: boolean; DURABULL_ALLOW_INTERNAL_REDIS?: boolean }
 const originalCloud = mutableEnv.DURABULL_CLOUD
@@ -26,6 +32,8 @@ const INTERNAL_URLS = [
   'redis://?host=10.0.0.5',
   'redis://redis.example.com?path=/var/run/redis.sock',
   'redis://redis.example.com?sentinels=10.0.0.5',
+  // Would replace the connector that checks every dial.
+  'redis://redis.example.com?Connector=',
 ]
 
 describe('isInternalAddress', () => {
@@ -38,6 +46,7 @@ describe('isInternalAddress', () => {
       '169.254.169.254',
       '172.16.0.1',
       '172.31.255.255',
+      '192.0.0.8',
       '192.0.2.1',
       '192.168.0.1',
       '198.19.0.1',
@@ -48,6 +57,10 @@ describe('isInternalAddress', () => {
       '::ffff:127.0.0.1',
       '::ffff:7f00:1',
       '64:ff9b::a00:1',
+      '100::1',
+      '2001::1',
+      '2001:db8::1',
+      '3fff::1',
       'fc00::1',
       'fd12:3456::1',
       'fe80::1',
@@ -66,11 +79,14 @@ describe('isInternalAddress', () => {
       '100.128.0.1',
       '172.15.0.1',
       '172.32.0.1',
+      '192.0.1.1',
+      '192.0.78.24',
       '192.167.1.1',
       '198.20.0.1',
       '223.255.255.255',
       '::ffff:8.8.8.8',
       '64:ff9b::808:808',
+      '2001:4860:4860::8888',
       '2606:4700::1111',
     ]) {
       expect([address, isInternalAddress(address)]).toEqual([address, false])
@@ -139,14 +155,116 @@ describe('assertRedisTarget', () => {
     }
     await expect(assertRedisTarget('redis://gone.example.com', fail)).rejects.toThrow('ENOTFOUND')
   })
+})
 
-  it('recognizes a client that ended up at an internal address', () => {
-    const connectedTo = (remoteAddress?: string) => ({ stream: { remoteAddress } }) as Redis
-    expect(hasForbiddenPeer(connectedTo('127.0.0.1'))).toBe(true)
-    expect(hasForbiddenPeer(connectedTo('::ffff:10.0.0.5'))).toBe(true)
-    expect(hasForbiddenPeer(connectedTo('8.8.8.8'))).toBe(false)
-    expect(hasForbiddenPeer(connectedTo(undefined))).toBe(false)
-    mutableEnv.DURABULL_CLOUD = false
-    expect(hasForbiddenPeer(connectedTo('127.0.0.1'))).toBe(false)
+describe('createVerifiedConnector', () => {
+  let server: Server
+  let sockets: Socket[] = []
+  let received = ''
+  let clients: Redis[] = []
+
+  beforeEach(async () => {
+    sockets = []
+    received = ''
+    clients = []
+    server = createServer((socket) => {
+      sockets.push(socket)
+      socket.on('error', () => {})
+      socket.on('data', (data) => {
+        received += data
+        // One reply for each command
+        socket.write('+OK\r\n'.repeat(String(data).match(/\*\d+\r\n/g)?.length ?? 0))
+      })
+    }).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+  })
+
+  afterEach(() => {
+    for (const client of clients) client.disconnect(false)
+    for (const socket of sockets) socket.destroy()
+    server.close()
+  })
+
+  function connectThrough(resolve: () => Promise<string[]>) {
+    const { port } = server.address() as AddressInfo
+    const client = new Redis(`redis://:secret@redis.example.com:${port}`, {
+      lazyConnect: true,
+      enableReadyCheck: false,
+      maxRetriesPerRequest: null,
+      retryStrategy: () => 10,
+      Connector: createVerifiedConnector(resolve),
+    })
+    const errors: Error[] = []
+    client.on('error', (error) => errors.push(error))
+    clients.push(client)
+    return { client, errors }
+  }
+
+  it('dials the addresses it was given and not the name', async () => {
+    const { client } = connectThrough(async () => ['127.0.0.1'])
+    await client.connect()
+    expect(await client.set('a', '1')).toBe('OK')
+    expect(received).toContain('secret')
+
+    const copy = client.duplicate()
+    clients.push(copy)
+    await copy.connect()
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('sends nothing when the address is refused', async () => {
+    const { client } = connectThrough(async () => {
+      throw new InternalRedisAddressError()
+    })
+    await expect(client.connect()).rejects.toBeInstanceOf(InternalRedisAddressError)
+    expect(client.status).toBe('end')
+    expect(sockets).toHaveLength(0)
+  })
+
+  it('checks again before it reconnects, and gives up when the address is refused', async () => {
+    let refused = false
+    const { client, errors } = connectThrough(async () => {
+      if (refused) throw new InternalRedisAddressError()
+      return ['127.0.0.1']
+    })
+    await client.connect()
+    await client.ping()
+    received = ''
+    refused = true
+    const ended = new Promise<void>((resolve) => client.once('end', resolve))
+    sockets[0]?.destroy()
+    await ended
+
+    expect(errors.at(-1)).toBeInstanceOf(InternalRedisAddressError)
+    expect(sockets).toHaveLength(1)
+    expect(received).toBe('')
+  })
+
+  it('keeps trying while the name does not resolve', async () => {
+    let failures = 0
+    const { client, errors } = connectThrough(async () => {
+      if (sockets.length === 1 && failures++ < 3) throw new Error('getaddrinfo EAI_AGAIN')
+      return ['127.0.0.1']
+    })
+    await client.connect()
+    await client.ping()
+    const reconnected = new Promise<void>((resolve) => client.once('ready', resolve))
+    sockets[0]?.destroy()
+    await reconnected
+
+    expect(errors.map(({ message }) => message)).toContain('getaddrinfo EAI_AGAIN')
+    expect(await client.set('a', '1')).toBe('OK')
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('does not connect after it was closed during the lookup', async () => {
+    const { promise: lookup, resolve: answer } = Promise.withResolvers<string[]>()
+    const { client } = connectThrough(() => lookup)
+    const attempt = client.connect().catch((error) => error)
+    client.disconnect(false)
+    answer(['127.0.0.1'])
+    expect(await attempt).toBeInstanceOf(Error)
+    await Bun.sleep(20)
+    expect(sockets).toHaveLength(0)
   })
 })
