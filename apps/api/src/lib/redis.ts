@@ -278,6 +278,22 @@ export function closeRedisConnection(connectionId: string) {
   }
 }
 
+/** Whether a client of this connection is being served right now. */
+export function hasOpenRedisClient(connectionId: string): boolean {
+  for (const cached of redisConnections.values()) {
+    if (cached.connectionId === connectionId && cached.redis.status === 'ready') return true
+  }
+  return false
+}
+
+/** Lets the next caller connect at once instead of waiting for the backoff to pass. */
+export function forgetRedisFailures(connectionId: string) {
+  const prefix = JSON.stringify([connectionId]).slice(0, -1)
+  for (const key of recentRedisConnectionFailures.keys()) {
+    if (key.startsWith(prefix)) recentRedisConnectionFailures.delete(key)
+  }
+}
+
 /** Release queues and clients nobody has used for a while. Runs at most once a minute. */
 function sweepIdleRedis() {
   const now = Date.now()
@@ -379,13 +395,7 @@ async function assertConnectorOnline(
 }
 
 /** Whatever failed before, a connector that just came online deserves a fresh attempt. */
-connectorHub.onOnline((connectionId) => {
-  for (const key of recentRedisConnectionFailures.keys()) {
-    if (key.startsWith(JSON.stringify([connectionId]).slice(0, -1))) {
-      recentRedisConnectionFailures.delete(key)
-    }
-  }
-})
+connectorHub.onOnline(forgetRedisFailures)
 
 /** Key of the shared client, and of the backoff of every client and queue for one connection. */
 function redisFailureKey(

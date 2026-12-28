@@ -60,6 +60,27 @@ When creating/testing a connection URL:
 - In database-managed mode, deleting a default connection promotes another remaining connection.
 - The API permits deleting the last connection. Add another connection to resume queue operations. Deleting a connection removes its Durabull configuration, not its Redis database.
 
+## Unreachable Connections
+
+Durabull Cloud stops polling a connection whose Redis is gone:
+
+1. After a full day without an answer, owners and admins get one email, and the connection shows
+   **Unreachable** with the day it will be suspended.
+2. Seven days after that email, the connection is **Suspended**. Polling, analytics, alert checks, and
+   access from MCP and Slack stop. Its settings, alert rules and history are kept.
+
+If Redis answers at any time before the suspension, the count ends and there is nothing to do. A Redis
+that refuses Durabull's password counts as unreachable, because Durabull cannot connect.
+
+To resume a suspended connection, an owner or admin selects **Reconnect** in Settings → Connections or
+on the connection's pages. It resumes only if Redis answers. Saving another URL or certificate option,
+or disabling and enabling the connection, also resumes it. Durabull does not try a suspended connection by
+itself. It still counts toward the plan's connection limit until you disable or delete it.
+
+Self-hosted Durabull does this only if you set
+[`DURABULL_CONNECTION_SUSPEND_AFTER_DAYS`](/documentation/getting-started/environment-variables).
+Connections from environment variables are never suspended.
+
 ## UI Behavior
 
 Connections are grouped and shown by environment:

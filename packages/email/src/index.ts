@@ -2,6 +2,10 @@ import { env } from '@durabull/env'
 import { render } from '@react-email/components'
 import { getResendClient, isEmailConfigured } from './client'
 import { AlertEmail, type AlertEmailProps } from './templates/alert'
+import {
+  ConnectionUnreachableEmail,
+  type ConnectionUnreachableEmailProps,
+} from './templates/connection-unreachable'
 import { InviteEmail, type InviteEmailProps } from './templates/invite'
 import { WeeklySummaryEmail, type WeeklySummaryEmailProps } from './templates/weekly-summary'
 
@@ -159,13 +163,18 @@ export async function renderWeeklySummaryEmail(props: WeeklySummaryEmailProps) {
  * Without the SDK, because that hides the status of an answer that is not JSON, and a 429 from a
  * proxy means "not sent, try later" while most other errors leave that open.
  */
-export async function sendWeeklySummaryEmail({
-  to,
-  subject,
-  ...props
-}: WeeklySummaryEmailProps & { to: string; subject: string }): Promise<EmailOutcome> {
+async function send(
+  what: string,
+  makeEmail: () => Promise<{
+    to: string | string[]
+    subject: string
+    html: string
+    text: string
+    headers?: Record<string, string>
+  }>
+): Promise<EmailOutcome> {
   try {
-    const { html, text } = await renderWeeklySummaryEmail(props)
+    const email = await makeEmail()
     const response = await fetch(`${process.env.RESEND_BASE_URL || RESEND_API_URL}/emails`, {
       method: 'POST',
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
@@ -174,29 +183,52 @@ export async function sendWeeklySummaryEmail({
         'Content-Type': 'application/json',
         'User-Agent': 'durabull',
       },
-      body: JSON.stringify({
-        from: env.EMAIL_FROM,
-        to,
-        subject,
-        html,
-        text,
-        // Mail programs show their own unsubscribe button and send a POST (RFC 8058).
-        headers: {
-          'List-Unsubscribe': `<${props.unsubscribeUrl}>`,
-          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-        },
-      }),
+      body: JSON.stringify({ from: env.EMAIL_FROM, ...email }),
     })
     if (response.ok) return 'sent'
     const name = await errorName(response)
-    console.error(`[email] The provider refused a weekly summary: ${response.status} ${name}`)
+    console.error(`[email] The provider refused a ${what}: ${response.status} ${name}`)
     if (/quota_exceeded$/.test(name)) return 'quota_exceeded'
     return response.status === 429 ? 'rate_limited' : 'failed'
   } catch (error) {
     const reason = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'error'
-    console.error(`[email] Sending a weekly summary failed: ${reason}`)
+    console.error(`[email] Sending a ${what} failed: ${reason}`)
     return 'failed'
   }
+}
+
+export function sendWeeklySummaryEmail({
+  to,
+  subject,
+  ...props
+}: WeeklySummaryEmailProps & { to: string; subject: string }): Promise<EmailOutcome> {
+  return send('weekly summary', async () => ({
+    to,
+    subject,
+    ...(await renderWeeklySummaryEmail(props)),
+    // Mail programs show their own unsubscribe button and send a POST (RFC 8058).
+    headers: {
+      'List-Unsubscribe': `<${props.unsubscribeUrl}>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    },
+  }))
+}
+
+/** One email to the owners and admins of an organization, about all its connections that are down. */
+export function sendConnectionUnreachableEmail({
+  to,
+  ...props
+}: ConnectionUnreachableEmailProps & { to: string[] }): Promise<EmailOutcome> {
+  const { connections } = props
+  return send('connection warning', async () => ({
+    to,
+    subject:
+      connections.length === 1
+        ? `Durabull cannot reach "${connections[0].name}"`
+        : `Durabull cannot reach ${connections.length} of your connections`,
+    html: await render(ConnectionUnreachableEmail(props)),
+    text: await render(ConnectionUnreachableEmail(props), { plainText: true }),
+  }))
 }
 
 /** The provider's name for an error, or nothing when the answer has none. */
@@ -211,5 +243,6 @@ async function errorName(response: Response): Promise<string> {
 
 // Re-export utilities
 export { isEmailConfigured } from './client'
+export type { ConnectionUnreachableEmailProps } from './templates/connection-unreachable'
 export type { InviteEmailProps } from './templates/invite'
 export type { WeeklySummaryEmailProps } from './templates/weekly-summary'

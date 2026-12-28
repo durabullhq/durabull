@@ -16,6 +16,7 @@ import { assertCapacity, isResourceSuspended } from '../billing/entitlements'
 import { isConnectorEnabled, isConnectorEnabledFor } from '../connector'
 import { connectorHub } from '../connector/hub'
 import { createConnectorSecret } from '../connector/token'
+import { isSuspendedAsUnreachable, UNREACHABLE_MESSAGE } from '../lib/connection-outage-state'
 import { getRedis, RedisUnavailableError } from '../lib/redis'
 import { requireOrganization } from '../middleware/auth'
 import { requireOrgAdmin } from '../middleware/org-role'
@@ -158,6 +159,9 @@ const app = new Hono()
   // Ask Redis for a sign of life through the connector.
   .post('/:id/check', connectionTestRateLimiter, loadConnection, async (c) => {
     const connection = c.get('connectorConnection')
+    if (isSuspendedAsUnreachable(connection)) {
+      return c.json({ ok: false, code: 'connection_unreachable', message: UNREACHABLE_MESSAGE })
+    }
     if (!connection.enabled || (await isResourceSuspended('connection', connection.id))) {
       return c.json({ ok: false, code: 'connection_disabled', message: 'This connection is off.' })
     }

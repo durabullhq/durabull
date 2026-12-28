@@ -8,6 +8,7 @@ import {
   alertEventRepository,
   alertRuleRepository,
   billingRepository,
+  connectionOutageRepository,
   linearIssueResolutionRepository,
   pendingWorkRepository,
   type QuietObservation,
@@ -56,6 +57,13 @@ import { createWorkerNames, readQueueSignals } from './alert-signal-sample'
 import { compactSignals, planAnnouncement, restoreQueueSignals } from './alert-signals'
 import { backgroundFence, mayContinueBackgroundWork, trackBackgroundTask } from './background-tasks'
 import { type RedisConnectionOptions, toRedisConnectionOptions } from './connection-options'
+import { isSuspendedAsUnreachable } from './connection-outage-state'
+import {
+  escalateOutages,
+  noteReached,
+  noteUnreachable,
+  recordObservations,
+} from './connection-outages'
 import { isPageMissing, PagerDutyJobPages } from './pagerduty/pages'
 import {
   isQueueHistoryDue,
@@ -420,16 +428,18 @@ export function stopAlertMonitor(): void {
   isRunning = false
 }
 
-async function loadBillingSuspensions(): Promise<{
+/** What gets no background work: paused by the plan, or its Redis was gone for too long. */
+async function loadSuspensions(): Promise<{
   connections: Set<string>
   rules: Set<string>
 }> {
-  if (!isBillingEnabled()) return { connections: new Set(), rules: new Set() }
-  const [connections, rules] = await Promise.all([
-    billingRepository.allSuspendedIds('connection'),
-    billingRepository.allSuspendedIds('alert_rule'),
+  const billing = isBillingEnabled()
+  const [unreachable, connections, rules] = await Promise.all([
+    connectionOutageRepository.findSuspendedIds(),
+    billing ? billingRepository.allSuspendedIds('connection') : [],
+    billing ? billingRepository.allSuspendedIds('alert_rule') : [],
   ])
-  return { connections, rules }
+  return { connections: new Set([...unreachable, ...connections]), rules: new Set(rules) }
 }
 
 async function runPollCycle(): Promise<void> {
@@ -448,9 +458,9 @@ async function runPollCycle(): Promise<void> {
       collectRedisHealth || collectQueueHistory || filterEnvConnections
         ? redisConnectionRepository.findAllIdsUnsafe()
         : Promise.resolve([]),
-      loadBillingSuspensions(),
+      loadSuspensions(),
     ])
-    // Plan-suspended connections and rules stop polling and evaluation; their
+    // Suspended connections and rules stop polling and evaluation; their
     // configuration is preserved and nothing in the customer's Redis changes.
     const connections = allConnections.filter((id) => !suspended.connections.has(id))
     const activeConnectionIds = new Set(connections)
@@ -489,6 +499,8 @@ async function runPollCycle(): Promise<void> {
         })
       }
     )
+    // Not awaited, so that a slow email provider never delays the next poll.
+    if (await recordObservations()) void trackBackgroundTask(escalateOutages)
   } catch (error) {
     console.error('[alert-monitor] Poll cycle failed:', error)
   } finally {
@@ -664,8 +676,8 @@ async function processConnection(
     // connections across organizations. IDs originate only from persisted rules
     // or the repository's internal active-connection enumeration, never user input.
     const connection = await redisConnectionRepository.findByIdUnsafe(connectionId)
-    // Disabled connections get no background polling or alert evaluation.
-    if (!connection || !connection.enabled) return
+    // Disabled and suspended connections get no background polling or alert evaluation.
+    if (!connection?.enabled || isSuspendedAsUnreachable(connection)) return
     if (options.queueHistory) options.queueHistory.connection = connection
 
     const cursors = await alertCheckCursorRepository.findByConnection(connectionId)
@@ -831,9 +843,13 @@ async function processConnection(
         newestFailure: previous?.newestFailure ?? null,
       }).catch((error) => {
         const reason = describeRefusal(error)
-        if (reason) refusals.add({ queueName, reason, isTotal: true })
+        if (reason) {
+          noteReached(connectionId)
+          refusals.add({ queueName, reason, isTotal: true })
+        }
         throw error
       })
+      noteReached(connectionId)
       if (plan.signals) {
         const open = replayableRules.flatMap(
           (rule) => lastAnnouncements.get(`${rule.id}:${queueName}`) ?? []
@@ -987,6 +1003,7 @@ async function processConnection(
       }
     }
   } catch (error) {
+    noteUnreachable(connectionId, error)
     logMonitorError(`[alert-monitor] Connection ${connectionId} failed:`, error)
   }
 }
@@ -1067,8 +1084,11 @@ async function processRedisHealthRules(
       { cache: options.shareClient === true }
     ).catch((error) => {
       if (options.queueHistory) options.queueHistory.unreachable = true
+      noteUnreachable(connection.id, error)
       throw error
     })
+    // A new client had to be answered to get here. The shared one may have lost its Redis since.
+    if (!options.shareClient) noteReached(connection.id)
     const observationToken = randomUUID()
     if (options.queueHistory) {
       options.queueHistory.redis = redis
@@ -1081,11 +1101,13 @@ async function processRedisHealthRules(
         REDIS_INFO_TIMEOUT_MS,
         `Redis INFO for ${connection.id}`
       )
+      noteReached(connection.id)
     } catch (error) {
       // Any other answer, such as a forbidden INFO, still leaves queues to be sampled.
       if (options.queueHistory && error instanceof TimeoutError) {
         options.queueHistory.unreachable = true
       }
+      if (error instanceof Error && error.name === 'ReplyError') noteReached(connection.id)
       throw error
     } finally {
       // History collection is enabled by default for every connection. A
@@ -1628,10 +1650,10 @@ async function runJobAutoResolveCycle(): Promise<void> {
   jobAutoResolveInProgress = true
 
   try {
-    // Plan-suspended connections are never dialed, here or in the poll cycle.
+    // Suspended connections are never dialed, here or in the poll cycle.
     // They are left out of the query itself, so their events cannot take
     // every slot of the batch.
-    const suspended = await loadBillingSuspensions()
+    const suspended = await loadSuspensions()
     const events = await alertEventRepository.findFiringJobEvents({
       limit: JOB_AUTO_RESOLVE_BATCH_LIMIT,
       excludeConnectionIds: [...suspended.connections],
@@ -1680,7 +1702,7 @@ async function autoResolveCompletedJobEvents(
   events: AlertEvent[]
 ): Promise<AlertEvent[]> {
   const connection = await redisConnectionRepository.findByIdUnsafe(connectionId)
-  if (!connection) return []
+  if (!connection?.enabled || isSuspendedAsUnreachable(connection)) return []
 
   const resolved: AlertEvent[] = []
   const existing = new Map<string, boolean>()

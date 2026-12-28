@@ -137,12 +137,13 @@ contains only queue depth counters and does not include product event properties
 - `PATCH /api/connections/:id`
 - `DELETE /api/connections/:id`
 - `POST /api/connections/test`
+- `POST /api/connections/:id/reconnect` (tries a [suspended connection](/documentation/getting-started/connection-management#unreachable-connections) and resumes it if Redis answers)
 
 When `DURABULL_ENV_CONNECTIONS=true`, create/update/delete routes return `403`. The test route is
 still available. Connection payloads support `name`, `url`, `environment`, `isDefault`, `prefix`,
 and `allowSelfSignedCerts`; set `prefix` to match the BullMQ application (default `bull`).
 
-Creating, updating, deleting and testing connections requires the owner or admin role. Other members
+Creating, updating, deleting, testing and reconnecting connections requires the owner or admin role. Other members
 receive `403` with `"code": "org_admin_required"`. `GET /api/connections` returns `canManage`, which
 tells whether the caller has that role, and `canOperate`, which is `false` for viewers.
 `GET /api/connections/:id` returns `url: null` to members and viewers.

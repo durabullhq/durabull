@@ -6,6 +6,7 @@ import {
   setCanManageOrganization,
   setConnectorFixture,
   setFixtureState,
+  setOutageFixture,
   setSlackFixture,
   setUpdateAvailable,
   setViewer,
@@ -33,6 +34,7 @@ const preview: Preview = {
       setCanManageOrganization(parameters.canManageOrganization ?? true)
       setViewer(parameters.viewer === true)
       setSlackFixture(parameters.slackFixture ?? 'connected')
+      setOutageFixture(parameters.outageFixture ?? 'off')
       setConnectorFixture(parameters.connectorFixture ?? 'off')
       setSignedIn(parameters.signedIn !== false)
       setDesktop(parameters.desktop === true)
@@ -43,7 +45,7 @@ const preview: Preview = {
     controlledStory,
     (Story, context) => (
       <CatalogProvider
-        key={`${context.id}-${context.parameters.fixtureState ?? 'ready'}-${context.parameters.slackFixture ?? 'connected'}-${context.parameters.connectorFixture ?? 'off'}`}
+        key={`${context.id}-${context.parameters.fixtureState ?? 'ready'}-${context.parameters.slackFixture ?? 'connected'}-${context.parameters.connectorFixture ?? 'off'}-${context.parameters.outageFixture ?? 'off'}`}
         theme={context.globals.theme === 'dark' ? 'dark' : 'light'}
       >
         {context.title.startsWith('Marketing/') ? (

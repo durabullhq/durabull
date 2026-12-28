@@ -69,6 +69,11 @@ export type BillingScenarioFixture =
   | 'free-at-limit'
   | 'disabled'
   | 'free-with-room'
+/** Whether the Redis of the staging connection is gone. */
+let outageFixture: 'off' | 'soon' | 'suspended' = 'off'
+export function setOutageFixture(value: typeof outageFixture) {
+  outageFixture = value
+}
 let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
   billingScenario = value
@@ -343,6 +348,14 @@ function readFixture(path: string, url: URL): unknown {
                   ? 'connector'
                   : undefined,
               suspended: billingScenario === 'paused' && connection.id === 'demo-staging',
+              unreachable:
+                outageFixture !== 'off' && connection.id === 'demo-staging'
+                  ? {
+                      since: '2026-12-01T12:00:00Z',
+                      suspendsAt: outageFixture === 'soon' ? '2026-12-09T12:00:00Z' : null,
+                      suspendedAt: outageFixture === 'suspended' ? '2026-12-09T12:00:00Z' : null,
+                    }
+                  : null,
             })),
     }
   if (path.startsWith('/connectors/')) return { connector: connectorStatus() }

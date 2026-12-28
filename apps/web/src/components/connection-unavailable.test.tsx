@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ConnectionUnavailable } from '@/components/connection-unavailable'
 import { setTestEntitlement } from '@/test/entitlement'
@@ -8,6 +8,9 @@ vi.mock('@tanstack/react-router', () => ({
     <a href={to}>{children}</a>
   ),
 }))
+
+const reconnect = vi.hoisted(() => ({ mutate: vi.fn(), isPending: false }))
+vi.mock('@/hooks/use-connections', () => ({ useReconnectConnection: () => reconnect }))
 
 const PROPS = {
   orgSlug: 'acme',
@@ -88,5 +91,51 @@ describe('ConnectionUnavailable', () => {
       '/$orgSlug/settings/connections'
     )
     expect(screen.queryByRole('link', { name: 'Restore or upgrade' })).not.toBeInTheDocument()
+  })
+
+  it('says that a connection is suspended, and lets only owners and admins reconnect it', () => {
+    setTestEntitlement({ plan: 'free' })
+    const outage = {
+      since: '2026-12-01T12:00:00Z',
+      suspendsAt: null,
+      suspendedAt: '2026-12-09T12:00:00Z',
+    }
+    const { rerender } = render(
+      <ConnectionUnavailable {...PROPS} reason="unreachable" outage={outage} showRulesLink />
+    )
+    expect(screen.getByText('Production is suspended')).toBeInTheDocument()
+    expect(screen.getByText(/could not be reached since December 1/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect Production' }))
+    expect(reconnect.mutate).toHaveBeenCalledWith('c1', expect.anything())
+
+    rerender(
+      <ConnectionUnavailable
+        {...PROPS}
+        canManageConnection={false}
+        reason="unreachable"
+        outage={outage}
+        showRulesLink
+      />
+    )
+    expect(screen.getByText(/Ask an organization owner or admin to reconnect/)).toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('tells the day of the suspension before it happens', () => {
+    setTestEntitlement({ plan: 'free' })
+    render(
+      <ConnectionUnavailable
+        {...PROPS}
+        reason="unreachable"
+        outage={{
+          since: '2026-12-01T12:00:00Z',
+          suspendsAt: '2026-12-09T12:00:00Z',
+          suspendedAt: null,
+        }}
+        showRulesLink={false}
+      />
+    )
+    expect(screen.getByText('Production cannot be reached')).toBeInTheDocument()
+    expect(screen.getByText(/suspends this connection on December 9/)).toBeInTheDocument()
   })
 })

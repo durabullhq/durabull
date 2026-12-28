@@ -68,6 +68,7 @@ const SETTLED_ERROR_CODES = new Set([
   'not_a_member',
   'connection_suspended',
   'connection_disabled',
+  'connection_unreachable',
   'feature_not_entitled',
   'plan_limit_reached',
   'plan_limit_unspecified',

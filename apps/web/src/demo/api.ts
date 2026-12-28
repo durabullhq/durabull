@@ -1235,6 +1235,7 @@ export function createDemoApi(clock: () => number = Date.now) {
           ...connection,
           enabled: true,
           suspended: false,
+          unreachable: null,
         })),
         canManage: true,
         canOperate: true,

@@ -82,8 +82,8 @@ function mayReceive(weekStart: Date): SQL {
     )`
 }
 
-/** Alias `c`: enabled and not paused by the plan. */
-const isMonitored = sql`c.enabled AND NOT EXISTS (
+/** Alias `c`: enabled, not suspended as unreachable and not paused by the plan. */
+const isMonitored = sql`c.enabled AND c.unreachable_suspended_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM ${billingResourceSuspension} s
   WHERE s.resource_kind = 'connection' AND s.resource_id = c.id::text
 )`

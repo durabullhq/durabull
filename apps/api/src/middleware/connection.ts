@@ -5,6 +5,7 @@ import { createMiddleware } from 'hono/factory'
 import { getBillingUrl } from '../billing/config'
 import { isResourceSuspended } from '../billing/entitlements'
 import { getAuthlessContext, isAuthlessMode } from '../lib/authless'
+import { isSuspendedAsUnreachable, UNREACHABLE_MESSAGE } from '../lib/connection-outage-state'
 import { resolveActiveOrganization } from './auth'
 
 // Extend Hono's context to include the connection info
@@ -180,14 +181,16 @@ export function createConnectionMiddleware(auth?: Auth) {
       )
     }
 
-    // Disabled and plan-suspended connections reject operational access.
-    // Neither state touches the customer's Redis data. Listing the
+    // Disabled, unreachable and plan-suspended connections reject operational access.
+    // No such state touches the customer's Redis data. Listing the
     // connection's alert rules, turning one off and deleting one stay
     // possible: they need no Redis access, and a connection cannot be deleted
     // while it still has rules. The request body is only read in that case.
     const disabled = !connection.enabled
-    const suspended = !disabled && (await isResourceSuspended('connection', connection.id))
-    if (disabled || suspended) {
+    const unreachable = !disabled && isSuspendedAsUnreachable(connection)
+    const suspended =
+      !disabled && !unreachable && (await isResourceSuspended('connection', connection.id))
+    if (disabled || unreachable || suspended) {
       const housekeeping = isAlertRuleHousekeeping(
         c.req.method,
         c.req.path,
@@ -199,6 +202,16 @@ export function createConnectionMiddleware(auth?: Auth) {
             error: 'Connection disabled',
             code: 'connection_disabled',
             message: 'This connection is disabled. Enable it in Settings → Connections to use it.',
+          },
+          409
+        )
+      }
+      if (!housekeeping && unreachable) {
+        return c.json(
+          {
+            error: 'Connection suspended',
+            code: 'connection_unreachable',
+            message: UNREACHABLE_MESSAGE,
           },
           409
         )

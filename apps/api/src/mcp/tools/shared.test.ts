@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
-import { mcpPolicyRepository, redisConnectionRepository } from '@durabull/dal'
+import { mcpPolicyRepository, NO_OUTAGE, redisConnectionRepository } from '@durabull/dal'
 import { resolveConnectionForPrincipal } from '../connections/resolve-connection'
 
 const canDelegatedUserAccessConnection = mock(async () => true)
@@ -28,6 +28,7 @@ describe('resolveConnectionForPrincipal', () => {
       prefix: 'queues',
       allowSelfSignedCerts: false,
       enabled: true,
+      ...NO_OUTAGE,
       isDefault: false,
       createdAt: new Date(0),
       updatedAt: new Date(0),

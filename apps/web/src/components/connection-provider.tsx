@@ -87,7 +87,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     }
 
     // Without an explicit choice, never land on a connection that cannot be
-    // used: one the plan has paused, or one that is disabled.
+    // used: one the plan has paused, or one that is disabled or suspended.
     const usable = connections.filter(isUsableConnection)
     const candidates = usable.length > 0 ? usable : connections
 

@@ -12,6 +12,7 @@ import {
   alertRuleRepository,
   closeDb,
   getDb,
+  NO_OUTAGE,
   organization,
   queueHistoryRepository,
   queueHistorySource,
@@ -104,6 +105,7 @@ function createConnection(): RedisConnection {
     prefix: 'bull',
     allowSelfSignedCerts: false,
     enabled: true,
+    ...NO_OUTAGE,
     createdAt: now,
     updatedAt: now,
   }

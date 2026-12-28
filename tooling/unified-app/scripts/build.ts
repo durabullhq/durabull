@@ -75,7 +75,7 @@ await Bun.write(
 // so new ones must stay below the deferred one, and shipping one means reviewing it and raising the
 // ceiling. Those dated after 20261118120000 may be merged in any order among themselves:
 // packages/dal/src/db/late-migrations.ts applies what Drizzle skips.
-const ceiling = '20261122120000_redis_connector'
+const ceiling = '20261123120000_connection_outage'
 const reviewedAndDeferred = new Set(['20261124120000_remove_beta_transition'])
 const migrations = resolve(root, 'packages/dal/src/db/migrations')
 const compatible = resolve(staging, 'migrations')
