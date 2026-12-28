@@ -178,6 +178,22 @@ function toRedisUnavailableError(
   )
 }
 
+function furtherClientsKey(connectionId: string): string {
+  return `${connectionId}:further-clients`
+}
+
+/**
+ * What failed for the log: the connection, or only further clients of a Redis that still serves
+ * another one, for example because it has as many as it allows.
+ */
+function outageKey(connectionId: string, redis?: Redis): string {
+  for (const cached of redisConnections.values()) {
+    if (cached.connectionId !== connectionId || cached.redis === redis) continue
+    if (cached.redis.status === 'ready') return furtherClientsKey(connectionId)
+  }
+  return connectionId
+}
+
 function describeConnection(connectionId: string, connectionName: string | undefined): string {
   return connectionName ? `${connectionName}, ${connectionId}` : connectionId
 }
@@ -253,6 +269,7 @@ function handleRedisClientEnd(connectionKey: string, redis: Redis) {
 export function closeRedisConnection(connectionId: string) {
   connectorHub.revoke(connectionId)
   redisOutages.forget(connectionId)
+  redisOutages.forget(furtherClientsKey(connectionId))
   queueOutages.forget(connectionId)
   for (const [connectionKey, cached] of redisConnections) {
     if (cached.connectionId !== connectionId) continue
@@ -462,9 +479,8 @@ function buildRedisClient(
     const permanent = isPermanentRedisConnectionError(message)
     const previous = redisErrorCauses.get(redis)
     const generic = /^connection is closed/i.test(message)
-    if (!generic || !redisOutages.isDown(connectionId)) {
-      redisOutages.failed(connectionId, label, message)
-    }
+    const failed = outageKey(connectionId, redis)
+    if (!generic || !redisOutages.isDown(failed)) redisOutages.failed(failed, label, message)
     if (permanent || !previous || !(generic || isPermanentRedisConnectionError(previous))) {
       redisErrorCauses.set(redis, message)
     }
@@ -485,7 +501,11 @@ function buildRedisClient(
     }
   })
 
-  redis.on('ready', () => redisOutages.recovered(connectionId, label))
+  redis.on('ready', () => {
+    // Whoever got this client, a further one was accepted.
+    redisOutages.recovered(connectionId, label)
+    redisOutages.recovered(furtherClientsKey(connectionId), label)
+  })
   redis.on('end', () => handleRedisClientEnd(cacheKey, redis))
 
   return redis
@@ -567,7 +587,7 @@ export async function getRedis(
         : error instanceof InternalRedisAddressError
           ? error
           : undefined
-      redisOutages.failed(connectionId, label, message)
+      redisOutages.failed(outageKey(connectionId, redis), label, message)
       recordRedisConnectionFailure(sharedCacheKey, message, cause)
       if (redis) disconnectRedisClient(redis)
       throw toRedisUnavailableError(connectionId, connectionName, message, cause)

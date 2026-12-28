@@ -600,6 +600,36 @@ describe('redis connection failure backoff', () => {
       ])
     })
 
+    it('keeps a Redis that refuses further clients apart from one that is down', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      const url = 'redis://full.example.com:6379'
+      const start = Date.now()
+      await getRedis('conn-full', url, 'Full')
+      lines.length = 0
+
+      connectErrors = ['ERR max number of clients reached']
+      for (let index = 0; index < 60; index++) {
+        setSystemTime(new Date(start + index * minute))
+        await getRedis('conn-full', url, 'Full', undefined, { cache: false }).catch(() => {})
+        await getRedis('conn-full', url, 'Full')
+      }
+      expect(lines.splice(0)).toEqual([
+        '❌ Redis unavailable (Full, conn-full): ERR max number of clients reached',
+      ])
+
+      // The shared client still works, so trouble with its queues is news of its own.
+      queueStartError = "NOPERM this user has no permissions to run the 'info' command"
+      setSystemTime(new Date(start + 65 * minute))
+      await getQueue('conn-full', url, 'email')
+      await flushPromises()
+      expect(lines.splice(0)).toEqual([`❌ Queues unavailable (conn-full): ${queueStartError}`])
+
+      connectErrors = []
+      setSystemTime(new Date(start + 180 * minute))
+      await getRedis('conn-full', url, 'Full', undefined, { cache: false })
+      expect(lines).toEqual(['✅ Redis available again (Full, conn-full) after 3 h'])
+    })
+
     it('reports a server that hangs up without an error, but not a client that was closed', async () => {
       const { closeRedisConnection, getRedis } = await importWithResolver()
       const url = 'redis://hangs-up.example.com:6379'
