@@ -1,10 +1,12 @@
 'use client'
 
+import { AnalyticsEvents, AnalyticsProperties } from '@durabull/analytics/events'
 import { FlaskConical } from 'lucide-react'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { DEMO_PATH } from '@/lib/demo'
 import { MarketingLink as Link } from '@/marketing/components/link'
 import { WEB_APP_URL } from '@/marketing/lib/config'
+import { captureOnSite } from '@/marketing/lib/site-analytics'
 import { loadSiteConfig } from '@/marketing/lib/site-config'
 
 const DOUBLE_CLICK_MS = 3_000
@@ -15,6 +17,12 @@ const label = (
     Try the demo
   </>
 )
+
+const recordOpened = (kind: 'live' | 'browser') =>
+  captureOnSite(AnalyticsEvents.DEMO_OPENED, {
+    [AnalyticsProperties.DEMO_KIND]: kind,
+    [AnalyticsProperties.DEMO_PLACEMENT]: 'hero',
+  })
 
 /**
  * Opens a live demo account where the server offers them, and the demo that runs in the browser
@@ -29,13 +37,21 @@ export function TryDemo({ className }: { className?: string }) {
   // The second click of two would open a second account, and nobody would ever use the first.
   const submittedAt = useRef(Number.NEGATIVE_INFINITY)
   const submitOnce = (event: FormEvent) => {
-    if (event.timeStamp - submittedAt.current < DOUBLE_CLICK_MS) event.preventDefault()
-    else submittedAt.current = event.timeStamp
+    if (event.timeStamp - submittedAt.current < DOUBLE_CLICK_MS) {
+      event.preventDefault()
+      return
+    }
+    submittedAt.current = event.timeStamp
+    recordOpened('live')
   }
 
   if (!liveDemoUrl) {
     return (
-      <Link href={`${WEB_APP_URL}${DEMO_PATH}`} className={className}>
+      <Link
+        href={`${WEB_APP_URL}${DEMO_PATH}`}
+        className={className}
+        onClick={() => recordOpened('browser')}
+      >
         {label}
       </Link>
     )

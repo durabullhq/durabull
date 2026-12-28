@@ -18,7 +18,10 @@ describe('DemoLink', () => {
     expect(link).toHaveAttribute('href', '/~demo?org=acme')
     link.addEventListener('click', (event) => event.preventDefault())
     link.click()
-    expect(trackEvent).toHaveBeenCalledWith('demo_opened', { surface: 'onboarding' })
+    expect(trackEvent).toHaveBeenCalledWith('demo_opened', {
+      surface: 'onboarding',
+      demo_kind: 'browser',
+    })
   })
 
   it.each([

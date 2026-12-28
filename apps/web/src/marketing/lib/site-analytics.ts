@@ -29,6 +29,11 @@ export const posthogReady = new Promise<void>((resolve) => {
   markPosthogReady = resolve
 })
 
+/** Never holds up a link: a click before PostHog has started is sent as soon as it has. */
+export function captureOnSite(event: string, properties: Record<string, string>): void {
+  posthogReady.then(() => posthog.capture(event, properties)).catch(() => {})
+}
+
 /** Starts the analytics that the server is configured for, if any. */
 export async function startSiteAnalytics(hostname = window.location.hostname): Promise<void> {
   // Previews and copies of the site must not count as visits to it.

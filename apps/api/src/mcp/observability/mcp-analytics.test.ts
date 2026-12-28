@@ -9,7 +9,9 @@ import { env } from '@durabull/env'
 
 const captureMcpAnalyticsServerEvent = mock(async () => {})
 
+const actualAnalyticsServer = await import('@durabull/analytics/server')
 mock.module('@durabull/analytics/server', () => ({
+  ...actualAnalyticsServer,
   captureMcpAnalyticsServerEvent,
   hashMcpAnalyticsSessionId: (value: string) => `session-${value}`,
   shouldDedupeIdentifiedPosthogEvents: () => false,

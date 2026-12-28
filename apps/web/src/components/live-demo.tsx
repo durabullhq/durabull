@@ -1,7 +1,9 @@
+import { trackEvent } from '@durabull/analytics/browser'
+import { AnalyticsEvents, AnalyticsProperties } from '@durabull/analytics/events'
 import { useMutation } from '@tanstack/react-query'
 import { Navigate, useLocation } from '@tanstack/react-router'
 import { ArrowRight, Bot, FlaskConical, Loader2, type LucideIcon, RotateCcw } from 'lucide-react'
-import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
+import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/settings/settings-layout'
 import { Button } from '@/components/ui/button'
@@ -30,7 +32,27 @@ const KEEP_EVERY_MS = 60_000
 const isAccountPage = (pathname: string) =>
   /^\/(login|signup|auth-error|consent|setup-organization|invite|slack)(\/|$)/.test(pathname)
 
-const signUpHref = (demo: LiveDemoConfig) => `${demo.appUrl ?? ''}/signup`
+/** Whether the demo leads to signups is what decides about keeping it. */
+function SignUpLink({
+  demo,
+  placement,
+  ...props
+}: ComponentProps<'a'> & {
+  demo: LiveDemoConfig
+  placement: 'banner' | 'start' | 'ended'
+}) {
+  return (
+    <a
+      {...props}
+      href={`${demo.appUrl ?? ''}/signup`}
+      onClick={() =>
+        trackEvent(AnalyticsEvents.DEMO_SIGNUP_CLICKED, {
+          [AnalyticsProperties.DEMO_PLACEMENT]: placement,
+        })
+      }
+    />
+  )
+}
 
 /** Around the whole dashboard on the demo's hostname, and nowhere else. */
 export function LiveDemo({ demo, children }: { demo: LiveDemoConfig; children: ReactNode }) {
@@ -91,7 +113,9 @@ export function LiveDemoStart({ demo, ended }: { demo: LiveDemoConfig; ended: bo
               {ended ? 'Start a new demo' : 'Start the demo'}
             </Button>
             <Button asChild variant="outline">
-              <a href={signUpHref(demo)}>Create a free account</a>
+              <SignUpLink demo={demo} placement={ended ? 'ended' : 'start'}>
+                Create a free account
+              </SignUpLink>
             </Button>
           </>
         }
@@ -137,10 +161,10 @@ export function LiveDemoBanner({ demo }: { demo: LiveDemoConfig }) {
       />
       <BannerButton icon={RotateCcw} label="Start over" onClick={() => setIsConfirmOpen(true)} />
       <Button asChild size="xs">
-        <a href={signUpHref(demo)}>
+        <SignUpLink demo={demo} placement="banner">
           Create a free account
           <ArrowRight className="h-3.5 w-3.5" aria-hidden />
-        </a>
+        </SignUpLink>
       </Button>
       <LiveDemoAgentDialog
         open={isAgentOpen}
@@ -278,7 +302,8 @@ export function LiveDemoAgentDialog({
 
 function Snippet({ label, value }: { label: string; value: string }) {
   return (
-    <div className="space-y-1.5">
+    // Holds the token, which has no place in a recording of the page.
+    <div className="ph-no-capture space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="eyebrow">{label}</span>
         <CopyButton value={value} label={label} />

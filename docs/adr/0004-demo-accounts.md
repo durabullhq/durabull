@@ -30,7 +30,8 @@ container with 0.5 CPU and 512 MB, and it stays the only thing that is deployed.
    every MCP tool. What is added later stays closed until somebody adds it there. Billing, invitations and secrets are
    not on it. Members, connections, destinations and integrations can be read, not changed.
 5. **Nothing leaves the server.** Alert emails and webhooks of demo accounts are recorded as simulated and never sent.
-   Demo accounts are left out of billing, the weekly email and analytics.
+   Demo accounts are left out of billing, the weekly email and the numbers about customers. Visits are counted
+   apart from those, under the anonymous id the visitor has on the public site (`docs/demo-analytics.md`).
 6. **Customers come first.** Four requests of all visits together are answered at a time; the others wait. The alert
    monitor polls demo accounts after the customers and apart from them, one queue at a time. Where work of all
    organizations waits in one line (alerts to send, incidents and issues to close, rules to delete), that of customers

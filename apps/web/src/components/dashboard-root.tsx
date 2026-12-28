@@ -1,4 +1,4 @@
-import { configureDurabullTelemetry } from '@durabull/analytics/browser'
+import { configureDurabullTelemetry, toDemoEvent } from '@durabull/analytics/browser'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { PostHogProvider } from 'posthog-js/react'
@@ -92,6 +92,7 @@ export function DashboardRoot() {
         persistence: 'localStorage+cookie',
         cross_subdomain_cookie: true,
         debug: config.environment === 'development',
+        ...(config.demo ? { before_send: toDemoEvent } : {}),
         loaded: (posthog) => {
           try {
             posthog.register(telemetryRuntimeContext)

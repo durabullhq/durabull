@@ -1,3 +1,5 @@
+import { AnalyticsEvents, AnalyticsProperties } from '@durabull/analytics/events'
+import { captureUserServerEvent } from '@durabull/analytics/server'
 import { createAuth } from '@durabull/auth'
 import { createInvitationEmailSender, isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
@@ -21,6 +23,13 @@ export async function getAuth() {
       trustedOrigins: ['http://localhost:3000', 'http://localhost:3001', env.APP_BASE_URL],
       sendInvitationEmail,
       organizationPolicy: createBillingOrganizationPolicy(),
+      onUserCreated: ({ id, authMethod }) => {
+        void captureUserServerEvent({
+          event: AnalyticsEvents.USER_CREATED,
+          userId: id,
+          properties: authMethod ? { [AnalyticsProperties.AUTH_METHOD]: authMethod } : {},
+        }).catch((error) => console.warn('[auth] Could not record a signup:', String(error)))
+      },
     })
   }
   return authInstance

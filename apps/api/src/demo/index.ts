@@ -1,5 +1,6 @@
 import { onServerShutdown } from '../lib/background-tasks'
 import { DemoAccounts } from './accounts'
+import { demoAnalyticsSent } from './analytics'
 import type { DemoConfig } from './config'
 import { createDemoGate } from './gate'
 import { DemoKvStore, findKvBinary } from './kv-store'
@@ -26,7 +27,10 @@ export async function startDemo(config: DemoConfig) {
     // Visitors get the demo in their browser, and customers notice nothing.
     console.error('[demo] Demo accounts are off:', error instanceof Error ? error.message : error)
   }
-  onServerShutdown(() => accounts.stop())
+  onServerShutdown(async () => {
+    await accounts.stop()
+    await demoAnalyticsSent()
+  })
 
   return {
     accounts,

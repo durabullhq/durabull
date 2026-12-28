@@ -42,6 +42,36 @@ function lastFetchBody(fetchMock: ReturnType<typeof mock>) {
   }
 }
 
+const visitor = {
+  id: 'durabull-demo-user-abc-visitor',
+  email: 'visitor@demo-abc.invalid',
+  name: 'Demo visitor',
+}
+
+describe('a borrowed demo account', () => {
+  beforeEach(() => {
+    setGlobal('window', {})
+    for (const spy of [captureMock, groupMock, identifyMock, resetMock]) spy.mockClear()
+  })
+  afterEach(() => setGlobal('window', originalWindow))
+
+  it('never replaces the id with which the visitor came, not even when they leave', () => {
+    analytics.identifyUser(visitor)
+    analytics.identifyOrganization({ id: 'durabull-demo-org-abc', name: 'Shop', slug: 'demo-abc' })
+    analytics.resetIdentity()
+    expect(identifyMock).not.toHaveBeenCalled()
+    expect(groupMock).not.toHaveBeenCalled()
+    expect(resetMock).not.toHaveBeenCalled()
+  })
+
+  it('does not change what happens for a customer', () => {
+    analytics.identifyUser({ ...visitor, id: 'user_1' })
+    expect(identifyMock).toHaveBeenCalledTimes(1)
+    analytics.resetIdentity()
+    expect(resetMock).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('analytics client telemetry fanout', () => {
   let fetchMock: ReturnType<typeof mock>
 

@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LiveDemo, LiveDemoBanner } from './live-demo'
 
 const mocks = vi.hoisted(() => ({
+  trackEvent: vi.fn(),
   auth: { isAuthenticated: true, isLoading: false },
   location: { pathname: '/shop', searchStr: '' },
   openLiveDemo: vi.fn(),
   keepLiveDemo: vi.fn(),
   connectLiveDemoAgent: vi.fn(),
 }))
+vi.mock('@durabull/analytics/browser', () => ({ trackEvent: mocks.trackEvent }))
 vi.mock('@/hooks/use-auth', () => ({ useAuth: () => mocks.auth }))
 vi.mock('@tanstack/react-router', () => ({
   useLocation: () => mocks.location,
@@ -87,6 +89,36 @@ describe('LiveDemo', () => {
   })
 })
 
+describe('signing up from the demo', () => {
+  const signUp = (where: string) => {
+    const link = screen.getByRole('link', { name: 'Create a free account' })
+    expect(link).toHaveAttribute('href', 'https://app.example.com/signup')
+    link.addEventListener('click', (event) => event.preventDefault())
+    fireEvent.click(link)
+    expect(mocks.trackEvent).toHaveBeenCalledExactlyOnceWith('demo_signup_clicked', {
+      demo_placement: where,
+    })
+  }
+
+  it('is recorded with the place it was clicked in', () => {
+    const { unmount } = show(<LiveDemo demo={demo()}>Queues</LiveDemo>)
+    signUp('banner')
+    unmount()
+
+    mocks.trackEvent.mockClear()
+    mocks.auth = { isAuthenticated: false, isLoading: false }
+    show(<LiveDemo demo={demo()}>Queues</LiveDemo>)
+    signUp('ended')
+  })
+
+  it('is told apart for somebody who has not started a demo', () => {
+    mocks.auth = { isAuthenticated: false, isLoading: false }
+    mocks.location = { pathname: '/', searchStr: '' }
+    show(<LiveDemo demo={demo()}>Queues</LiveDemo>)
+    signUp('start')
+  })
+})
+
 describe('LiveDemoBanner', () => {
   it('says that somebody is there at most once a minute, and only when they are', () => {
     vi.useFakeTimers()
@@ -129,6 +161,9 @@ describe('LiveDemoBanner', () => {
     expect(mocks.connectLiveDemoAgent).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Connect your agent' }))
     expect(await screen.findByText('https://demo.example.com/mcp')).toBeInTheDocument()
-    expect(screen.getByText('Authorization: Bearer demo-token')).toBeInTheDocument()
+    // PostHog leaves out everything below this class when it records a page.
+    expect(
+      screen.getByText('Authorization: Bearer demo-token').closest('.ph-no-capture')
+    ).toBeTruthy()
   })
 })

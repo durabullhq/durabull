@@ -1,5 +1,5 @@
 import { trackEvent } from '@durabull/analytics/browser'
-import { AnalyticsEvents } from '@durabull/analytics/events'
+import { AnalyticsEvents, AnalyticsProperties } from '@durabull/analytics/events'
 import { FlaskConical } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAppMode } from '@/hooks/use-app-mode'
@@ -22,7 +22,12 @@ export function DemoLink({ orgSlug, surface }: DemoLinkProps) {
       {/* A plain link: the demo is its own page load. */}
       <a
         href={demoHref(orgSlug)}
-        onClick={() => trackEvent(AnalyticsEvents.DEMO_OPENED, { surface })}
+        onClick={() =>
+          trackEvent(AnalyticsEvents.DEMO_OPENED, {
+            surface,
+            [AnalyticsProperties.DEMO_KIND]: 'browser',
+          })
+        }
       >
         <FlaskConical className="h-4 w-4" aria-hidden />
         Look around with demo data

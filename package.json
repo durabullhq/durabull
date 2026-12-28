@@ -53,6 +53,7 @@
     "mcp:app": "bun run --cwd packages/mcp build:app",
     "mcp:plugin": "bun tooling/scripts/build-mcp-plugin.ts",
     "slack:manifest": "bun tooling/scripts/slack-manifest.ts",
+    "posthog:demo-dashboard": "bun tooling/scripts/posthog-demo-dashboard.ts",
     "mcp:check": "bun run --cwd packages/mcp check:app && bun tooling/scripts/build-mcp-plugin.ts --check && bun test packages/mcp tooling/scripts/build-mcp-plugin.test.ts && bun test --preload ./apps/api/src/test-preload.ts apps/api/src/mcp apps/api/src/middleware/rate-limit.test.ts apps/api/src/middleware/token-bucket.test.ts",
     "storybook": "turbo dev --filter=@durabull/storybook",
     "build:storybook": "turbo build --filter=@durabull/storybook",

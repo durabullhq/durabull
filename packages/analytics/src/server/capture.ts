@@ -411,6 +411,54 @@ export async function captureMcpAnalyticsServerEvent(input: {
   }
 }
 
+/**
+ * An event of somebody who is not signed in, for the project that the public site uses as well.
+ *
+ * It never makes them a PostHog person: that happens when they sign up, and then includes what they
+ * did before. It also leaves out `deployment`, which stands for customers in the insights.
+ */
+export async function captureVisitorServerEvent(input: {
+  event: string
+  properties: Record<string, unknown>
+  distinctId: string
+}): Promise<void> {
+  const options = getOptions()
+  const config = options?.enabled ? getIdentifiedPosthogConfig(options) : null
+  if (!config) return
+
+  const validated = validateTelemetryPayload(input.event, input.properties)
+  if (!validated.ok) throw new Error(`Visitor analytics validation failed: ${validated.error}`)
+
+  const accepted = await sendPosthogBatch(
+    config,
+    [
+      buildIdentifiedCapture({
+        event: validated.event,
+        properties: validated.properties,
+        distinctId: input.distinctId,
+        hmacSecret: null,
+        processPersonProfile: false,
+      }),
+    ],
+    { mergeRuntime: false }
+  )
+  if (!accepted) throw new Error('Visitor analytics upstream rejected event')
+}
+
+/** Something a user did, as the person the browser identifies them as. */
+export async function captureUserServerEvent(input: {
+  event: string
+  userId: string
+  properties?: Record<string, unknown>
+}): Promise<void> {
+  await captureMcpAnalyticsServerEvent({
+    event: input.event,
+    properties: input.properties ?? {},
+    includeAnonymous: false,
+    identifiedDistinctId: input.userId,
+  })
+}
+
 export interface TelemetryCollectEventInput {
   event: string
   properties: Record<string, unknown>

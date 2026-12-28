@@ -5,6 +5,7 @@ import { addressKey } from '../connector/gateway'
 import { trustedClientIp } from '../middleware/rate-limit'
 import { TokenBucketStore } from '../middleware/token-bucket'
 import type { DemoAccounts, DemoVisit } from './accounts'
+import { type DemoEntry, readOpening, recordVisitRefused } from './analytics'
 import { demoCookieName, NO_VISIT, RESTRICTED } from './answers'
 import type { DemoConfig } from './config'
 import { demoSession, isDemoRequest } from './visitor'
@@ -42,12 +43,16 @@ export function createDemoRoutes(accounts: DemoAccounts, config: DemoConfig) {
   const startOrigins = allowedStartOrigins(config)
   const browserDemo = new URL(BROWSER_DEMO_PATH, env.APP_BASE_URL ?? config.origin).toString()
 
-  const open = async (c: Context): Promise<DemoVisit | null> => {
+  const open = async (c: Context, entry: DemoEntry): Promise<DemoVisit | null> => {
+    const opening = readOpening(c, entry)
     const address = trustedClientIp((name) => c.req.header(name))
     // One household has more IPv6 addresses than there are demo accounts.
     const client = address && addressKey(address)
-    if (client && !starts.take(client, STARTS).allowed) return null
-    const opened = await accounts.open(client)
+    if (client && !starts.take(client, STARTS).allowed) {
+      recordVisitRefused(opening, 'too_often', accounts.active)
+      return null
+    }
+    const opened = await accounts.open(client, opening)
     if (!opened) return null
     saveToken(c, config, opened.token, opened.visit)
     return opened.visit
@@ -75,14 +80,14 @@ export function createDemoRoutes(accounts: DemoAccounts, config: DemoConfig) {
       })
       // A form of the public site leads here, so the answer is a page and not data.
       .post('/start', async (c) => {
-        const visit = c.get('demoVisit') ?? (await open(c))
+        const visit = c.get('demoVisit') ?? (await open(c, 'site'))
         return c.redirect(visit ? home(visit) : browserDemo, 303)
       })
       .post('/restart', async (c) => {
         const previous = c.get('demoVisit')
         // First, or a visitor could not start over while every account is taken.
         if (previous) await accounts.end(previous, 'restart')
-        const visit = await open(c)
+        const visit = await open(c, previous ? 'restart' : 'demo_page')
         return c.json({ url: visit ? home(visit) : browserDemo })
       })
       /** The page says that somebody is there. Its own regular requests do not count. */

@@ -166,6 +166,7 @@
       "name": "@durabull/analytics",
       "version": "1.0.0",
       "dependencies": {
+        "@durabull/utils": "workspace:*",
         "@posthog/mcp": "0.22.2",
         "posthog-js": "1.351.1",
         "posthog-node": "5.55.0",
@@ -327,6 +328,7 @@
       "name": "@durabull/scripts",
       "version": "1.0.0",
       "dependencies": {
+        "@durabull/analytics": "workspace:*",
         "@durabull/dal": "workspace:*",
         "@durabull/env": "workspace:*",
         "@durabull/mcp": "workspace:*",

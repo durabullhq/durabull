@@ -238,7 +238,11 @@ function getAppConfig(organizationId?: string | null) {
 
 type AppConfig = ReturnType<typeof getAppConfig>
 
-/** What the page gets on the demo hostname: no statistics, and nothing a visitor could not use. */
+/**
+ * What the page gets on the demo hostname: nothing a visitor could not use, and no telemetry about
+ * customers. Statistics go to the project of the public site, as an event of the visitor
+ * (docs/demo-analytics.md), and through the app, because the demo hostname has no way to PostHog.
+ */
 function withoutOutsideServices(config: AppConfig, visit: DemoVisit | undefined) {
   return {
     ...config,
@@ -247,7 +251,7 @@ function withoutOutsideServices(config: AppConfig, visit: DemoVisit | undefined)
       idleMinutes: IDLE_LIMIT_MS / 60_000,
       appUrl: env.APP_BASE_URL,
     },
-    posthog: { ...config.posthog, enabled: false, key: null },
+    posthog: { ...config.posthog, host: new URL('/ingest', env.APP_BASE_URL).toString() },
     telemetry: { ...config.telemetry, enabled: false },
     connectors: false,
     connectorsByOrganization: false,
@@ -653,6 +657,7 @@ export async function createApiApp(options: CreateApiAppOptions = {}) {
       // ignore invalid URL
     }
   }
+  if (demoConfig) productionIngestOrigins.add(demoConfig.origin)
   const configuredMarketingHosts = process.env.DURABULL_MARKETING_HOSTS
   if (configuredMarketingHosts) {
     for (const rawHost of configuredMarketingHosts.split(',')) {

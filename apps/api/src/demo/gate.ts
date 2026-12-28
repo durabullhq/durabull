@@ -359,6 +359,7 @@ export function createDemoGate(
       const deniedChange = kind === 'change' && tooMany(c, visit, true)
       if (deniedChange) return deniedChange
       replaceBody(c, body)
+      visit.agentRequests += 1
     }
     visit.lastUsedAt = Date.now()
     await next()
@@ -426,6 +427,7 @@ export function createDemoGate(
     visit.lastUsedAt = Date.now()
     replaceBody(c, body)
     await next()
+    if (c.res.ok) visit.changes += 1
   }
 
   return createMiddleware(async (c, next) => {

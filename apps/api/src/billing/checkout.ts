@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { AnalyticsEvents } from '@durabull/analytics/events'
+import { captureUserServerEvent } from '@durabull/analytics/server'
 import {
   type BillingInterval,
   LIVE_SUBSCRIPTION_STATUSES,
@@ -236,6 +238,17 @@ export async function confirmCheckoutReturn(
       billing_interval: attempt.billingInterval,
       trial: attempt.trial,
     })
+    if (attempt.createdByUserId) {
+      void captureUserServerEvent({
+        event: AnalyticsEvents.USER_CHECKOUT_COMPLETED,
+        userId: attempt.createdByUserId,
+        properties: {
+          plan: attempt.planCode,
+          billing_interval: attempt.billingInterval,
+          trial: attempt.trial,
+        },
+      }).catch((error) => console.warn('[billing] Could not record a checkout:', String(error)))
+    }
   }
   return { status: session.status }
 }

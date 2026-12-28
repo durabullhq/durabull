@@ -20,6 +20,13 @@ import {
 import { Redis, type RedisOptions } from 'ioredis'
 import { closeRedisConnection } from '../lib/redis'
 import { parseRedisInfo } from '../lib/redis-health'
+import {
+  type DemoOpening,
+  type DemoRefusal,
+  recordVisitEnded,
+  recordVisitRefused,
+  recordVisitStarted,
+} from './analytics'
 import { type DemoConfig, IDLE_LIMIT_MS, VISIT_LIMIT_MS } from './config'
 import type { KvStoreEvents, KvUsage } from './kv-store'
 import { PressureGauge } from './pressure'
@@ -62,6 +69,9 @@ export interface DemoVisit {
   jobs: number
   /** How many the rules of this account have caused. */
   incidents: number
+  /** Changes the visitor made, and requests of their agent. Only for the statistics. */
+  changes: number
+  agentRequests: number
   /** Requests that are being answered or wait for that. */
   pending: number
 }
@@ -70,6 +80,8 @@ interface Lease extends DemoVisit {
   tokenHash: string
   /** Where the visitor comes from, so that nobody takes every account. Only kept in memory. */
   client: string | null
+  /** Who that is for the statistics. */
+  opening: DemoOpening | null
   prefix: string
   /** Number of the database in the KV store. 0 belongs to nobody. */
   place: number
@@ -225,16 +237,29 @@ export class DemoAccounts implements DemoDirectory {
     return null
   }
 
-  /** Null when every account is taken or the server has enough to do. */
-  async open(client: string | null): Promise<{ token: string; visit: DemoVisit } | null> {
-    if (this.stopped || !this.store.isReady || this.starting >= MAX_STARTING) return null
+  private refusal(client: string | null): DemoRefusal | null {
+    if (this.stopped || !this.store.isReady) return 'unavailable'
+    if (this.starting >= MAX_STARTING) return 'busy'
     if (client) {
       const theirs = [...this.leases.values()].filter((lease) => lease.client === client)
-      if (theirs.length >= MAX_PER_CLIENT) return null
+      if (theirs.length >= MAX_PER_CLIENT) return 'same_address'
     }
-    if (this.gauge.read() !== 'none') return null
+    return this.gauge.read() === 'none' ? null : 'pressure'
+  }
+
+  /** Null when every account is taken or the server has enough to do. */
+  async open(
+    client: string | null,
+    opening: DemoOpening | null = null
+  ): Promise<{ token: string; visit: DemoVisit } | null> {
+    const refuse = (reason: DemoRefusal) => {
+      if (opening) recordVisitRefused(opening, reason, this.active)
+      return null
+    }
+    const refusal = this.refusal(client)
+    if (refusal) return refuse(refusal)
     const place = this.places.shift()
-    if (place === undefined) return null
+    if (place === undefined) return refuse('full')
 
     const token = createSecret()
     const id = randomBytes(12).toString('hex')
@@ -257,8 +282,11 @@ export class DemoAccounts implements DemoDirectory {
       rulesAndSchedules: 0,
       jobs: 0,
       incidents: 0,
+      changes: 0,
+      agentRequests: 0,
       pending: 0,
       client,
+      opening: null,
       prefix: `shop-${suffix}`,
       place,
       redis: null,
@@ -276,12 +304,14 @@ export class DemoAccounts implements DemoDirectory {
       // The store may have been lost, or the server told to stop, in the meantime.
       if (!isUsable(lease)) throw new Error('It ended while it was prepared')
       console.log(`[demo] A visit began: ${this.active} of ${this.limit}, ${this.gauge.describe()}`)
+      if (opening) recordVisitStarted(opening, this.active)
+      lease.opening = opening
       return { token, visit: lease }
     } catch (error) {
       console.error('[demo] Could not prepare an account:', message(error))
       // Nobody waits for the cleanup, which first waits for what is still being prepared.
       void this.end(lease, 'store')
-      return null
+      return refuse('failed')
     } finally {
       this.starting -= 1
     }
@@ -375,6 +405,13 @@ export class DemoAccounts implements DemoDirectory {
     this.places.push(lease.place)
     const minutes = Math.round((Date.now() - lease.startedAt) / MINUTE_MS)
     console.log(`[demo] A visit of ${minutes} min ended (${reason}): ${this.gauge.describe()}`)
+    if (!lease.opening) return
+    recordVisitEnded(lease.opening, {
+      reason,
+      engagedMs: lease.lastUsedAt - lease.startedAt,
+      changes: lease.changes,
+      agent: lease.agentRequests > 0 ? 'used' : lease.agentTokenHash ? 'offered' : 'none',
+    })
   }
 
   private async endAll(reason: EndReason): Promise<void> {
