@@ -280,8 +280,8 @@ export const mcpPolicyRepository = {
         member,
         and(eq(member.organizationId, redisConnection.organizationId), eq(member.userId, userId))
       )
-      // Disabled connections reject operational access, so they are not listed.
-      .where(eq(redisConnection.enabled, true))
+      // Disabled and suspended connections reject operational access, so they are not listed.
+      .where(and(eq(redisConnection.enabled, true), isNull(redisConnection.unreachableSuspendedAt)))
     return rows
   },
 

@@ -13,6 +13,7 @@ import { env } from '@durabull/env'
 import type { Redis } from 'ioredis'
 import { backgroundFence, mayContinueBackgroundWork } from './background-tasks'
 import { toRedisConnectionOptions } from './connection-options'
+import { noteReached, noteUnreachable } from './connection-outages'
 import {
   isReadable,
   parseQueueReading,
@@ -126,7 +127,10 @@ export async function sampleQueueHistory(probe: QueueHistoryProbe): Promise<void
         : names.length
 
     const deadline = Date.now() + TIME_BUDGET_MS
-    redis ??= await connectInTime(connection, deadline)
+    if (!redis) {
+      redis = await connectInTime(connection, deadline)
+      noteReached(connection.id)
+    }
     await sampleQueues(connection, redis, names.slice(0, limit), {
       deadline,
       queueCount,
@@ -135,7 +139,10 @@ export async function sampleQueueHistory(probe: QueueHistoryProbe): Promise<void
     })
   } catch (error) {
     // The Redis client reports an unreachable Redis itself, once instead of with every sample.
-    if (error instanceof RedisUnavailableError) return
+    if (error instanceof RedisUnavailableError) {
+      noteUnreachable(error.connectionId, error)
+      return
+    }
     console.error(
       `[queue-history] Sample failed for ${connection?.id}:`,
       // Only the message: a refused command carries its arguments.

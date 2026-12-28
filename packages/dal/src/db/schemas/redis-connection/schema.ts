@@ -1,4 +1,4 @@
-import { boolean, pgTable, text } from 'drizzle-orm/pg-core'
+import { boolean, pgTable, text, timestamp } from 'drizzle-orm/pg-core'
 import { baseColumns } from '../common'
 import { organization } from '../organization/schema'
 
@@ -24,6 +24,15 @@ export const redisConnection = pgTable('redis_connection', {
   // Disabled connections stop background polling, alert evaluation and
   // operational access, and do not count toward the plan's connection limit.
   enabled: boolean('enabled').notNull().default(true),
+  // Set while the background poll cannot reach this Redis; the first answer clears them. Written by
+  // connectionOutageRepository.
+  unreachableSince: timestamp('unreachable_since', { withTimezone: true }),
+  unreachableCheckedAt: timestamp('unreachable_checked_at', { withTimezone: true }),
+  // Owners and admins were told, which starts the time until the suspension.
+  unreachableWarnedAt: timestamp('unreachable_warned_at', { withTimezone: true }),
+  // Down for too long: treated like a disabled connection until somebody reconnects it. Not the
+  // plan's suspension, which is in billing_resource_suspension.
+  unreachableSuspendedAt: timestamp('unreachable_suspended_at', { withTimezone: true }),
   // Organization that owns this connection
   organizationId: text('organization_id')
     .notNull()

@@ -1,6 +1,7 @@
 import { mcpPolicyRepository, redisConnectionRepository } from '@durabull/dal'
 import type { ListConnectionsHandlerInput, ListConnectionsHandlerOutput } from '@durabull/mcp'
 import { filterPlanAccessibleConnections } from '../../billing/entitlements'
+import { isSuspendedAsUnreachable } from '../../lib/connection-outage-state'
 import { decodeCursor, encodeCursor } from './shared'
 
 export async function listConnectionsHandler(
@@ -13,7 +14,7 @@ export async function listConnectionsHandler(
     input.principal.type === 'delegated_user'
       ? await mcpPolicyRepository.listDelegatedUserConnections(input.principal.userId)
       : (await redisConnectionRepository.findAll(input.principal.organizationId))
-          .filter((connection) => connection.enabled)
+          .filter((connection) => connection.enabled && !isSuspendedAsUnreachable(connection))
           .map((connection) => ({
             id: connection.id,
             name: connection.name,

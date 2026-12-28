@@ -45,6 +45,7 @@ vi.mock('@/hooks/use-connections', () => {
     useConnectionQueueDiscoveryStatus: query,
     useCreateConnection: mutation,
     useDeleteConnection: mutation,
+    useReconnectConnection: mutation,
     useRunConnectionQueueDiscovery: mutation,
     useSetDefaultConnection: mutation,
     useTestConnection: mutation,
@@ -129,5 +130,33 @@ it('shows everybody the state of a connector, and its token to owners and admins
       expect(screen.queryAllByRole('button', { name })).toHaveLength(canManage ? 1 : 0)
     unmount()
   }
+  access.connections = []
+})
+
+it('marks connections whose Redis is gone, and lets owners and admins reconnect them', () => {
+  const since = '2026-12-01T12:00:00Z'
+  const row = { environment: 'production', prefix: 'bull', enabled: true, suspended: false }
+  access.connections = [
+    {
+      ...row,
+      id: 'c1',
+      name: 'Gone',
+      unreachable: { since, suspendsAt: null, suspendedAt: '2026-12-09T12:00:00Z' },
+    },
+    {
+      ...row,
+      id: 'c2',
+      name: 'Going',
+      unreachable: { since, suspendsAt: '2026-12-09T12:00:00Z', suspendedAt: null },
+    },
+    { ...row, id: 'c3', name: 'Fine', unreachable: null },
+  ]
+  render(<ConnectionsSettingsPage />)
+  expect(
+    screen.getAllByTestId('connection-outage-badge').map((badge) => badge.textContent)
+  ).toEqual(expect.arrayContaining(['Suspended', 'Unreachable']))
+  expect(screen.getByText(/alerts are off until you reconnect/)).toBeInTheDocument()
+  expect(screen.getByText(/Suspended on December 9 unless it answers/)).toBeInTheDocument()
+  expect(screen.getAllByRole('button', { name: /^Reconnect/ })).toHaveLength(2)
   access.connections = []
 })

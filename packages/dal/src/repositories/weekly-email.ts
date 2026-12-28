@@ -82,8 +82,8 @@ function mayReceive(weekStart: Date): SQL {
     )`
 }
 
-/** Alias `c`: enabled and not paused by the plan. */
-const isMonitored = sql`c.enabled AND NOT EXISTS (
+/** Alias `c`: enabled, not suspended as unreachable and not paused by the plan. */
+const isMonitored = sql`c.enabled AND c.unreachable_suspended_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM ${billingResourceSuspension} s
   WHERE s.resource_kind = 'connection' AND s.resource_id = c.id::text
 )`
@@ -260,6 +260,7 @@ export const weeklyEmailRepository = {
     return result.rows
   },
 
+  /** Without suspended connections: nothing checks them, so their incidents would stay open. */
   async countIncidents(organizationId: string, from: Date, to: Date) {
     const db = await getDb()
     const within = (column: SQL) => sql`${column} >= ${time(from)} AND ${column} < ${time(to)}`
@@ -269,6 +270,10 @@ export const weeklyEmailRepository = {
         count(*) FILTER (WHERE status = 'firing')::int AS open
       FROM ${alertEvent}
       WHERE organization_id = ${organizationId} AND status <> 'suppressed'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${redisConnection} c
+          WHERE c.id = connection_id AND c.unreachable_suspended_at IS NOT NULL
+        )
     `)
     const row = result.rows[0]
     return { opened: row?.opened ?? 0, resolved: row?.resolved ?? 0, open: row?.open ?? 0 }

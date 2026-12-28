@@ -12,6 +12,15 @@ import { organization } from '../db/schemas/organization/schema'
 import type { ConnectionEnvironment } from '../db/schemas/redis-connection/schema'
 import { redisConnection } from '../db/schemas/redis-connection/schema'
 import type { NewRedisConnection, RedisConnection } from '../db/schemas/redis-connection/types'
+import type { NO_OUTAGE } from './connection-outage'
+
+type ConnectionUpdate = Partial<
+  Pick<
+    RedisConnection,
+    'name' | 'url' | 'isDefault' | 'environment' | 'prefix' | 'allowSelfSignedCerts' | 'enabled'
+  > &
+    typeof NO_OUTAGE
+>
 
 async function getDbForOrganization(organizationId: string) {
   const db = await getDb()
@@ -202,22 +211,12 @@ export const redisConnectionRepository = {
   async update(
     id: string,
     organizationId: string,
-    data: Partial<
-      Pick<
-        RedisConnection,
-        'name' | 'url' | 'isDefault' | 'environment' | 'prefix' | 'allowSelfSignedCerts' | 'enabled'
-      >
-    >
+    data: ConnectionUpdate
   ): Promise<RedisConnection | null> {
     assertConnectionWritesEnabled()
     const db = await getDbForOrganization(organizationId)
 
-    const updateData: Partial<
-      Pick<
-        RedisConnection,
-        'name' | 'url' | 'isDefault' | 'environment' | 'prefix' | 'allowSelfSignedCerts' | 'enabled'
-      >
-    > = { ...data }
+    const updateData: ConnectionUpdate = { ...data }
     if (updateData.url !== undefined) {
       updateData.url = encryptRedisUrl(updateData.url)
     }

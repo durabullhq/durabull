@@ -6,6 +6,7 @@ import {
 import type { Job, Queue } from 'bullmq'
 import { isResourceSuspended } from '../../billing/entitlements'
 import { toRedisConnectionOptions } from '../connection-options'
+import { isSuspendedAsUnreachable } from '../connection-outage-state'
 import { getQueue } from '../redis'
 
 /** Bounds a Slack lookup to a predictable Redis cost. */
@@ -50,6 +51,11 @@ export async function requireUsableConnection(
   if (!connection.enabled) {
     throw new SlackOperationError(`Connection "${connection.name}" is disabled in Durabull.`)
   }
+  if (isSuspendedAsUnreachable(connection)) {
+    throw new SlackOperationError(
+      `Connection "${connection.name}" is suspended because its Redis could not be reached. An owner or admin can reconnect it in Durabull.`
+    )
+  }
   if (await isResourceSuspended('connection', connection.id)) {
     throw new SlackOperationError(
       `Connection "${connection.name}" is paused because it is above the plan's connection limit.`
@@ -72,7 +78,7 @@ export async function listUsableConnections(organizationId: string): Promise<Red
   const connections = await redisConnectionRepository.findAll(organizationId)
   const usable: RedisConnection[] = []
   for (const connection of connections) {
-    if (!connection.enabled) continue
+    if (!connection.enabled || isSuspendedAsUnreachable(connection)) continue
     if (await isResourceSuspended('connection', connection.id)) continue
     usable.push(connection)
   }

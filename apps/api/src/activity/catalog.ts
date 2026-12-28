@@ -15,6 +15,9 @@ export const ACTIVITY_ACTIONS = {
   'connection.created': { label: 'Added connection' },
   'connection.updated': { label: 'Changed connection' },
   'connection.deleted': { label: 'Deleted connection' },
+  /** By Durabull itself, after its Redis was gone for too long. */
+  'connection.suspended': { label: 'Suspended unreachable connection' },
+  'connection.reconnected': { label: 'Reconnected connection' },
   'connection.connector_token_created': { label: 'Created new connector token' },
   'connection.connector_token_revoked': { label: 'Revoked connector token' },
   'connection.url_viewed': { label: 'Opened connection with its Redis URL' },
@@ -186,6 +189,7 @@ const INFINITIVES: Record<
   Plan: null,
   Purged: 'purge',
   Ran: 'run',
+  Reconnected: 'reconnect',
   Removed: 'remove',
   Replaced: 'replace',
   Resolved: 'resolve',
@@ -195,6 +199,7 @@ const INFINITIVES: Record<
   Sent: 'send',
   Snoozed: 'snooze',
   Started: 'start',
+  Suspended: null,
 }
 
 /**
@@ -222,6 +227,7 @@ export const RECORDED_ROUTES: Record<string, ActivityAction> = {
   'POST /api/connections': 'connection.created',
   'PATCH /api/connections/:id': 'connection.updated',
   'DELETE /api/connections/:id': 'connection.deleted',
+  'POST /api/connections/:id/reconnect': 'connection.reconnected',
   'POST /api/connectors': 'connection.created',
   'POST /api/connectors/:id/rotate': 'connection.connector_token_created',
   'POST /api/connectors/:id/revoke': 'connection.connector_token_revoked',

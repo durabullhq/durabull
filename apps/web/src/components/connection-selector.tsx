@@ -228,6 +228,10 @@ export function ConnectionSelector() {
                     </span>
                   ) : connection.enabled === false ? (
                     <span className="ml-2 shrink-0 text-xs text-muted-foreground">Disabled</span>
+                  ) : connection.unreachable ? (
+                    <span className="ml-2 shrink-0 text-xs text-status-danger">
+                      {connection.unreachable.suspendedAt ? 'Suspended' : 'Unreachable'}
+                    </span>
                   ) : null}
                   {currentConnection?.id === connection.id && (
                     <Check className="ml-2 h-3.5 w-3.5 text-foreground" />
