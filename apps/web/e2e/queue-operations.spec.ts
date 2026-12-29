@@ -1,5 +1,6 @@
 import {
   createJob,
+  createQueue,
   deleteQueue,
   ensureActiveOrg,
   expect,
@@ -81,6 +82,29 @@ test.describe('Queue operations', () => {
     }
   })
 
+  test('a made-up queue name shows that there is no such queue, and does not create it', async ({
+    page,
+  }) => {
+    await ensureActiveOrg(page)
+    const connectionId = await getDefaultConnectionId(page)
+    const queueName = `e2e-missing-${Date.now()}`
+
+    await page.goto(`/${TEST_ORG_SLUG}/c/${connectionId}/queues/${queueName}`)
+    await expect(page.getByText('Queue not found')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Queue actions' })).toHaveCount(0)
+
+    for (const action of ['pause', 'resume']) {
+      const response = await page.request.post(
+        `/api/c/${connectionId}/queues/${queueName}/${action}`
+      )
+      expect(response.status()).toBe(404)
+    }
+
+    await runQueueDiscovery(page, connectionId)
+    const list = await page.request.get(`/api/c/${connectionId}/queues?search=${queueName}`)
+    expect(((await list.json()) as { total: number }).total).toBe(0)
+  })
+
   test('purge removes delayed jobs and keeps the most recent N', async ({ page }) => {
     await ensureActiveOrg(page)
     const connectionId = await getDefaultConnectionId(page)
@@ -92,6 +116,8 @@ test.describe('Queue operations', () => {
     const keepMostRecent = 1
 
     try {
+      await createQueue(queueName)
+
       // Seed five delayed jobs so the purge has a deterministic target set.
       for (let i = 0; i < 5; i++) {
         const jobId = await createJob(page, {

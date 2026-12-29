@@ -18,7 +18,7 @@ import { Panel, PanelHeader } from '@/components/ui/section'
 import { Skeleton } from '@/components/ui/skeleton'
 import { RoleLoadError } from '@/components/view-only'
 import { useScheduledJob, useUpdateScheduledJob } from '@/hooks/use-queues'
-import { ApiError } from '@/lib/api'
+import { ApiError, isQueueNotFound } from '@/lib/api'
 
 export const Route = createFileRoute(
   '/$orgSlug/c/$connectionId/queues/$queueName_/scheduled-jobs/$schedulerId'
@@ -144,7 +144,7 @@ function ScheduledJobDetailPage() {
       <EmptyState
         icon={AlertCircle}
         tone="danger"
-        title="Scheduled job not found"
+        title={isQueueNotFound(error) ? 'Queue not found' : 'Scheduled job not found'}
         description={error?.message ?? `Scheduler "${schedulerId}" could not be loaded.`}
         actions={
           <Button variant="outline" size="sm" onClick={handleBack}>

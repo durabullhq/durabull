@@ -83,7 +83,9 @@ export function createGetConnectionOverviewHandler(deps: OverviewHandlerDeps = d
       OVERVIEW_CONCURRENCY,
       async (indexed): Promise<QueueSample | null> => {
         try {
-          const queue = await deps.getQueueForConnection(connection, indexed.name)
+          const queue = await deps.getQueueForConnection(connection, indexed.name, {
+            allowMissing: true,
+          })
           const [counts, isPaused, workers] = await Promise.all([
             queue.getJobCounts(),
             queue.isPaused(),

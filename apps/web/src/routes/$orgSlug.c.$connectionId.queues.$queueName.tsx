@@ -86,6 +86,7 @@ import {
   useResumeQueue,
   useRetryJobs,
 } from '@/hooks/use-queues'
+import { isQueueNotFound } from '@/lib/api'
 import { requestUpgrade } from '@/lib/billing'
 import { formatFlowControlsSummary } from '@/lib/flow-controls'
 import { getScheduleExpression, getScheduleSummary } from '@/lib/scheduled-jobs'
@@ -569,6 +570,7 @@ function QueueDetailPage() {
     (queue?.jobCounts.active ?? 0)
   // A backlog with nobody to work it is the one worker fact worth colouring.
   const isUnattended = !queueLoading && workerCount === 0 && backlogCount > 0
+  const hasQueue = queue !== undefined && !queueError
   const isPaused = queue?.isPaused ?? false
   const isTogglingPause = pauseMutation.isPending || resumeMutation.isPending
   const flowControlsSummary = formatFlowControlsSummary(queue?.flowControls)
@@ -581,7 +583,7 @@ function QueueDetailPage() {
           title={queueName}
           mono
           meta={
-            queueLoading ? (
+            queueError ? null : queueLoading ? (
               <Skeleton className="h-4 w-24" />
             ) : (
               <>
@@ -626,111 +628,113 @@ function QueueDetailPage() {
           }
         />
       ),
-      actions: canOperate ? (
-        <>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={handleTogglePause}
-            disabled={isTogglingPause}
-          >
-            {isPaused ? (
-              <>
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                Resume
-              </>
-            ) : (
-              <>
-                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                Pause
-              </>
-            )}
-          </Button>
-          <Button size="xs" onClick={() => setAddJobDialogOpen(true)}>
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            Add job
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="xs" className="w-7 px-0" aria-label="Queue actions">
-                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onClick={handleOpenScheduledJobCreate}>
-                <Repeat />
-                Schedule job
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={openFlowControls}>
-                <Gauge />
-                Flow controls
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setRetryDialogOpen(true)}>
-                <RefreshCw />
-                Retry jobs
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setPurgeDialogOpen(true)}>
-                <Eraser />
-                Purge / Retain jobs
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => setDeleteDialogOpen(true)}
-                className="text-destructive focus:bg-destructive/10 focus:text-destructive"
-              >
-                <Trash2 />
-                Delete queue
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </>
-      ) : undefined,
-      mobileActions: canOperate ? (
-        <>
-          <DropdownMenuItem onClick={() => setAddJobDialogOpen(true)}>
-            <Plus />
-            Add job
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={handleOpenScheduledJobCreate}>
-            <Repeat />
-            Schedule job
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={handleTogglePause} disabled={isTogglingPause}>
-            {isPaused ? (
-              <>
-                <Play />
-                Resume queue
-              </>
-            ) : (
-              <>
-                <Pause />
-                Pause queue
-              </>
-            )}
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={openFlowControls}>
-            <Gauge />
-            Flow controls
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => setRetryDialogOpen(true)}>
-            <RefreshCw />
-            Retry jobs
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => setPurgeDialogOpen(true)}>
-            <Eraser />
-            Purge / Retain jobs
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => setDeleteDialogOpen(true)}
-            className="text-destructive focus:bg-destructive/10 focus:text-destructive"
-          >
-            <Trash2 />
-            Delete queue
-          </DropdownMenuItem>
-        </>
-      ) : undefined,
+      actions:
+        canOperate && hasQueue ? (
+          <>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={handleTogglePause}
+              disabled={isTogglingPause}
+            >
+              {isPaused ? (
+                <>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  Resume
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  Pause
+                </>
+              )}
+            </Button>
+            <Button size="xs" onClick={() => setAddJobDialogOpen(true)}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Add job
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="xs" className="w-7 px-0" aria-label="Queue actions">
+                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onClick={handleOpenScheduledJobCreate}>
+                  <Repeat />
+                  Schedule job
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={openFlowControls}>
+                  <Gauge />
+                  Flow controls
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setRetryDialogOpen(true)}>
+                  <RefreshCw />
+                  Retry jobs
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setPurgeDialogOpen(true)}>
+                  <Eraser />
+                  Purge / Retain jobs
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => setDeleteDialogOpen(true)}
+                  className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                >
+                  <Trash2 />
+                  Delete queue
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        ) : undefined,
+      mobileActions:
+        canOperate && hasQueue ? (
+          <>
+            <DropdownMenuItem onClick={() => setAddJobDialogOpen(true)}>
+              <Plus />
+              Add job
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={handleOpenScheduledJobCreate}>
+              <Repeat />
+              Schedule job
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={handleTogglePause} disabled={isTogglingPause}>
+              {isPaused ? (
+                <>
+                  <Play />
+                  Resume queue
+                </>
+              ) : (
+                <>
+                  <Pause />
+                  Pause queue
+                </>
+              )}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={openFlowControls}>
+              <Gauge />
+              Flow controls
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setRetryDialogOpen(true)}>
+              <RefreshCw />
+              Retry jobs
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setPurgeDialogOpen(true)}>
+              <Eraser />
+              Purge / Retain jobs
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => setDeleteDialogOpen(true)}
+              className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+            >
+              <Trash2 />
+              Delete queue
+            </DropdownMenuItem>
+          </>
+        ) : undefined,
     }),
     [
       canOperate,
@@ -740,6 +744,8 @@ function QueueDetailPage() {
       isTogglingPause,
       isUnattended,
       flowControlsSummary,
+      hasQueue,
+      queueError,
       queueLoading,
       queueName,
       workerCount,
@@ -756,7 +762,7 @@ function QueueDetailPage() {
       <EmptyState
         icon={AlertCircle}
         tone="danger"
-        title="Queue not found"
+        title={isQueueNotFound(queueError) ? 'Queue not found' : 'Could not load this queue'}
         description={queueError.message}
         actions={
           <Button

@@ -1,6 +1,6 @@
 import { isDemoAccountId, isDemoRedisUrl } from '@durabull/utils/demo-account'
-import { HTTPException } from 'hono/http-exception'
 import type { RedisOptions } from 'ioredis'
+import { QueueNotFoundError } from '../lib/queue-not-found'
 
 /**
  * What the rest of the API knows about demo accounts (docs/adr/0004). It is loaded in every
@@ -65,11 +65,7 @@ export function demoRedisOptions(connectionUrl: string): RedisOptions {
  */
 export function assertDemoQueue(connectionUrl: string, queueName: string): void {
   if (!isDemoRedisUrl(connectionUrl) || directory?.queueNames.includes(queueName)) return
-  const message = 'The demo has no such queue.'
-  throw new HTTPException(404, {
-    message,
-    res: Response.json({ error: message, code: 'demo_restricted', message }, { status: 404 }),
-  })
+  throw new QueueNotFoundError(queueName, 'The demo has no such queue.')
 }
 
 /**

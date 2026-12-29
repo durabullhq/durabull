@@ -723,7 +723,8 @@ const app = new Hono()
           connectionUrl,
           queueName,
           connectionPrefix,
-          redisOptions
+          redisOptions,
+          { allowMissing: true }
         )
         const cursorRow = await alertCheckCursorRepository.findByConnectionQueue(
           connectionId,

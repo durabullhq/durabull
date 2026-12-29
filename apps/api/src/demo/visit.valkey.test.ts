@@ -143,7 +143,6 @@ describe.skipIf(!hasKvStore)('a visit to the demo', () => {
         demoRedisOptions(demoRedisUrl(ben.organization.id.replace('durabull-demo-org-', '')))
       )
       await store.set(note, 'made up')
-      store.disconnect()
       const nightly = {
         name: 'tidy-up',
         data: {},
@@ -221,6 +220,14 @@ describe.skipIf(!hasKvStore)('a visit to the demo', () => {
         ['DELETE', `${base}/redis-keys/${encodeURIComponent(note)}`],
         ['POST', `${base}/queues/return-processing/pause`],
         ['POST', `${base}/queues/return-processing/obliterate`],
+      ])
+
+      // It is gone now, and only an empty queue can be deleted. So an application makes it again.
+      const gone = await ben.call('GET', `${base}/queues/return-processing`)
+      expect(gone.status).toBe(404)
+      await store.hset(note.replace(/note$/, 'return-processing:meta'), 'version', 'bullmq')
+      store.disconnect()
+      await walk(ben, [
         ['DELETE', `${base}/queues/return-processing`, { confirmName: 'return-processing' }],
       ])
     })

@@ -9,7 +9,7 @@ import {
   listAlertRulesOutputSchema,
   listScheduledJobsOutputSchema,
 } from '@durabull/mcp'
-
+import { QueueNotFoundError } from '../../lib/queue-not-found'
 import { createGetAlertEventHandler, createGetAlertSummaryHandler } from './alert-event-handlers'
 import { createListAlertRulesHandler } from './alert-rule-handlers'
 import { createFindJobHandler } from './find-job-handler'
@@ -78,6 +78,23 @@ describe('find_job', () => {
     expect(result.totalQueues).toBe(150)
     expect(result.truncated).toBe(true)
     expect(findJobOutputSchema.safeParse(result).success).toBe(true)
+  })
+
+  it('still finds the job when another indexed queue was deleted', async () => {
+    const findJob = createFindJobHandler({
+      requireConnectionForPrincipal,
+      countQueues: async () => 2,
+      listQueues: async () => [{ name: 'deleted' }, { name: 'email' }] as never,
+      getQueueForConnection: async (_connection, queueName, options) => {
+        if (queueName === 'deleted' && !options?.allowMissing) {
+          throw new QueueNotFoundError(queueName)
+        }
+        return { getJob: async () => (queueName === 'email' ? bullJob() : null) } as never
+      },
+    })
+
+    const result = await findJob({ principal, connectionId: 'conn-1', jobId: 'job-1' })
+    expect(result.matches.map((match) => match.queueName)).toEqual(['email'])
   })
 })
 

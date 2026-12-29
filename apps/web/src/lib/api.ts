@@ -76,6 +76,7 @@ const SETTLED_ERROR_CODES = new Set([
   'org_admin_required',
   'read_only_role',
   'demo_restricted',
+  'queue_not_found',
 ])
 
 /** Refused because of the caller's role, which has changed since the page loaded. */
@@ -83,6 +84,11 @@ const ROLE_ERROR_CODES = new Set(['org_admin_required', 'read_only_role', 'not_a
 
 export function isRoleDenial(error: unknown): boolean {
   return error instanceof ApiError && error.code !== undefined && ROLE_ERROR_CODES.has(error.code)
+}
+
+/** Not any 404: the routes of a queue also answer that when the connection is gone. */
+export function isQueueNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'queue_not_found'
 }
 
 /** The connection was suspended after the list of connections was loaded. */

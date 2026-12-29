@@ -120,7 +120,11 @@ export function createDemoApi(clock: () => number = Date.now) {
 
   function queueOf(params: string[]): DemoQueue {
     const queue = queuesOf(params[0]).find((candidate) => candidate.name === params[1])
-    if (!queue) throw new DemoError(404, `There is no queue named "${params[1]}" in the demo.`)
+    if (!queue) {
+      throw new DemoError(404, `There is no queue named "${params[1]}" in the demo.`, {
+        code: 'queue_not_found',
+      })
+    }
     return queue
   }
 

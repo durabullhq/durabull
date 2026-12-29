@@ -295,8 +295,7 @@ const QUEUE_IS_GONE: AlertEvaluation = {
 }
 
 /**
- * BullMQ keeps the `meta` key as long as the queue is there, also when it is empty. Ask before
- * `getQueue`, which writes that key and so brings a deleted queue back.
+ * BullMQ keeps the `meta` key as long as the queue is there, also when it is empty.
  */
 async function queueExists(connection: RedisConnection, queueName: string): Promise<boolean> {
   const redis = await getRedis(
@@ -804,7 +803,8 @@ async function processConnection(
         connection.url,
         queueName,
         connection.prefix,
-        alertRedisOptions(connection)
+        alertRedisOptions(connection),
+        { allowMissing: true }
       )
 
       let cursorRow = cursorMap.get(queueName) as MonitorCursorRow | undefined
@@ -1767,7 +1767,8 @@ async function autoResolveCompletedJobEvents(
       connection.url,
       event.queueName,
       connection.prefix,
-      alertRedisOptions(connection)
+      alertRedisOptions(connection),
+      { allowMissing: true }
     )
 
     const state = await queue.getJobState(jobId)

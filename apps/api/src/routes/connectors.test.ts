@@ -423,9 +423,10 @@ describe('private connections with a connector', () => {
   it('tells people why a page with too much data does not load', async () => {
     const { url } = await gateway()
     const { id, token } = await create()
-    await online(url, id, token, (args) =>
-      args[0]?.toLowerCase() === 'hgetall' ? '$999999999\r\n' : undefined
-    )
+    await online(url, id, token, ([command]) => {
+      if (command?.toLowerCase() === 'exists') return ':1\r\n'
+      return command?.toLowerCase() === 'hgetall' ? '$999999999\r\n' : undefined
+    })
     const page = await call('GET', `/c/${id}/queues/emails/jobs/1`)
     expect(page.status).toBe(503)
     expect(page.json).toMatchObject({ code: 'connector_limit' })

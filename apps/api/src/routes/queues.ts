@@ -356,7 +356,8 @@ const app = new Hono()
           connectionUrl,
           indexedQueue.name,
           connectionPrefix,
-          redisOptions
+          redisOptions,
+          { allowMissing: true }
         )
         const [counts, isPaused] = await Promise.all([queue.getJobCounts(), queue.isPaused()])
 

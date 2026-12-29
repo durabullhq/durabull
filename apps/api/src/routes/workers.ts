@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
-import { discoverQueues, getQueue, safeGetWorkers } from '../lib/redis'
 import { getConnectionRedisOptions } from '../lib/connection-options'
+import { discoverQueues, getQueue, safeGetWorkers } from '../lib/redis'
 
 // Default and max page sizes for pagination
 const DEFAULT_PAGE_SIZE = 50
@@ -58,7 +58,8 @@ const app = new Hono()
           connectionUrl,
           queueName,
           connectionPrefix,
-          redisOptions
+          redisOptions,
+          { allowMissing: true }
         )
         const [workers, isPaused, counts] = await Promise.all([
           safeGetWorkers(queue),
