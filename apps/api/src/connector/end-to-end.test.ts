@@ -387,6 +387,12 @@ describe.skipIf(!redisUrl)('BullMQ through the private Redis connector', () => {
       const name = `lossy-${ways.findIndex(([, other]) => other === way)}`
       const lossyQueue = new Queue(name, { connection: queue.opts.connection, prefix })
       try {
+        // BullMQ creates the queue in the background, and Durabull adds no jobs to a missing one.
+        const deadline = Date.now() + 5_000
+        while (!(await direct.exists(`${prefix}:${name}:meta`))) {
+          if (Date.now() > deadline) throw new Error('Timed out waiting: the queue to exist')
+          await Bun.sleep(5)
+        }
         const path = `/c/${id}/queues/${name}/jobs`
         expect(await losing('once-only', 'POST', path, { name: 'once-only', data: {} })).toEqual({
           status: 503,
