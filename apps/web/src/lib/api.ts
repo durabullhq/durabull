@@ -75,6 +75,7 @@ const SETTLED_ERROR_CODES = new Set([
   'billing_owner_required',
   'org_admin_required',
   'read_only_role',
+  'demo_restricted',
 ])
 
 /** Refused because of the caller's role, which has changed since the page loaded. */

@@ -9,3 +9,4 @@ export const trackEvent = () => {}
 export const trackPageView = () => {}
 export const resetIdentity = () => {}
 export const getPostHog = () => null
+export const toDemoEvent = () => null

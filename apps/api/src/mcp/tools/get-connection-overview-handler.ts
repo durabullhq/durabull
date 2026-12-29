@@ -9,6 +9,7 @@ import type {
 } from '@durabull/mcp'
 import { MCP_SCOPE_DIAGNOSTICS_READ, MCP_SCOPE_FAILURES_READ } from '@durabull/mcp/auth'
 
+import { listQueueWorkers } from '../../lib/queue-workers'
 import { REDIS_HEALTH_CURSOR_SCOPE, restoreRedisHealthSnapshot } from '../../lib/redis-health'
 import {
   getQueueForConnection,
@@ -86,7 +87,10 @@ export function createGetConnectionOverviewHandler(deps: OverviewHandlerDeps = d
           const [counts, isPaused, workers] = await Promise.all([
             queue.getJobCounts(),
             queue.isPaused(),
-            queue.getWorkersCount().catch(() => 0),
+            listQueueWorkers(queue).then(
+              (list) => list.length,
+              () => 0
+            ),
           ])
           return {
             name: indexed.name,

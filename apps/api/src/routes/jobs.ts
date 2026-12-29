@@ -119,7 +119,8 @@ const app = new Hono()
     const cursorStr = c.req.query('cursor')
     const pageSizeStr = c.req.query('pageSize')
 
-    const pageSize = Math.min(pageSizeStr ? parseInt(pageSizeStr, 10) : 20, 100)
+    // A negative one would mean "up to the last job" to Redis.
+    const pageSize = Math.min(Math.max(Number.parseInt(pageSizeStr ?? '', 10) || 20, 1), 100)
     const cursor = cursorStr ? parseInt(cursorStr, 10) : null
     const page = pageStr ? parseInt(pageStr, 10) : 1
     const start =

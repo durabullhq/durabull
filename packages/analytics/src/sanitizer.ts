@@ -186,6 +186,17 @@ const ALLOWED_PROPERTY_KEYS = new Set([
   'slack_unfurls_enabled',
   'slack_missing_scope_count',
   'slack_identified_member',
+  // Demo: coarse labels and counts only, never anything a visitor typed.
+  'demo_kind',
+  'demo_placement',
+  'demo_entry',
+  'demo_reason',
+  'demo_action',
+  'demo_linked',
+  'demo_accounts_in_use',
+  'demo_engaged_minutes',
+  'demo_changes',
+  'demo_agent',
 ])
 
 const PUBLIC_TOP_LEVEL_ROUTES = new Set([
@@ -254,6 +265,13 @@ export function normalizeRoutePath(pathOrUrl: unknown): string | null {
 
     if (segment === 'jobs' && next) {
       segments[index + 1] = '$jobId'
+      index++
+      continue
+    }
+
+    // Whoever creates a schedule chooses its id.
+    if (segment === 'scheduled-jobs' && next && next !== 'new') {
+      segments[index + 1] = '$schedulerId'
       index++
       continue
     }

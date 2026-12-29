@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import {
   backgroundLeaseRepository,
   closeDb,
+  demoAccountRepository,
   getEnvRedisConnections,
   redisConnectionRepository,
   shouldUseEnvConnections,
@@ -121,6 +122,12 @@ const { app } = await createApiApp()
 if (env.DATABASE_URL && env.DURABULL_CLOUD) {
   await redisConnectionRepository.verifyEncryptionKeyParity()
   await verifySecretEncryptionKeyParity()
+}
+if (env.DURABULL_CLOUD && !env.DURABULL_DEMO_HOST) {
+  // The demo cleans up after itself, but not once it is switched off (docs/adr/0004).
+  void demoAccountRepository
+    .remove({ createdBefore: new Date() })
+    .catch((error) => console.error('[demo] Could not remove old demo accounts:', error))
 }
 connectorGateway = await startConnectorGateway()
 const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false

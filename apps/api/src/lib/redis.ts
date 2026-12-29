@@ -1,13 +1,18 @@
 import { lookup } from 'node:dns/promises'
+import { env } from '@durabull/env'
 import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
+import { isDemoRedisUrl } from '@durabull/utils/demo-account'
+import { allowsLocalSockets } from '@durabull/utils/local-sockets'
 import { Queue } from 'bullmq'
 import { Redis, type RedisOptions } from 'ioredis'
 import { connectorHub } from '../connector/hub'
 import { createIoRedisConnector } from '../connector/ioredis-connector'
 import { StreamAbortError } from '../connector/resp-scanner'
 import { ConnectorError, type ConnectorProblem } from '../connector/tunnel-stream'
+import { assertDemoQueue, demoRedisOptions } from '../demo/registry'
 import { buildIoRedisConnectionOptions, type RedisConnectionOptions } from './connection-options'
 import { OutageLog } from './outage-log'
+import { listQueueWorkers } from './queue-workers'
 import {
   assertRedisTarget,
   createVerifiedConnector,
@@ -459,6 +464,19 @@ function recordRedisConnectionFailure(
   })
 }
 
+/**
+ * A client for an address that somebody entered. ioredis takes options from the address too, and
+ * reads some addresses differently from `URL`, so look at what came out before connecting.
+ */
+export function createClientForAddress(connectionUrl: string, options: RedisOptions): Redis {
+  const redis = new Redis(connectionUrl, { ...options, lazyConnect: true })
+  if (redis.options.path && !allowsLocalSockets(env)) {
+    redis.disconnect()
+    throw new Error('Unix sockets are not supported.')
+  }
+  return redis
+}
+
 function buildRedisClient(
   connectionId: string,
   connectionUrl: string,
@@ -467,18 +485,23 @@ function buildRedisClient(
   label: string,
   options?: RedisConnectionOptions
 ): Redis {
-  const redis = new Redis(connectionUrl, {
+  const common: RedisOptions = {
     maxRetriesPerRequest: null,
     lazyConnect: true,
     retryStrategy: (attempts) => {
       if (attempts > REDIS_MAX_RECONNECT_ATTEMPTS) return null
       return Math.min(attempts * REDIS_RECONNECT_BASE_DELAY_MS, REDIS_RECONNECT_MAX_DELAY_MS)
     },
-    // The connector does TLS itself, so the certificate option does not apply to it.
-    ...(isConnectorRedisUrl(connectionUrl)
-      ? { Connector: createIoRedisConnector(connectionId) }
-      : buildDialOptions(options)),
-  })
+  }
+  const redis = isDemoRedisUrl(connectionUrl)
+    ? new Redis({ ...common, ...demoRedisOptions(connectionUrl) })
+    : createClientForAddress(connectionUrl, {
+        ...common,
+        // The connector does TLS itself, so the certificate option does not apply to it.
+        ...(isConnectorRedisUrl(connectionUrl)
+          ? { Connector: createIoRedisConnector(connectionId) }
+          : buildDialOptions(options)),
+      })
 
   redis.on('error', (error) => {
     const message = getSafeRedisErrorMessage(error)
@@ -564,7 +587,7 @@ export async function getRedis(
     let readyTimer: ReturnType<typeof setTimeout> | undefined
 
     try {
-      if (!viaConnector) await assertCanDial(connectionUrl)
+      if (!viaConnector && !isDemoRedisUrl(connectionUrl)) await assertCanDial(connectionUrl)
       const client = buildRedisClient(
         connectionId,
         connectionUrl,
@@ -718,6 +741,7 @@ export async function getQueue(
   prefix = 'bull',
   options?: RedisConnectionOptions
 ): Promise<Queue> {
+  assertDemoQueue(connectionUrl, name)
   const connectionKey = redisFailureKey(connectionId, connectionUrl, options)
   const cacheKey = JSON.stringify([connectionKey, prefix, name])
 
@@ -777,7 +801,7 @@ export async function getQueue(
  */
 export async function safeGetWorkers(queue: Queue): Promise<Array<Record<string, string>>> {
   try {
-    return await queue.getWorkers()
+    return await listQueueWorkers(queue)
   } catch (error) {
     console.warn(
       `❌ Could not fetch workers for queue ${queue.name}:`,

@@ -1,8 +1,9 @@
 # Durabull on Render
 
 One web service with one container runs everything: the public site, the dashboard, the API, MCP and
-the background jobs. PostgreSQL and customers' Redis servers stay where they are. There is no demo,
-no cron job, no worker and no Key Value instance.
+the background jobs. PostgreSQL and customers' Redis servers stay where they are. There is no cron
+job, no worker and no Key Value instance. The demo accounts run in the same container, see
+"Demo accounts".
 
 The image is one executable, compiled ahead of time with Bun 1.5 (`server/main.ts`), next to static
 files that are compressed when the image is built. Its base has no shell and no package manager.
@@ -41,26 +42,28 @@ The plan cannot be changed while the service is suspended. A resume starts the i
 
 ## Domains
 
-DNS is at Cloudflare, with the proxy on for all three names.
+DNS is at Cloudflare, with the proxy on for all names.
 
 | Name | Where it goes |
 | --- | --- |
 | `app.durabull.io` | `CNAME` to the service |
 | `durabull.io` | `CNAME` to the service |
+| `demo.durabull.io` | `CNAME` to the service. Only needed for the demo accounts |
 | `www.durabull.io` | Cloudflare's redirect rule "www to durabull.io", a 301 that keeps path and parameters |
 
 - The proxy caches the files with a hash in their name, which saves bandwidth at Render. Pages and
   API answers are never cached.
 - Render can only verify a name while its proxy is off. Turn it on again once Render shows
   **Verified** and **Certificate Issued**. Visitors notice neither.
-- Render's plan includes two names. That is why `www` is not one of them.
+- Render's plan includes two names. That is why `www` is not one of them. A third, which the demo
+  accounts need, costs $0.25 a month.
 
 ## Deploying
 
 A merge to `main` runs `.github/workflows/ci.yml`:
 
 1. `render-image` builds the image and runs it the way Render does: health check, both surfaces,
-   compression, one process, then a deploy with two releases side by side.
+   compression, a demo account, then a deploy with two releases side by side.
 2. `render-release` waits for every other check, publishes that same image as `cloud-<commit>`,
    skips it if `main` has moved on, and asks Render to deploy exactly this digest.
 3. It then waits until `app.durabull.io` answers with the new commit three times in a row and moves
@@ -119,6 +122,56 @@ What a lease cannot do:
   Webhooks carry an `Idempotency-Key`, so their receivers can tell. Email, Slack and Linear cannot.
 - A delivery that was claimed but not sent before a crash waits ten minutes, a Stripe event five.
 - Versions without the lease (1.49.0 and older) do not take part. Turn their jobs off first.
+
+## Demo accounts
+
+Off unless `DURABULL_DEMO_HOST` is set in the dashboard. Visitors of the public site then get a real
+account on made-up jobs for up to two hours. `docs/adr/0004-demo-accounts.md` says how they are kept
+apart from customers.
+
+To switch them on, in this order:
+
+1. Wait until a release that knows them is live, and set nothing before. During a deploy the older
+   release still sends the alerts, and one that does not know demo accounts would send theirs too.
+2. Add `demo.durabull.io` to the service at Render, and a `CNAME` at Cloudflare with the proxy off.
+3. Turn the proxy on once Render shows **Verified** and **Certificate Issued**. The limit
+   of three accounts per address relies on what the proxy says about the sender. Whoever gets around it
+   can take all accounts. Other visitors then get the demo in the browser, and customers notice nothing.
+4. Set `DURABULL_DEMO_HOST=demo.durabull.io` and `DURABULL_DEMO_MEMORY_MB=512`. The button on the
+   landing page follows by itself. Until then it opens the demo that runs in the browser.
+
+| Variable | Meaning |
+| --- | --- |
+| `DURABULL_DEMO_HOST` | The hostname. **Removing it is the off switch**: the service restarts without the store and without the routes |
+| `DURABULL_DEMO_MEMORY_MB` | What the plan allows. Change it together with the plan |
+| `DURABULL_DEMO_ACCOUNTS` | Visitors at a time, 10 if it is not set, 20 at most |
+
+- The server starts the KV store itself, as a second process. If that fails, the log says
+  `[demo] Demo accounts are off`, visitors get the demo in the browser, and customers notice nothing.
+- Every visit writes two lines, `[demo] A visit began` and `[demo] A visit of … min ended`, with the
+  memory in use. The reason `pressure` means that the server ended all visits to protect customers. If
+  that repeats, lower `DURABULL_DEMO_ACCOUNTS`.
+- With ten visitors the container used 240 MB at most, instead of 103 MB, in a test
+  without customers.
+- A deploy ends all visits.
+- Before going back to a release from before the demo accounts, remove `DURABULL_DEMO_HOST` and let the
+  service restart once. That deletes all demo accounts. An older release does not know them and would
+  treat their alerts like those of a customer, and send them. If the server crashed, some can be left.
+  This counts them, and has to say 0 before you go back:
+
+  ```sql
+  SELECT count(*) FROM organization WHERE id LIKE 'durabull-demo-%';
+  ```
+
+  If it does not, delete them. Customers never have such an id:
+
+  ```sql
+  BEGIN;
+  DELETE FROM mcp_audit_event WHERE organization_id LIKE 'durabull-demo-%';
+  DELETE FROM "user" WHERE id LIKE 'durabull-demo-%';
+  DELETE FROM organization WHERE id LIKE 'durabull-demo-%';
+  COMMIT;
+  ```
 
 ## Private Redis connectors
 

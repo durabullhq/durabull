@@ -1,4 +1,4 @@
-import { configureDurabullTelemetry } from '@durabull/analytics/browser'
+import { configureDurabullTelemetry, toDemoEvent } from '@durabull/analytics/browser'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { PostHogProvider } from 'posthog-js/react'
@@ -92,6 +92,10 @@ export function DashboardRoot() {
         persistence: 'localStorage+cookie',
         cross_subdomain_cookie: true,
         debug: config.environment === 'development',
+        // Clicks and recordings would contain what a visitor typed. `toDemoEvent` drops them as well.
+        ...(config.demo
+          ? { before_send: toDemoEvent, autocapture: false, disable_session_recording: true }
+          : {}),
         loaded: (posthog) => {
           try {
             posthog.register(telemetryRuntimeContext)

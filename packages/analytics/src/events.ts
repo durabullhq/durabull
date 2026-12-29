@@ -14,7 +14,9 @@
  */
 export const AnalyticsEvents = {
   // Auth Events
+  /** Server: an account now exists. Count signups with this one. */
   USER_CREATED: 'user_created',
+  /** Browser: the form was sent. With Google and GitHub that is the click, before an account exists. */
   USER_SIGNED_UP: 'user_signed_up',
   USER_SIGNED_IN: 'user_signed_in',
   USER_SIGNED_OUT: 'user_signed_out',
@@ -117,8 +119,16 @@ export const AnalyticsEvents = {
   // Settings Events
   SETTINGS_VIEWED: 'settings_viewed',
 
-  // Demo workspace (made-up data in the browser); the demo itself sends nothing
+  // Demo (docs/demo-analytics.md). The one in the browser is only seen being opened; it sends nothing.
   DEMO_OPENED: 'demo_opened',
+  // Live demo accounts (server)
+  DEMO_VISIT_STARTED: 'demo_visit_started',
+  DEMO_VISIT_REFUSED: 'demo_visit_refused',
+  DEMO_VISIT_ENDED: 'demo_visit_ended',
+  // Live demo accounts (browser)
+  /** Any product event of a visitor, so that the product's own events are about customers only. */
+  DEMO_ACTION: 'demo_action',
+  DEMO_SIGNUP_CLICKED: 'demo_signup_clicked',
 
   // App Lifecycle Events
   APP_UPDATE_CLICKED: 'app_update_clicked',
@@ -135,6 +145,8 @@ export const AnalyticsEvents = {
   UPGRADE_PROMPT_SHOWN: 'upgrade_prompt_shown',
   CHECKOUT_STARTED: 'checkout_started',
   CHECKOUT_COMPLETED: 'checkout_completed',
+  /** The same as an event of the person who paid. The others belong to the organization alone. */
+  USER_CHECKOUT_COMPLETED: 'user_checkout_completed',
   TRIAL_STARTED: 'trial_started',
   TRIAL_ENDED: 'trial_ended',
   SUBSCRIPTION_ACTIVATED: 'subscription_activated',
@@ -328,6 +340,26 @@ export const AnalyticsProperties = {
   SLACK_UNFURLS_ENABLED: 'slack_unfurls_enabled',
   SLACK_MISSING_SCOPE_COUNT: 'slack_missing_scope_count',
   SLACK_IDENTIFIED_MEMBER: 'slack_identified_member',
+
+  // Demo properties (coarse labels and counts only: nothing a visitor typed)
+  /** `live` for an account on the server, `browser` for made-up data in the page. */
+  DEMO_KIND: 'demo_kind',
+  /** Where the button was that somebody clicked. */
+  DEMO_PLACEMENT: 'demo_placement',
+  /** What led to this visit: `site`, `demo_page` or `restart`. */
+  DEMO_ENTRY: 'demo_entry',
+  /** Why a visit was refused or ended. */
+  DEMO_REASON: 'demo_reason',
+  /** The product event behind a `demo_action`. */
+  DEMO_ACTION: 'demo_action',
+  /** False if the browser has no PostHog cookie. Such a visit cannot be linked to a signup. */
+  DEMO_LINKED: 'demo_linked',
+  DEMO_ACCOUNTS_IN_USE: 'demo_accounts_in_use',
+  /** From the start to the last sign of somebody being there. */
+  DEMO_ENGAGED_MINUTES: 'demo_engaged_minutes',
+  DEMO_CHANGES: 'demo_changes',
+  /** Whether the visitor's own agent was `none`, `offered` a token or `used` it. */
+  DEMO_AGENT: 'demo_agent',
 } as const
 
 /** Where in Slack (or Durabull) a Slack interaction happened. */

@@ -47,7 +47,7 @@ import { getSlackChannel, postSlackMessage, SlackApiError } from '../lib/slack/c
 import { appBaseUrl } from '../lib/slack/config'
 import { withSlackToken } from '../lib/slack/token'
 import { requireOrganization } from '../middleware/auth'
-import { isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
+import { canConfigure, requireOrgAdmin } from '../middleware/org-role'
 
 const nameSchema = z.string().trim().min(1).max(120)
 
@@ -268,7 +268,7 @@ const app = new Hono()
     const [destinations, suspended, canManage] = await Promise.all([
       alertDestinationRepository.listByOrganization(organizationId, { type }),
       suspendedResourceIds(organizationId, 'alert_destination'),
-      isOrgAdmin(c),
+      canConfigure(c),
     ])
     const withUsage = await Promise.all(
       destinations.map(async (destination) => ({
@@ -294,7 +294,10 @@ const app = new Hono()
     await assertCapacity(organizationId, 'alerts.destinations')
 
     if (body.type === 'webhook') {
-      const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }])
+      const urlError = await validateWebhookUrls(
+        [{ type: 'webhook', url: body.url }],
+        organizationId
+      )
       if (urlError) {
         return c.json({ error: urlError }, 400)
       }
@@ -376,7 +379,10 @@ const app = new Hono()
       if (existing.type !== 'webhook') {
         return c.json({ error: 'Only webhook destinations have a URL.' }, 400)
       }
-      const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }])
+      const urlError = await validateWebhookUrls(
+        [{ type: 'webhook', url: body.url }],
+        organizationId
+      )
       if (urlError) {
         return c.json({ error: urlError }, 400)
       }

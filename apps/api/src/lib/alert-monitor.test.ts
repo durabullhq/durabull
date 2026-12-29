@@ -23,7 +23,9 @@ import {
   redisHealthSampleRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { demoOrganizationId } from '@durabull/utils/demo-account'
 import { inArray } from 'drizzle-orm'
+import { setDemoDirectory } from '../demo/registry'
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
 import type { NotificationChannel } from './alert-notifier'
 import * as alertNotifierModule from './alert-notifier'
@@ -92,7 +94,7 @@ function createRule(overrides: Partial<AlertRule> = {}): AlertRule {
   }
 }
 
-function createConnection(): RedisConnection {
+function createConnection(changes: Partial<RedisConnection> = {}): RedisConnection {
   const now = new Date()
 
   return {
@@ -108,6 +110,7 @@ function createConnection(): RedisConnection {
     ...NO_OUTAGE,
     createdAt: now,
     updatedAt: now,
+    ...changes,
   }
 }
 
@@ -175,7 +178,7 @@ async function seedDiscoveredQueues(queueNames: string[]) {
 }
 
 async function listRuleEvents(ruleId: string) {
-  return alertEventRepository.findByRule(ruleId, { offset: 0, limit: 20 })
+  return alertEventRepository.findByRule(ruleId, { offset: 0, limit: 100 })
 }
 
 async function loadMonitorModule() {
@@ -1230,6 +1233,67 @@ describe('alert monitor', () => {
     expect(visitedConnectionIds).toEqual([testConnectionId])
   })
 
+  it('polls demo accounts after the customers, and never lets them hold up the next round', async () => {
+    const demoIds: string[] = []
+    for (const name of ['Demo 1', 'Demo 2']) {
+      const { id } = await redisConnectionRepository.create({
+        name,
+        url: 'redis://localhost:6379/1',
+        environment: 'development',
+        isDefault: false,
+        organizationId: TEST_ORG_ID,
+      })
+      demoIds.push(id)
+    }
+    const visited: string[] = []
+    let release = () => {}
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let reachedDemo = () => {}
+    const waitsForDemo = new Promise<void>((resolve) => {
+      reachedDemo = resolve
+    })
+    mock.module('./redis', () => ({
+      ...realRedisModule,
+      getRedis: mock(async (connectionId: string) => {
+        visited.push(connectionId)
+        if (demoIds.includes(connectionId)) {
+          reachedDemo()
+          await stalled
+        }
+        return {
+          info: mock(async () => 'used_memory:1\r\nmaxmemory:100'),
+          disconnect: mock(() => {}),
+        }
+      }),
+    }))
+    setDemoDirectory({
+      hostname: 'demo.localhost',
+      redisOptions: () => null,
+      connectionIds: () => demoIds,
+      queueNames: [],
+      mayAddIncident: () => true,
+      countIncident: () => {},
+    })
+    try {
+      const { __alertMonitorTestUtils } = await loadMonitorModule()
+      const first = __alertMonitorTestUtils.runPollCycle()
+      await waitsForDemo
+      expect(visited).toEqual([testConnectionId, demoIds[0]!])
+
+      // The first round still waits for a visitor's store.
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(visited).toEqual([testConnectionId, demoIds[0]!, testConnectionId])
+      release()
+      await first
+      expect(visited.at(-1)).toBe(demoIds[1]!)
+    } finally {
+      release()
+      setDemoDirectory(null)
+    }
+  })
+
   it('prunes expired Redis health history during cleanup in bounded batches', async () => {
     const oldSnapshot = buildRedisHealthSnapshot(
       ['used_memory:1', 'maxmemory:100', 'used_cpu_sys:1', 'used_cpu_user:1'].join('\r\n'),
@@ -1541,6 +1605,66 @@ describe('alert monitor', () => {
     expect(dispatchAlertNotificationMock).toHaveBeenCalledTimes(1)
     // A job that has its alert is recognized by its id; its data is not transferred again.
     expect(queue.getJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops adding incidents to a demo account that has enough of them', async () => {
+    mock.module('./alert-notifier', () => ({
+      dispatchAlertNotification: mock(async () => {}),
+      processAlertDeliveries: mock(async () => {}),
+    }))
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const organizationId = demoOrganizationId('1d0f')
+    const db = await getDb()
+    await db
+      .insert(organization)
+      .values({ id: organizationId, name: 'Shop', slug: 'shop', createdAt: new Date() })
+    const { id: connectionId } = await redisConnectionRepository.create({
+      organizationId,
+      name: 'Shop',
+      url: 'redis://localhost:6379/1',
+    })
+    const rule = await alertRuleRepository.create({
+      organizationId,
+      connectionId,
+      name: 'Every failed job',
+      type: 'job_failed',
+      config: { maxIssuesPerPoll: 500 },
+    })
+    let left = 30
+    setDemoDirectory({
+      hostname: 'demo.localhost',
+      redisOptions: () => null,
+      connectionIds: () => [connectionId],
+      queueNames: [],
+      mayAddIncident: (id) => id === connectionId && left > 0,
+      countIncident: () => {
+        left -= 1
+      },
+    })
+    const failed = Array.from({ length: 200 }, (_, index) => `job-${index}`)
+    const queue = {
+      getRanges: async (_types: unknown, start = 0, end = 0) => failed.slice(start, end + 1),
+      getJob: async (id: string) => ({ id, finishedOn: Date.now() }),
+    }
+    const scan = (queueName: string) =>
+      __alertMonitorTestUtils.scanFailedJobsAndMaybeAlert(
+        rule,
+        queue,
+        createConnection({ id: connectionId, organizationId }),
+        queueName
+      )
+    try {
+      await scan('email-send')
+      expect(await listRuleEvents(rule.id)).toHaveLength(25)
+      await scan('image-resize')
+      expect(await listRuleEvents(rule.id)).toHaveLength(30)
+      // The visit is over, or another process serves it.
+      setDemoDirectory(null)
+      await scan('order-processing')
+      expect(await listRuleEvents(rule.id)).toHaveLength(30)
+    } finally {
+      setDemoDirectory(null)
+    }
   })
 
   describe('failed jobs that stay in Redis', () => {

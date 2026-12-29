@@ -7,10 +7,11 @@ import {
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
+import { isDemoRedisUrl } from '@durabull/utils/demo-account'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
-import { Redis } from 'ioredis'
+import type { Redis } from 'ioredis'
 import { z } from 'zod'
 import { changedFields, describeActivity } from '../activity/middleware'
 import {
@@ -26,6 +27,7 @@ import {
   assertCanDial,
   buildDialOptions,
   closeRedisConnection,
+  createClientForAddress,
   findRefusedAddress,
   forgetRedisFailures,
   getRedis,
@@ -34,7 +36,7 @@ import {
 import { InternalRedisAddressError } from '../lib/redis-target'
 import { validateRedisUrlForEnvironment } from '../lib/url-validation'
 import { requireOrganization } from '../middleware/auth'
-import { canOperate, isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
+import { canConfigure, canOperate, isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 import { connectionTestRateLimiter } from '../middleware/rate-limit'
 
 /** Marks a private connection. Direct ones have no `kind`. */
@@ -54,10 +56,9 @@ async function dialOnce(url: string, options: { allowSelfSignedCerts?: boolean }
   try {
     // A socket whose DNS lookup fails is never freed under Bun, so fail before creating one.
     await assertCanDial(url)
-    redis = new Redis(url, {
+    redis = createClientForAddress(url, {
       connectTimeout: 5000,
       maxRetriesPerRequest: 1,
-      lazyConnect: true,
       ...buildDialOptions(options),
     })
     // connect() rejects with the same error, which the caller answers.
@@ -141,7 +142,7 @@ const app = new Hono()
     const [dbConnections, suspended, canManage, mayOperate] = await Promise.all([
       redisConnectionRepository.findAll(organizationId),
       suspendedResourceIds(organizationId, 'connection'),
-      isOrgAdmin(c),
+      canConfigure(c),
       canOperate(c),
     ])
 
@@ -175,8 +176,9 @@ const app = new Hono()
       return c.json({ error: 'Connection not found' }, 404)
     }
 
-    // Only its connector knows the address of a private one.
-    const canViewSecret = !isConnectorRedisUrl(conn.url) && (await isOrgAdmin(c))
+    // Only its connector knows the address of a private one, and a demo account has none to show.
+    const canViewSecret =
+      !isConnectorRedisUrl(conn.url) && !isDemoRedisUrl(conn.url) && (await isOrgAdmin(c))
     const suspended = await isResourceSuspended('connection', conn.id)
     // Last, so nothing can fail between counting the view and showing the URL. HEAD shows nothing.
     if (canViewSecret && c.req.method !== 'HEAD' && isFirstUrlView(c.get('user')?.id, conn.id)) {

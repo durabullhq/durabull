@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { AnalyticsEvents } from '@durabull/analytics/events'
+import { captureUserServerEvent } from '@durabull/analytics/server'
 import {
   type BillingInterval,
   LIVE_SUBSCRIPTION_STATUSES,
@@ -213,6 +215,21 @@ export async function startCheckout(
   })
 }
 
+function recordPurchase(attempt: CheckoutAttempt): void {
+  const properties = {
+    plan: attempt.planCode,
+    billing_interval: attempt.billingInterval,
+    trial: attempt.trial,
+  }
+  recordBillingEvent('checkout_completed', attempt.organizationId, properties)
+  if (!attempt.createdByUserId) return
+  void captureUserServerEvent({
+    event: AnalyticsEvents.USER_CHECKOUT_COMPLETED,
+    userId: attempt.createdByUserId,
+    properties,
+  }).catch((error) => console.warn('[billing] Could not record a checkout:', String(error)))
+}
+
 /**
  * Targeted refresh after the customer returns from Checkout. The session must
  * belong to this organization; access still comes only from reconciliation.
@@ -231,16 +248,12 @@ export async function confirmCheckoutReturn(
   }
   if (session.status === 'complete') {
     await reconcileOrganization(organizationId, { reason: 'checkout_return' })
-    recordBillingEvent('checkout_completed', organizationId, {
-      plan: attempt.planCode,
-      billing_interval: attempt.billingInterval,
-      trial: attempt.trial,
-    })
+    recordPurchase(attempt)
   }
   return { status: session.status }
 }
 
-type OpenCheckoutAttempt = NonNullable<
+type CheckoutAttempt = NonNullable<
   Awaited<ReturnType<typeof billingRepository.findOpenCheckoutAttempt>>
 >
 
@@ -250,7 +263,7 @@ type OpenCheckoutAttempt = NonNullable<
  * (and can no longer complete) or already complete. Call with the
  * organization lock held.
  */
-async function closeOpenAttempt(open: OpenCheckoutAttempt): Promise<'closed' | 'completed'> {
+async function closeOpenAttempt(open: CheckoutAttempt): Promise<'closed' | 'completed'> {
   if (open.stripeSessionId) {
     const gateway = getBillingGateway()
     await gateway.expireCheckoutSession(open.stripeSessionId)
@@ -273,15 +286,16 @@ export async function cancelCheckoutAttempt(
 ): Promise<{ status: 'canceled' | 'complete' | 'none' }> {
   const result = await billingRepository.withOrganizationLock(organizationId, async () => {
     const open = await billingRepository.findOpenCheckoutAttempt(organizationId)
-    if (!open) return 'none' as const
+    if (!open) return { status: 'none' as const }
     return (await closeOpenAttempt(open)) === 'completed'
-      ? ('complete' as const)
-      : ('canceled' as const)
+      ? { status: 'complete' as const, paid: open }
+      : { status: 'canceled' as const }
   })
-  if (result === 'complete') {
+  if (result.status === 'complete') {
     await reconcileOrganization(organizationId, { reason: 'checkout_return' })
+    recordPurchase(result.paid)
   }
-  return { status: result }
+  return { status: result.status }
 }
 
 /** What the owner wants to do in the Customer Portal; decides where the session opens. */

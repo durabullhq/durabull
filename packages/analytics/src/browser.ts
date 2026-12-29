@@ -17,3 +17,4 @@ export {
   trackUserCreated,
   type UserProperties,
 } from './client'
+export { toDemoEvent } from './demo'

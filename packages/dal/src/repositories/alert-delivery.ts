@@ -9,6 +9,7 @@ import type { AlertDelivery } from '../db/schemas/alert-delivery/types'
 import { alertEvent } from '../db/schemas/alert-event/schema'
 import type { AlertEvent } from '../db/schemas/alert-event/types'
 import { type BackgroundFence, ownsBackgroundWorkSql } from './background-lease'
+import { customersFirst } from './customers-first'
 
 /** A claim older than this is taken to be abandoned, and another process may claim the row. */
 export const STALE_CLAIM_MS = 10 * 60 * 1000
@@ -484,7 +485,7 @@ export const alertDeliveryRepository = {
             candidate.next_retry_at IS NULL
             OR candidate.next_retry_at <= ${now}
           )
-        ORDER BY candidate.created_at
+        ORDER BY ${customersFirst(sql`candidate.organization_id`)}, candidate.created_at
         LIMIT ${limit}
         FOR UPDATE SKIP LOCKED
       )

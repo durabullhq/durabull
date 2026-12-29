@@ -1,5 +1,6 @@
+import { DEMO_ID_PATTERN } from '@durabull/utils/demo-account'
 import { uuidv7 } from '@durabull/utils/uuid'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, notLike, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import {
   getEnvRedisConnectionIdsForOrganization,
@@ -122,7 +123,8 @@ export const redisConnectionRepository = {
    * Get every active Redis connection ID without organization scope.
    * In env-managed mode, this seeds each organization and returns only IDs
    * derived from the current environment configuration. Persisted rows from a
-   * previous configuration are deliberately excluded.
+   * previous configuration are deliberately excluded. So are the connections of demo accounts,
+   * which only the process that lends them out can reach.
    */
   async findAllIdsUnsafe(): Promise<string[]> {
     const db = await getDb()
@@ -145,6 +147,7 @@ export const redisConnectionRepository = {
     const connections = await db
       .select({ id: redisConnection.id })
       .from(redisConnection)
+      .where(notLike(redisConnection.organizationId, DEMO_ID_PATTERN))
       .orderBy(redisConnection.createdAt)
     return connections.map((connection) => connection.id)
   },

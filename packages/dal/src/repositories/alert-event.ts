@@ -14,6 +14,7 @@ import { alertRule } from '../db/schemas/alert-rule/schema'
 import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { user } from '../db/schemas/user/schema'
 import { type AlertDeliveryInput, lockAlertEvents, releaseAnnouncedWith } from './alert-delivery'
+import { customersFirst } from './customers-first'
 
 export type AlertEventWithAckUser = AlertEvent & { acknowledgedByName: string | null }
 
@@ -987,7 +988,8 @@ export const alertEventRepository = {
    * Firing events that reference an individual job (context.jobId), across all
    * organizations. Used by the background monitor to auto-resolve alerts whose
    * job has since completed. Ordered oldest-first so long-firing events are
-   * checked before fresh ones when the limit truncates the sweep.
+   * checked before fresh ones when the limit truncates the sweep, and those of
+   * demo accounts last.
    */
   async findFiringJobEvents(options: {
     limit: number
@@ -1009,7 +1011,7 @@ export const alertEventRepository = {
           excluded.length > 0 ? notInArray(alertEvent.connectionId, [...excluded]) : undefined
         )
       )
-      .orderBy(alertEvent.firedAt)
+      .orderBy(customersFirst(alertEvent.organizationId), alertEvent.firedAt)
       .limit(options.limit)
   },
 
@@ -1333,7 +1335,7 @@ export const alertEventRepository = {
           )`
         )
       )
-      .orderBy(asc(alertEvent.updatedAt))
+      .orderBy(customersFirst(alertEvent.organizationId), asc(alertEvent.updatedAt))
       .limit(Math.max(1, Math.min(limit, 500)))
   },
 

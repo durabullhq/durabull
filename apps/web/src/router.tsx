@@ -71,7 +71,7 @@ export function getRouter({ basepath }: { basepath?: string } = {}) {
         retry: (failureCount, error) => {
           // Don't retry on 401 errors
           if (isUnauthorizedError(error)) {
-            handleUnauthorized()
+            handleUnauthorized(error)
             return false
           }
 
@@ -94,7 +94,7 @@ export function getRouter({ basepath }: { basepath?: string } = {}) {
         onError: (error) => {
           // Handle 401 errors in mutations
           if (isUnauthorizedError(error)) {
-            handleUnauthorized()
+            handleUnauthorized(error)
           }
         },
       },

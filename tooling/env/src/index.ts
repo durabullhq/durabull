@@ -147,7 +147,18 @@ const envSchema = z.object({
   DURABULL_SECRET_ENCRYPTION_KEY: optionalString,
   DURABULL_REDIS_PORT: optionalInt,
   DURABULL_REDIS_URL_DEFAULT: optionalString,
-  DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING: optionalString,
+  /**
+   * Hostname on which visitors of the public site borrow a demo account (docs/adr/0004), such as
+   * `demo.example.com`. Off without it: no route, process or row exists.
+   */
+  DURABULL_DEMO_HOST: optionalString,
+  /** How many visitors can have a demo account at the same time. 10 by default. */
+  DURABULL_DEMO_ACCOUNTS: optionalInt,
+  /**
+   * What the plan of this server allows, such as 512. Demo accounts give way before it is used up.
+   * Without it, the limit of the container counts, which not every platform shows.
+   */
+  DURABULL_DEMO_MEMORY_MB: optionalInt,
   /**
    * Let teams connect a Redis in a private network through the outbound-only connector
    * (docs/adr/0003). Off by default: no route, socket or UI exists without it.
@@ -185,7 +196,6 @@ const envSchema = z.object({
   SLACK_APP_ID: optionalString,
   /** Optional: overrides the OAuth callback derived from APP_BASE_URL. */
   SLACK_OAUTH_REDIRECT_URI: optionalString,
-  DEMO_HEALTH_MAX_AGE_HOURS: optionalNonNegativeInt,
   /** Durabull Cloud subscriptions. Never enable for desktop or self-hosted installs. */
   DURABULL_BILLING_ENABLED: optionalBoolean,
   /** Rollback switch: false stops new purchases while webhooks keep reconciling. */

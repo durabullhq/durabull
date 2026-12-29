@@ -59,7 +59,7 @@ const app = new Hono()
 
     await requireDeliveryFeature(organizationId, 'webhook')
     await assertCapacity(organizationId, 'alerts.destinations')
-    const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }])
+    const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }], organizationId)
     if (urlError) {
       return c.json({ error: urlError }, 400)
     }
@@ -108,7 +108,10 @@ const app = new Hono()
       })
 
       if (body.url !== undefined) {
-        const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }])
+        const urlError = await validateWebhookUrls(
+          [{ type: 'webhook', url: body.url }],
+          organizationId
+        )
         if (urlError) {
           return c.json({ error: urlError }, 400)
         }

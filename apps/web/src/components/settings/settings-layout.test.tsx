@@ -1,11 +1,12 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { SettingsLayout } from '@/components/settings/settings-layout'
+import { AdminActions, SettingsLayout } from '@/components/settings/settings-layout'
 
 const appModeState = vi.hoisted(() => ({
   isAuthless: false,
   billingEnabled: false,
   weeklyEmailEnabled: false,
+  isLiveDemo: false,
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -54,6 +55,26 @@ describe('SettingsLayout', () => {
     expect(screen.getByRole('link', { name: /connections/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /team/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /about/i })).toBeInTheDocument()
+  })
+
+  it('leaves out signing in, and explains missing actions, in the live demo', () => {
+    appModeState.isAuthless = false
+    appModeState.isLiveDemo = true
+    try {
+      render(
+        <SettingsLayout orgSlug="acme">
+          <AdminActions canManage={false} note="Only owners can do this.">
+            <button type="button">Add</button>
+          </AdminActions>
+        </SettingsLayout>
+      )
+      expect(screen.queryByRole('link', { name: 'Authentication' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Service accounts' })).not.toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Team' })).toBeInTheDocument()
+      expect(screen.getByTestId('admin-only-note')).toHaveTextContent('Read-only in the demo.')
+    } finally {
+      appModeState.isLiveDemo = false
+    }
   })
 
   it('links notifications only where the weekly summary is sent', () => {

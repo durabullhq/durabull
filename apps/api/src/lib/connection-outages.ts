@@ -6,6 +6,7 @@ import {
 import { isEmailConfigured, sendConnectionUnreachableEmail } from '@durabull/email'
 import { env } from '@durabull/env'
 import { recordActivity } from '../activity/recorder'
+import { servedDemoConnectionIds } from '../demo/registry'
 import { backgroundFence, mayContinueBackgroundWork } from './background-tasks'
 import { suspendAfterDays } from './connection-outage-state'
 import { closeRedisConnection, hasOpenRedisClient, RedisUnavailableError } from './redis'
@@ -37,14 +38,23 @@ let observations = new Map<string, boolean>()
 /** What answered since the current suspension run began, which may be too late for its query. */
 let reachedMeanwhile: Set<string> | null = null
 
+/**
+ * The store of a demo account runs next to this process and answers without a network. Counting it
+ * would hide that this server reaches none of its customers.
+ */
+function needsNoNetwork(connectionId: string): boolean {
+  return servedDemoConnectionIds().includes(connectionId)
+}
+
 export function noteReached(connectionId: string): void {
+  if (needsNoNetwork(connectionId)) return
   reachedMeanwhile?.add(connectionId)
   observations.set(connectionId, true)
 }
 
 /** Call with whatever a poll failed with. Only a failure to connect counts, not a slow answer. */
 export function noteUnreachable(connectionId: string, error: unknown): void {
-  if (!(error instanceof RedisUnavailableError)) return
+  if (!(error instanceof RedisUnavailableError) || needsNoNetwork(connectionId)) return
   // A connector without room, or a Redis that refuses one more client, is there.
   if (error.problem === 'connector_busy' || error.problem === 'connector_limit') return
   if (/max number of clients/i.test(error.message)) return

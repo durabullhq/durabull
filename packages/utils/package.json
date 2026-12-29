@@ -11,6 +11,12 @@
       "require": "./src/connector-url.ts",
       "default": "./src/connector-url.ts"
     },
+    "./demo-account": {
+      "types": "./src/demo-account.ts",
+      "import": "./src/demo-account.ts",
+      "require": "./src/demo-account.ts",
+      "default": "./src/demo-account.ts"
+    },
     "./uuid": {
       "types": "./src/uuid.ts",
       "import": "./src/uuid.ts",
@@ -22,6 +28,12 @@
       "import": "./src/roles.ts",
       "require": "./src/roles.ts",
       "default": "./src/roles.ts"
+    },
+    "./local-sockets": {
+      "types": "./src/local-sockets.ts",
+      "import": "./src/local-sockets.ts",
+      "require": "./src/local-sockets.ts",
+      "default": "./src/local-sockets.ts"
     }
   },
   "scripts": {

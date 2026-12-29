@@ -35,6 +35,7 @@
     "@durabull/dal": "workspace:*",
     "@durabull/email": "workspace:*",
     "@durabull/env": "workspace:*",
+    "@durabull/fleet-demo-workload": "workspace:*",
     "@durabull/mcp": "workspace:*",
     "@durabull/redis-connector": "workspace:*",
     "@durabull/utils": "workspace:*",

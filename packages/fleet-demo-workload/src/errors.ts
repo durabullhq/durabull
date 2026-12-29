@@ -17,7 +17,21 @@ class WorkloadProcessingError extends Error {
     this.name = name
     this.code = code
     this.details = details
+    this.stack = createStack(name, message, details)
   }
+}
+
+/** Looks like the stack of the pretended service. The real one would show Durabull's own files. */
+function createStack(name: string, message: string, { queueName, jobName }: ErrorDetails): string {
+  const step = jobName.replace(/-(.)/g, (_, letter: string) => letter.toUpperCase())
+  const line = 20 + ((jobName.length * 7) % 90)
+  return [
+    `${name}: ${message}`,
+    `    at ${step} (/srv/commerce/src/${queueName}/${jobName}.ts:${line}:13)`,
+    `    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)`,
+    `    at async handle (/srv/commerce/src/${queueName}/worker.ts:42:20)`,
+    `    at async Worker.processJob (/srv/commerce/node_modules/bullmq/dist/cjs/classes/worker.js:512:28)`,
+  ].join('\n')
 }
 
 class PaymentGatewayTimeoutError extends WorkloadProcessingError {

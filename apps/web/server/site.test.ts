@@ -70,7 +70,7 @@ describe('public site', () => {
   })
 
   test('tells the pages which analytics the server is configured for, at run time', async () => {
-    const names = ['POSTHOG_KEY', 'GA_MEASUREMENT_ID'] as const
+    const names = ['POSTHOG_KEY', 'GA_MEASUREMENT_ID', 'DURABULL_DEMO_HOST'] as const
     const previous = names.map((name) => process.env[name])
     const config = async () => {
       const response = await get('https://durabull.io/api/site-config')
@@ -80,10 +80,21 @@ describe('public site', () => {
     }
     try {
       for (const name of names) delete process.env[name]
-      expect(await config()).toEqual({ posthogKey: null, gaMeasurementId: null })
+      expect(await config()).toEqual({
+        posthogKey: null,
+        gaMeasurementId: null,
+        liveDemoUrl: null,
+      })
       process.env.POSTHOG_KEY = ' phc_example '
       process.env.GA_MEASUREMENT_ID = 'G-EXAMPLE'
-      expect(await config()).toEqual({ posthogKey: 'phc_example', gaMeasurementId: 'G-EXAMPLE' })
+      process.env.DURABULL_DEMO_HOST = 'Demo.example.com'
+      expect(await config()).toEqual({
+        posthogKey: 'phc_example',
+        gaMeasurementId: 'G-EXAMPLE',
+        liveDemoUrl: 'https://demo.example.com',
+      })
+      process.env.DURABULL_DEMO_HOST = 'demo.localhost:3000'
+      expect((await config()).liveDemoUrl).toBe('http://demo.localhost:3000')
     } finally {
       names.forEach((name, index) => {
         if (previous[index] === undefined) delete process.env[name]

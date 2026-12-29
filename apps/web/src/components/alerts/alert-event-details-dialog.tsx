@@ -248,6 +248,7 @@ function DeliveryRow({
         : delivery.target
   // Left out on purpose, which is not an error.
   const isLeftOut = delivery.providerMetadata?.pagerDutyState === 'left_out'
+  const isSimulated = delivery.providerMetadata?.simulated === true
 
   return (
     <li className="rounded-lg border bg-card p-3">
@@ -256,10 +257,12 @@ function DeliveryRow({
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{CHANNEL_LABELS[delivery.channelType]}</span>
             <Badge
-              variant={isLeftOut ? 'outline' : DELIVERY_STATUS_VARIANT[delivery.status]}
+              variant={
+                isLeftOut || isSimulated ? 'outline' : DELIVERY_STATUS_VARIANT[delivery.status]
+              }
               className="capitalize"
             >
-              {isLeftOut ? 'not paged' : delivery.status}
+              {isSimulated ? 'simulated' : isLeftOut ? 'not paged' : delivery.status}
             </Badge>
             {typeof delivery.attemptCount === 'number' && delivery.attemptCount > 0 ? (
               <span className="text-xs text-muted-foreground">
@@ -269,6 +272,9 @@ function DeliveryRow({
           </div>
           {deliveryTarget ? (
             <p className="truncate font-mono text-xs text-muted-foreground">{deliveryTarget}</p>
+          ) : null}
+          {isSimulated ? (
+            <p className="text-xs text-muted-foreground">Not sent, because this is a demo.</p>
           ) : null}
         </div>
         {onRetry && isRetryable(delivery.status) ? (

@@ -537,8 +537,10 @@ describe('get_connection_overview', () => {
       async isPaused() {
         return sample.paused
       },
-      async getWorkersCount() {
-        return sample.workers
+      client: Promise.resolve({ options: { db: 0 } }),
+      async getWorkers() {
+        // A worker of a queue with the same name in another database of the server is not ours.
+        return [...Array.from({ length: sample.workers }, () => ({ db: '0' })), { db: '7' }]
       },
     } as never
   }

@@ -18,8 +18,10 @@ import {
   shouldUseEnvConnections,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
 import type { Queue } from 'bullmq'
 import { isBillingEnabled } from '../billing/config'
+import { countIncident, mayAddIncident, servedDemoConnectionIds } from '../demo/registry'
 import { AnnouncementLimit } from './alert-announcements'
 import {
   type AlertEvaluation,
@@ -103,6 +105,8 @@ const EVENT_CLEANUP_MAX_BATCHES = 20
 const LINEAR_IDEMPOTENCY_RETENTION_DAYS = 365
 const DEFAULT_JOB_FAILED_MAX_ISSUES_PER_POLL = 100
 const HARD_CAP_JOB_FAILED_MAX_ISSUES_PER_POLL = 500
+/** Its visitor may add many such rules at once (docs/adr/0004). */
+const MAX_ISSUES_PER_POLL_OF_DEMO = 25
 const DELIVERY_SWEEP_LIMIT = 10
 const MAX_CONCURRENT_DELIVERY_SWEEPS = 10
 const DELIVERY_SWEEP_BUDGET_MS = 20_000
@@ -117,6 +121,7 @@ let jobAutoResolveTimer: ReturnType<typeof setInterval> | null = null
 let startupTimer: ReturnType<typeof setTimeout> | null = null
 let isRunning = false
 let pollInProgress = false
+let demoPollInProgress = false
 let deliverySweepInProgress = false
 let resolutionRecoveryInProgress = false
 let slackSyncInProgress = false
@@ -442,9 +447,12 @@ async function loadSuspensions(): Promise<{
   return { connections: new Set([...unreachable, ...connections]), rules: new Set(rules) }
 }
 
+type ConnectionRules = [connectionId: string, rules: AlertRule[]]
+
 async function runPollCycle(): Promise<void> {
   if (pollInProgress) return
   pollInProgress = true
+  let ofDemoAccounts: ConnectionRules[] = []
 
   try {
     // Skips disabled rules and rules snoozed via mutedUntil; snoozed rules
@@ -460,13 +468,19 @@ async function runPollCycle(): Promise<void> {
         : Promise.resolve([]),
       loadSuspensions(),
     ])
+    // The store of a demo account is only reachable from the process that serves the visit, and
+    // during a deployment there is another one. The query above leaves all of them out.
+    const demoConnections = new Set(servedDemoConnectionIds())
     // Suspended connections and rules stop polling and evaluation; their
     // configuration is preserved and nothing in the customer's Redis changes.
-    const connections = allConnections.filter((id) => !suspended.connections.has(id))
+    const connections = [...allConnections, ...demoConnections].filter(
+      (id) => !suspended.connections.has(id)
+    )
     const activeConnectionIds = new Set(connections)
     const rulesByConnection = new Map<string, AlertRule[]>()
     for (const rule of rules) {
       if (suspended.rules.has(rule.id) || suspended.connections.has(rule.connectionId)) continue
+      if (isDemoAccountId(rule.organizationId) && !demoConnections.has(rule.connectionId)) continue
       // Env-managed connections can leave historical rows and rules behind
       // when configuration changes. Never dial a connection that is no longer
       // part of the active configuration.
@@ -482,22 +496,11 @@ async function runPollCycle(): Promise<void> {
       }
     }
 
-    await processWithConcurrency(
-      Array.from(rulesByConnection.entries()),
-      MAX_CONCURRENT_CONNECTIONS,
-      async ([connectionId, connectionRules]) => {
-        if (!mayContinueBackgroundWork()) return
-        await runConnectionPollOnce(connectionId, async () => {
-          const queueHistory: QueueHistoryProbe | undefined = isQueueHistoryDue(connectionId)
-            ? {}
-            : undefined
-          await processConnection(connectionId, connectionRules, {
-            collectRedisHealth,
-            queueHistory,
-          })
-          if (queueHistory) await sampleQueueHistory(queueHistory)
-        })
-      }
+    const entries = Array.from(rulesByConnection.entries())
+    ofDemoAccounts = entries.filter(([id]) => demoConnections.has(id))
+    await pollConnections(
+      entries.filter(([id]) => !demoConnections.has(id)),
+      MAX_CONCURRENT_CONNECTIONS
     )
     // Not awaited, so that a slow email provider never delays the next poll.
     if (await recordObservations()) void trackBackgroundTask(escalateOutages)
@@ -506,6 +509,37 @@ async function runPollCycle(): Promise<void> {
   } finally {
     pollInProgress = false
   }
+  await pollDemoAccounts(ofDemoAccounts)
+}
+
+/** After the customers and apart from them, so that no visitor can delay an alert of theirs. */
+async function pollDemoAccounts(entries: ConnectionRules[]): Promise<void> {
+  if (demoPollInProgress) return
+  demoPollInProgress = true
+  try {
+    await pollConnections(entries, 1)
+  } catch (error) {
+    console.error('[alert-monitor] Poll cycle of the demo accounts failed:', error)
+  } finally {
+    demoPollInProgress = false
+  }
+}
+
+async function pollConnections(entries: ConnectionRules[], concurrency: number): Promise<void> {
+  const collectRedisHealth = isRedisHealthHistoryEnabled()
+  await processWithConcurrency(entries, concurrency, async ([connectionId, connectionRules]) => {
+    if (!mayContinueBackgroundWork()) return
+    await runConnectionPollOnce(connectionId, async () => {
+      const queueHistory: QueueHistoryProbe | undefined = isQueueHistoryDue(connectionId)
+        ? {}
+        : undefined
+      await processConnection(connectionId, connectionRules, {
+        collectRedisHealth,
+        queueHistory,
+      })
+      if (queueHistory) await sampleQueueHistory(queueHistory)
+    })
+  })
 }
 
 async function runDeliverySweepCycle(): Promise<void> {
@@ -989,7 +1023,12 @@ async function processConnection(
     }
 
     try {
-      await processWithConcurrency(queueNames, MAX_CONCURRENT_QUEUES, processQueue)
+      await processWithConcurrency(
+        queueNames,
+        // One at a time leaves the connections to the database to customers.
+        isDemoAccountId(connection.organizationId) ? 1 : MAX_CONCURRENT_QUEUES,
+        processQueue
+      )
     } finally {
       await alertCheckCursorRepository.recordQuiet(connectionId, quietObservations)
       await finishPagerDutyPages(pagerDutyPages, connection)
@@ -1343,6 +1382,7 @@ async function processAlertEvaluation(
     }
   }
 
+  if (!mayAddIncident(rule)) return
   const { event, created, staleRule } = await alertEventRepository.createOrGetActive(
     {
       alertRuleId: rule.id,
@@ -1364,7 +1404,10 @@ async function processAlertEvaluation(
 
   if (staleRule || !event) return
 
-  if (created) console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
+  if (created) {
+    countIncident(rule.connectionId)
+    console.log(`[alert-monitor] Alert fired: ${evaluation.summary}`)
+  }
   if (!created) {
     await announceOpenIncident(event, rule, connection, announcements)
     return
@@ -1489,7 +1532,9 @@ async function scanFailedJobsAndMaybeAlert(
       ? Math.floor(config.maxIssuesPerPoll)
       : DEFAULT_JOB_FAILED_MAX_ISSUES_PER_POLL
   const maxIssuesPerPoll = Math.min(
-    HARD_CAP_JOB_FAILED_MAX_ISSUES_PER_POLL,
+    isDemoAccountId(rule.organizationId)
+      ? MAX_ISSUES_PER_POLL_OF_DEMO
+      : HARD_CAP_JOB_FAILED_MAX_ISSUES_PER_POLL,
     Math.max(1, requestedMax)
   )
 
@@ -1507,6 +1552,7 @@ async function scanFailedJobsAndMaybeAlert(
   for (const rawJob of jobs) {
     const job = normalizeFailedJob(rawJob)
     if (!job.id) continue
+    if (!mayAddIncident(rule)) return
 
     const dedupeKey = toDedupeKey(job.id)
     const result = await alertEventRepository.createOrGetByDedupeKey(
@@ -1535,6 +1581,7 @@ async function scanFailedJobsAndMaybeAlert(
     // The repository checks its revision under the same lock as event creation.
     if (!result) return
     const { event, created } = result
+    if (created) countIncident(rule.connectionId)
     const jobId = job.id
     const settle = async () => {
       await markLegacyNotificationSentIfComplete(event.id)

@@ -1,4 +1,5 @@
-import { assertAllowedWebhookUrl } from './alert-webhook-url'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
+import { assertAllowedWebhookUrl, parseAllowedWebhookUrl } from './alert-webhook-url'
 
 export interface WebhookNotificationChannel {
   type: 'webhook'
@@ -176,11 +177,14 @@ export function mergeWebhookSecretsOnUpdate<
 }
 
 export async function validateWebhookUrls(
-  channels: WebhookNotificationChannel[]
+  channels: WebhookNotificationChannel[],
+  organizationId: string
 ): Promise<string | null> {
   for (const channel of channels) {
     try {
-      await assertAllowedWebhookUrl(channel.url)
+      // A demo account never sends anything, so its visitors get no name looked up either.
+      if (isDemoAccountId(organizationId)) parseAllowedWebhookUrl(channel.url)
+      else await assertAllowedWebhookUrl(channel.url)
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }

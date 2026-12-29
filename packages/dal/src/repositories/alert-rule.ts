@@ -10,6 +10,7 @@ import {
 } from '../db/schemas/alert-rule/schema'
 import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { lockAlertEvents } from './alert-delivery'
+import { customersFirst } from './customers-first'
 
 function matchesAlertRuleRevision(current: AlertRule, expected: AlertRule): boolean {
   return (
@@ -315,7 +316,11 @@ export const alertRuleRepository = {
               OR ${alertRule.deletionClaimedAt} < ${staleClaimBefore}
             )`
         )
-        .orderBy(asc(alertRule.deletionRetryAt), asc(alertRule.deletionRequestedAt))
+        .orderBy(
+          customersFirst(alertRule.organizationId),
+          asc(alertRule.deletionRetryAt),
+          asc(alertRule.deletionRequestedAt)
+        )
         .limit(Math.max(1, Math.min(limit, 100)))
         .for('update', { skipLocked: true })
       if (candidates.length === 0) return []

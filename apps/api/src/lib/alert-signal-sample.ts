@@ -8,6 +8,7 @@ import type {
   SignalsError,
   WorkerListProblem,
 } from './alert-signals'
+import { databaseOf } from './queue-workers'
 import { storableText } from './storable-text'
 
 /**
@@ -175,7 +176,7 @@ interface SignalsClient {
   info(section: string): Promise<string>
   client(subcommand: 'LIST'): Promise<unknown>
   /** A cluster has no `db`, and only database 0. */
-  options?: { db?: number }
+  options?: { db?: number; host?: string }
 }
 
 export type SignalQueue = Pick<Queue, 'name' | 'opts' | 'client' | 'keys'>
@@ -201,7 +202,9 @@ async function readWorkerNames(queue: Pick<Queue, 'client'>): Promise<WorkerName
     // In a Redis Cluster this lists one node. It is the right one: workers block on a key of
     // their queue, so they are connected to the node that also answers for the queue here.
     const list = await client.client('LIST')
-    return typeof list === 'string' ? countWorkerNames(list, client.options?.db) : 'unsupported'
+    return typeof list === 'string'
+      ? countWorkerNames(list, await databaseOf(client))
+      : 'unsupported'
   } catch (error) {
     if (!(error instanceof Error) || error.name !== 'ReplyError') return 'failed'
     return /NOPERM|permission|not allowed/i.test(error.message) ? 'forbidden' : 'unsupported'
@@ -211,15 +214,16 @@ async function readWorkerNames(queue: Pick<Queue, 'client'>): Promise<WorkerName
 /**
  * BullMQ names the blocking connection of a worker `<prefix>:<queue in base64>`, followed by
  * `:w:<name>` if the worker has a name. Counts both under the part that stands for the queue. The
- * list covers all databases of the server, and another one can have a queue of the same name.
+ * list covers all databases of the server, and another one can have a queue of the same name. Null
+ * counts them all, see `databaseOf`.
  */
-export function countWorkerNames(list: string, database = 0): Map<string, number> {
+export function countWorkerNames(list: string, database: number | null = 0): Map<string, number> {
   const counts = new Map<string, number>()
   const add = (name: string) => counts.set(name, (counts.get(name) ?? 0) + 1)
   for (const line of list.split('\n')) {
     const name = / name=(\S+)/.exec(line)?.[1] ?? ''
     if (!name.includes(':')) continue
-    if (Number(/ db=(\d+)/.exec(line)?.[1] ?? database) !== database) continue
+    if (database !== null && Number(/ db=(\d+)/.exec(line)?.[1] ?? database) !== database) continue
     add(name)
     for (let at = name.indexOf(':w:'); at !== -1; at = name.indexOf(':w:', at + 1)) {
       add(name.slice(0, at))

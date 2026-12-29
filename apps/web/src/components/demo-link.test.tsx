@@ -13,12 +13,15 @@ beforeEach(() => {
 
 describe('DemoLink', () => {
   it('opens the demo for this organization', () => {
-    render(<DemoLink orgSlug="acme" surface="onboarding" />)
+    render(<DemoLink orgSlug="acme" placement="onboarding" />)
     const link = screen.getByRole('link', { name: 'Look around with demo data' })
     expect(link).toHaveAttribute('href', '/~demo?org=acme')
     link.addEventListener('click', (event) => event.preventDefault())
     link.click()
-    expect(trackEvent).toHaveBeenCalledWith('demo_opened', { surface: 'onboarding' })
+    expect(trackEvent).toHaveBeenCalledWith('demo_opened', {
+      demo_placement: 'onboarding',
+      demo_kind: 'browser',
+    })
   })
 
   it.each([
@@ -26,7 +29,7 @@ describe('DemoLink', () => {
     { isAuthless: false, envConnections: true },
   ])('is not offered where a Redis is already at hand: %o', (current) => {
     mode.current = current
-    render(<DemoLink orgSlug="acme" surface="no_connection" />)
+    render(<DemoLink orgSlug="acme" placement="no_connection" />)
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 })

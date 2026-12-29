@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api, type InferResponseType } from '@/lib/api'
 import { APP_BUILD_INFO } from '@/lib/app-version'
+import type { LiveDemoConfig } from '@/lib/live-demo'
 
 type ServerAppConfigResponse = InferResponseType<(typeof api.app.config)['$get'], 200>
 
@@ -11,6 +12,8 @@ export interface AppConfigResponse
   persistence: AppPersistenceMode
   /** Missing from an API older than this page. */
   outboundAddresses?: string[]
+  /** Only on the hostname of the live demo. */
+  demo?: LiveDemoConfig
 }
 
 const FALLBACK_APP_CONFIG: AppConfigResponse = {

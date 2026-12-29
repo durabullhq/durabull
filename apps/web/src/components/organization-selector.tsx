@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useAppMode } from '@/hooks/use-app-mode'
 import {
   type Organization,
   useCheckSlug,
@@ -345,6 +346,7 @@ export function OrganizationSelector({ compact = false }: OrganizationSelectorPr
   const params = useParams({ strict: false })
   const orgSlug = (params as { orgSlug?: string }).orgSlug
 
+  const { isLiveDemo } = useAppMode()
   const { data: organizations, isLoading, error } = useOrganizations()
   const setActiveOrganization = useSetActiveOrganization()
 
@@ -470,11 +472,15 @@ export function OrganizationSelector({ compact = false }: OrganizationSelectorPr
             })}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => setIsCreateDialogOpen(true)} disabled={isSwitching}>
-            <Plus className="text-muted-foreground" aria-hidden />
-            Create organization
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
+          {isLiveDemo ? null : (
+            <>
+              <DropdownMenuItem onClick={() => setIsCreateDialogOpen(true)} disabled={isSwitching}>
+                <Plus className="text-muted-foreground" aria-hidden />
+                Create organization
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           <DropdownMenuItem
             onClick={() =>
               navigate({ to: '/$orgSlug/settings/team', params: { orgSlug: settingsSlug } })

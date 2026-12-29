@@ -54,6 +54,7 @@ import type {
   EditableAlertRule,
 } from '@/hooks/use-alerts'
 import { useAlertDestinations, useLinearMetadata, useTestWebhook } from '@/hooks/use-alerts'
+import { useAppMode } from '@/hooks/use-app-mode'
 import { useEntitlement } from '@/hooks/use-entitlement'
 import { isPlanDenial } from '@/lib/api'
 import { requestUpgrade } from '@/lib/billing'
@@ -174,6 +175,7 @@ export function AlertRuleBuilder({
   linearIntegrationConfigured = false,
   readOnly = false,
 }: AlertRuleBuilderProps) {
+  const { isLiveDemo } = useAppMode()
   const initialTemplate = mode === 'create' ? getAlertRuleTemplate(initialTemplateKey) : null
 
   const [draft, setDraft] = useState<AlertRuleDraft>(() => {
@@ -792,7 +794,11 @@ export function AlertRuleBuilder({
           id={ALERT_RULE_PANEL_IDS.notify}
           step={3}
           title="Tell these people"
-          description="Saved destinations, or a one-off email or webhook. Linear uses the organization defaults unless overridden under Advanced."
+          description={
+            isLiveDemo
+              ? 'This is a demo: nothing is sent. Each incident shows who would have been told.'
+              : 'Saved destinations, or a one-off email or webhook. Linear uses the organization defaults unless overridden under Advanced.'
+          }
         >
           <NotifyPanelBody
             draft={draft}

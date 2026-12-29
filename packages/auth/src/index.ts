@@ -213,6 +213,8 @@ export interface CreateAuthOptions {
    * Hooks reject by throwing a Better Auth APIError.
    */
   organizationPolicy?: OrganizationPolicyHooks
+  /** An account was created, whichever way somebody signed up. Must not throw or take long. */
+  onUserCreated?: (user: { id: string; authMethod: string | null }) => void
 }
 
 export interface OrganizationPolicyHooks {
@@ -239,6 +241,14 @@ export interface OrganizationPolicyHooks {
   afterSeatFreed?: (input: { organizationId: string }) => Promise<void>
   /** Return true when the user may not create another organization (abuse control). */
   hasReachedOrganizationLimit?: (user: { id: string }) => Promise<boolean>
+}
+
+/** `email`, or the provider somebody came back from. */
+function signUpMethod(
+  context: { path?: string; params?: Record<string, string> } | null
+): string | null {
+  if (context?.path?.startsWith('/sign-up/email')) return 'email'
+  return context?.path?.startsWith('/callback/') ? (context.params?.id ?? null) : null
 }
 
 /**
@@ -305,6 +315,13 @@ export async function createAuth(options?: CreateAuthOptions) {
       },
     },
     databaseHooks: {
+      user: {
+        create: {
+          after: async (created, context) => {
+            options?.onUserCreated?.({ id: created.id, authMethod: signUpMethod(context) })
+          },
+        },
+      },
       session: {
         create: {
           after: async (session) => {

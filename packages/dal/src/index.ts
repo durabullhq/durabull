@@ -296,6 +296,10 @@ export {
   type OutageSuspension,
   type UnreachableConnection,
 } from './repositories/connection-outage'
+export {
+  type DemoAccountRows,
+  demoAccountRepository,
+} from './repositories/demo-account'
 export { linearIntegrationRepository } from './repositories/linear-integration'
 export {
   type LinearIssueResolutionClaim,

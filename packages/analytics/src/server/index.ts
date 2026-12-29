@@ -1,6 +1,8 @@
 export {
   captureAnonymousServerEvent,
   captureMcpAnalyticsServerEvent,
+  captureUserServerEvent,
+  captureVisitorServerEvent,
   type IngestCollectBatchResult,
   ingestTelemetryCollectBatch,
   isDurabullTelemetryCollectConfigured,
@@ -53,3 +55,4 @@ export {
   type TelemetryDistribution,
 } from './runtime'
 export { type TelemetryValidationResult, validateTelemetryPayload } from './validate'
+export { type PosthogVisitor, posthogCookieName, readPosthogVisitor } from './visitor'

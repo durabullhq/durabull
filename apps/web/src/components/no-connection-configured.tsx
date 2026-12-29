@@ -123,7 +123,7 @@ export function NoConnectionConfigured({
               </Button>
             </>
           )}
-          <DemoLink orgSlug={orgSlug} surface="no_connection" />
+          <DemoLink orgSlug={orgSlug} placement="no_connection" />
         </>
       }
     />

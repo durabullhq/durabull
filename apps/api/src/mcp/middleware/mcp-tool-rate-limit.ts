@@ -180,7 +180,8 @@ export function createMcpToolRateLimitMiddleware() {
         correlationId,
         principalType: auditPrincipal.principalType,
         principalId: auditPrincipal.principalId,
-        organizationId: null,
+        // Rows of a demo account are deleted with it, but only if they say whose they are.
+        organizationId: c.get('demoVisit')?.organization.id ?? null,
         connectionId: toolCall.connectionId,
         toolName: toolCall.toolName,
         requiredScopes: [],

@@ -31,6 +31,8 @@ vi.mock('@tanstack/react-router', () => ({
   ),
 }))
 
+const mode = vi.hoisted(() => ({ isLiveDemo: false }))
+vi.mock('@/hooks/use-app-mode', () => ({ useAppMode: () => mode }))
 vi.mock('@/components/app-top-bar', () => ({
   useAppTopBar: vi.fn(),
 }))
@@ -107,6 +109,16 @@ describe('AlertRuleBuilder', () => {
       '≥ 25 new failures within 5 min'
     )
     expect(screen.getByTestId('sentence-token-queues')).toHaveTextContent('any queue')
+  })
+
+  it('says in the live demo that nothing is sent', () => {
+    mode.isLiveDemo = true
+    try {
+      renderBuilder({ mode: 'edit', rule: createRule() })
+      expect(screen.getByText(/This is a demo: nothing is sent/)).toBeInTheDocument()
+    } finally {
+      mode.isLiveDemo = false
+    }
   })
 
   it('shows a rule without letting it be changed in read-only mode', () => {

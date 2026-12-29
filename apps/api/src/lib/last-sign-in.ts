@@ -1,4 +1,5 @@
 import { getDb, user } from '@durabull/dal'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
 import { and, eq, isNull, lt, or } from 'drizzle-orm'
 import { isAuthlessMode } from './authless'
 
@@ -10,7 +11,7 @@ export async function touchUserLastSignIn(
   userId: string | undefined,
   now = new Date()
 ): Promise<void> {
-  if (!userId || isAuthlessMode()) return
+  if (!userId || isAuthlessMode() || isDemoAccountId(userId)) return
 
   const writtenBefore = new Date(now.getTime() - LAST_SIGN_IN_WRITE_INTERVAL_MS)
 

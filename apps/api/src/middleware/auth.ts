@@ -5,6 +5,7 @@ import type { Session, User } from 'better-auth/types'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { isMemberSuspended } from '../billing/entitlements'
+import { isDemoRequest, setDemoIdentity } from '../demo/visitor'
 import { getAuthlessContext, isAuthlessMode } from '../lib/authless'
 import { rememberOrgRole } from './org-role'
 
@@ -30,6 +31,11 @@ declare module 'hono' {
     organizationRefusal: OrganizationRefusal | null
   }
 }
+
+export const UNAUTHORIZED_BODY = {
+  error: 'Unauthorized',
+  message: 'You must be logged in to access this resource',
+} as const
 
 export const MEMBER_SUSPENDED_BODY = {
   error: 'Forbidden',
@@ -85,6 +91,11 @@ export function createSessionMiddleware(auth?: Auth) {
       c.set('session', context.session)
       c.set('organizationId', context.organization.id)
       c.set('organization', context.organization)
+      return next()
+    }
+
+    if (isDemoRequest(c)) {
+      setDemoIdentity(c)
       return next()
     }
 
@@ -152,6 +163,11 @@ export function createRequireAuthMiddleware(auth?: Auth) {
       return next()
     }
 
+    if (isDemoRequest(c)) {
+      setDemoIdentity(c)
+      return c.get('user') ? next() : c.json(UNAUTHORIZED_BODY, 401)
+    }
+
     if (!auth) {
       return c.json(
         {
@@ -165,13 +181,7 @@ export function createRequireAuthMiddleware(auth?: Auth) {
     const session = await auth.api.getSession({ headers: c.req.raw.headers })
 
     if (!session) {
-      return c.json(
-        {
-          error: 'Unauthorized',
-          message: 'You must be logged in to access this resource',
-        },
-        401
-      )
+      return c.json(UNAUTHORIZED_BODY, 401)
     }
 
     const sessionWithOrg = session.session as SessionWithOrg

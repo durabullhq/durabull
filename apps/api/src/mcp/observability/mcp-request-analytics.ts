@@ -6,10 +6,12 @@ import {
 import { tryGetServerAnalyticsOptions } from '@durabull/analytics/server'
 import { getMcpToolDefinition, MCP_PROMPT_NAMES, parseMcpResourceUri } from '@durabull/mcp'
 import { createMiddleware } from 'hono/factory'
+import { isDemoRequest } from '../../demo/visitor'
 import { parseMcpJsonRpcMethod, parseMcpPolicyOperation } from '../json-rpc-tool-call'
 import { type McpAnalyticsIdentity, recordMcpAnalytics } from './mcp-analytics'
 import {
   detachMcpAnalyticsContext,
+  EXCLUDED_FROM_ANALYTICS,
   mcpAnalyticsContext,
   mcpAnalyticsKey,
   mcpClientFamily,
@@ -108,6 +110,7 @@ export function createMcpRequestAnalyticsMiddleware() {
     if (!tryGetServerAnalyticsOptions()?.enabled) return next()
     // App-level coverage includes ingress limits; mount-level coverage supports standalone ingress.
     if (mcpAnalyticsContext.getStore()) return next()
+    if (isDemoRequest(c)) return mcpAnalyticsContext.run(EXCLUDED_FROM_ANALYTICS, next)
     const started = performance.now()
     const requestedAt = new Date().toISOString()
     const requestKey = crypto.randomUUID()

@@ -3,6 +3,8 @@ import { AnalyticsEvents } from '../events'
 import {
   captureAnonymousServerEvent,
   captureMcpAnalyticsServerEvent,
+  captureUserServerEvent,
+  captureVisitorServerEvent,
   ingestTelemetryCollectBatch,
 } from './capture'
 import {
@@ -741,5 +743,83 @@ describe('captureAnonymousServerEvent rejectOnFailure', () => {
     await expect(
       captureAnonymousServerEvent({ ...heartbeat, properties: { email: 'a@example.com' } })
     ).rejects.toThrow('Anonymous telemetry invalid: invalid_properties')
+  })
+})
+
+type SentEvent = { event: string; properties: Record<string, unknown> }
+
+describe('events of visitors and new users', () => {
+  const originalFetch = globalThis.fetch
+  let sent: { url: string; body: { api_key: string; batch: SentEvent[] } }[]
+  let status: number
+
+  beforeEach(() => {
+    sent = []
+    status = 200
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url: String(url), body: JSON.parse(String(init.body)) })
+      return new Response(null, { status })
+    }) as unknown as typeof fetch
+  })
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    resetServerAnalyticsForTests()
+  })
+
+  const started = {
+    event: AnalyticsEvents.DEMO_VISIT_STARTED,
+    properties: { surface: 'demo', demo_kind: 'live', $session_id: 'session-1' },
+    distinctId: 'anonymous-1',
+  }
+
+  it('keeps a visitor anonymous and out of the numbers about customers', async () => {
+    configure()
+    await captureVisitorServerEvent(started)
+    expect(sent).toHaveLength(1)
+    // The project of the site and the app, or the visit could not be linked to a signup.
+    expect(sent[0]?.body.api_key).toBe('phc_app')
+    const { event, properties } = sent[0]?.body.batch[0] ?? {}
+    expect(event).toBe('demo_visit_started')
+    expect(properties).toMatchObject({
+      ...started.properties,
+      distinct_id: 'anonymous-1',
+      $process_person_profile: false,
+    })
+    expect(properties).not.toHaveProperty('deployment')
+    expect(properties).not.toHaveProperty('$groups')
+  })
+
+  it('sends nothing without a project, in development or with an unknown property', async () => {
+    configure({ appPosthogKey: null })
+    await captureVisitorServerEvent(started)
+    configure({ enabled: false })
+    await captureVisitorServerEvent(started)
+    configure()
+    await expect(
+      captureVisitorServerEvent({ ...started, properties: { queue_name: 'orders' } })
+    ).rejects.toThrow('invalid_properties')
+    expect(sent).toHaveLength(0)
+  })
+
+  it('reports when PostHog refuses', async () => {
+    configure()
+    status = 401
+    await expect(captureVisitorServerEvent(started)).rejects.toThrow('rejected')
+  })
+
+  it('records a signup as the person the browser identifies', async () => {
+    configure()
+    await captureUserServerEvent({
+      event: AnalyticsEvents.USER_CREATED,
+      userId: 'user_1',
+      properties: { auth_method: 'github' },
+    })
+    expect(sent[0]?.body.batch).toHaveLength(1)
+    expect(sent[0]?.body.batch[0]?.properties).toMatchObject({
+      distinct_id: 'user_1',
+      auth_method: 'github',
+      deployment: 'cloud',
+      $process_person_profile: true,
+    })
   })
 })

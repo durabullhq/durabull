@@ -1,7 +1,7 @@
 /**
  * Runs the container image the way Render does, before it is released. It has to start on an empty
- * database, answer, hand the background jobs to a second release, and stop in time.
- * Everything happens in a Docker network without a way out, with made-up settings.
+ * database, answer, open a demo account, hand the background jobs to a second release, and stop in
+ * time. Everything happens in a Docker network without a way out, with made-up settings.
  *
  *   bun scripts/smoke.ts [image]
  */
@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path'
 const POSTGRES = 'postgres:18-bookworm'
 const JOBS_STARTED = '[alert-monitor] Starting'
 const APP_HOST = 'app.example.com'
+const DEMO_HOST = 'demo.example.com'
 const GA_MEASUREMENT_ID = 'G-SMOKETEST'
 /** Render's smallest paid instance. */
 const LIMITS = ['--memory', '512m', '--memory-swap', '512m', '--cpus', '0.5']
@@ -41,6 +42,7 @@ interface Lab {
 interface AskOptions {
   port: number
   headers: Record<string, string>
+  method?: string
 }
 interface Answer {
   status: number
@@ -71,11 +73,13 @@ async function inLab(image: string, run: (lab: Lab) => Promise<void>): Promise<v
     DURABULL_SECRET_ENCRYPTION_KEY: secret(),
     DURABULL_BILLING_ENABLED: 'false',
     GA_MEASUREMENT_ID,
+    DURABULL_DEMO_HOST: DEMO_HOST,
+    DURABULL_DEMO_MEMORY_MB: '512',
   }
 
   /** The image has neither a shell nor curl, so a second container asks the questions. */
-  const request: Lab['request'] = async (app, path, { port, headers }) => {
-    const script = `const r = await fetch(${JSON.stringify(`http://${app}:${port}${path}`)}, { headers: ${JSON.stringify(headers)}, redirect: 'manual', decompress: false, signal: AbortSignal.timeout(5000) }); console.log(JSON.stringify({ status: r.status, headers: Object.fromEntries(r.headers), body: await r.text() }))`
+  const request: Lab['request'] = async (app, path, { port, headers, method = 'GET' }) => {
+    const script = `const r = await fetch(${JSON.stringify(`http://${app}:${port}${path}`)}, { method: '${method}', headers: ${JSON.stringify(headers)}, redirect: 'manual', decompress: false, signal: AbortSignal.timeout(5000) }); console.log(JSON.stringify({ status: r.status, headers: Object.fromEntries(r.headers), body: await r.text() }))`
     return JSON.parse(await docker('exec', client, 'bun', '-e', script)) as Answer
   }
   const until: Lab['until'] = async (what, timeoutMs, check) => {
@@ -148,8 +152,12 @@ export async function smoke(image: string, expectedBuildId: string): Promise<voi
   await inLab(image, async ({ start, request, until, stop }) => {
     // Render picks the port and calls the service by its public hostnames.
     const port = 10_000
-    const visit = (app: string, host: string, path: string, headers = {}) =>
-      request(app, path, { port, headers: { host, 'x-forwarded-proto': 'https', ...headers } })
+    const visit = (app: string, host: string, path: string, headers = {}, method = 'GET') =>
+      request(app, path, {
+        port,
+        method,
+        headers: { host, 'x-forwarded-proto': 'https', ...headers },
+      })
     const launch = async (name: string) => {
       const started = Date.now()
       const app = await start(name, { PORT: String(port) })
@@ -195,8 +203,36 @@ export async function smoke(image: string, expectedBuildId: string): Promise<voi
     await until('Starting the background jobs', 30_000, async () =>
       (await logOf(first.app)).includes(JOBS_STARTED)
     )
+
+    const opened = await visit(
+      first.app,
+      DEMO_HOST,
+      '/api/demo/start',
+      { origin: 'https://durabull.io' },
+      'POST'
+    )
+    expect(
+      opened.status === 303 && opened.headers.location?.startsWith(`https://${DEMO_HOST}/`) === true,
+      `No demo account opens: ${opened.status} ${opened.headers.location}`
+    )
+    const cookie = opened.headers['set-cookie']?.split(';')[0] ?? ''
+    const connections = await visit(first.app, DEMO_HOST, '/api/connections', { cookie })
+    const connectionId = JSON.parse(connections.body).connections?.[0]?.id
+    const queues = await visit(first.app, DEMO_HOST, `/api/c/${connectionId}/queues`, { cookie })
+    expect(
+      queues.status === 200 && JSON.parse(queues.body).queues?.length > 5,
+      `The demo account has no queues: ${queues.status} ${queues.body.slice(0, 200)}`
+    )
+    const elsewhere = await visit(first.app, APP_HOST, '/api/connections', { cookie })
+    const nobody = await visit(first.app, APP_HOST, '/api/connections')
+    expect(
+      elsewhere.status >= 401 && elsewhere.status === nobody.status,
+      `A demo visit works outside the demo: ${elsewhere.status}, without it ${nobody.status}`
+    )
+
+    // The server, and the store of the demo accounts that it starts by itself.
     const processes = (await docker('top', first.app, '-eo', 'pid,comm')).split('\n').slice(1)
-    expect(processes.length === 1, `It runs ${processes.length} processes: ${processes.join()}`)
+    expect(processes.length === 2, `It runs ${processes.length} processes: ${processes.join()}`)
 
     const second = await launch('second')
     await Bun.sleep(10_000)

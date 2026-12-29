@@ -122,7 +122,7 @@ function MutationError({ error }: { error: Error | null }) {
 }
 
 export function TeamSettingsPage() {
-  const { isAuthless } = useAppMode()
+  const { isAuthless, isLiveDemo } = useAppMode()
   const { user } = useAuth()
   const { data: activeOrg, isLoading: orgLoading } = useActiveOrganization()
   const { data: members, isLoading: membersLoading } = useOrganizationMembers()
@@ -140,7 +140,7 @@ export function TeamSettingsPage() {
   const isLoading = orgLoading || membersLoading || invitationsLoading
 
   const currentMembership = members?.find((m) => m.userId === user?.id)
-  const canManageMembers = !isAuthless && isOwnerOrAdminRole(currentMembership?.role)
+  const canManageMembers = !isAuthless && !isLiveDemo && isOwnerOrAdminRole(currentMembership?.role)
   const entitlement = useEntitlement()
   // Members and pending invitations share the plan's seats. With none left,
   // say so before an email address is typed in.

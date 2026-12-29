@@ -1,4 +1,5 @@
 import { billingRepository, canOperateRole, isOwnerOrAdminRole } from '@durabull/dal'
+import { isDemoAccountId } from '@durabull/utils/demo-account'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { isMemberSuspended } from '../billing/entitlements'
@@ -47,6 +48,14 @@ export function rememberOrgRole(c: Context, organizationId: string, userId: stri
 /** Whether the caller is an owner or admin of the active organization. */
 export async function isOrgAdmin(c: Context): Promise<boolean> {
   return isOwnerOrAdminRole(await getOrgRole(c))
+}
+
+/**
+ * What pages show as `canManage`: whether to offer changing connections, destinations and
+ * integrations. Visitors of a demo account are admins of it, but those lead out of the demo.
+ */
+export async function canConfigure(c: Context): Promise<boolean> {
+  return !isDemoAccountId(c.get('organizationId')) && (await isOrgAdmin(c))
 }
 
 /** Whether the caller may change things in the active organization; false for viewers. */

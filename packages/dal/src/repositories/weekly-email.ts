@@ -1,3 +1,4 @@
+import { DEMO_ID_PATTERN } from '@durabull/utils/demo-account'
 import { and, eq, lt, type SQL, sql } from 'drizzle-orm'
 import { getDb } from '../db/client'
 import { alertEvent } from '../db/schemas/alert-event/schema'
@@ -144,7 +145,7 @@ export const weeklyEmailRepository = {
       CROSS JOIN LATERAL (
         SELECT ${turnOf(weekStart, sql`org.id`, sql`d.organization_id = org.id`)} COLLATE "C" AS turn
       ) turns
-      WHERE turn > ${afterTurn}
+      WHERE turn > ${afterTurn} AND org.id NOT LIKE ${DEMO_ID_PATTERN}
         AND EXISTS (
           SELECT 1 FROM ${redisConnection} c
           WHERE c.organization_id = org.id AND ${isMonitored}

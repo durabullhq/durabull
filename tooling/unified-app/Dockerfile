@@ -18,7 +18,17 @@ FROM build AS public
 COPY .build/edge/ /public/
 RUN bun scripts/compress.ts /public
 
-FROM --platform=linux/amd64 gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS render
+# The store of the demo accounts (docs/adr/0004). The server starts it, and only where
+# DURABULL_DEMO_HOST is set. Comes with the libraries that the last stage does not have.
+FROM --platform=linux/amd64 valkey/valkey:8.1-trixie@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0 AS kv
+RUN set -eu; \
+  mkdir -p /rootfs/usr/local/bin /rootfs/usr/lib/x86_64-linux-gnu; \
+  cp /usr/local/bin/valkey-server /rootfs/usr/local/bin/; \
+  ldd /usr/local/bin/valkey-server | awk '$3 ~ /^\// { print $3 }' \
+    | grep -vE '/lib(c|m|ssl|crypto)\.so' \
+    | while read -r library; do cp -L "$library" /rootfs/usr/lib/x86_64-linux-gnu/; done
+
+FROM --platform=linux/amd64 gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS render
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
@@ -28,6 +38,7 @@ ENV NODE_ENV=production \
     DURABULL_MARKETING_HOSTS=durabull.io,www.durabull.io \
     DURABULL_BACKGROUND_LEASE=true \
     DURABULL_SHUTDOWN_DRAIN_MS=20000
+COPY --from=kv /rootfs/ /
 COPY --from=build /out/durabull /app/durabull
 COPY .build/migrations/ /app/migrations/
 COPY --from=public /public/ /app/public/

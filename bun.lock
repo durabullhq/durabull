@@ -25,6 +25,7 @@
         "@durabull/dal": "workspace:*",
         "@durabull/email": "workspace:*",
         "@durabull/env": "workspace:*",
+        "@durabull/fleet-demo-workload": "workspace:*",
         "@durabull/mcp": "workspace:*",
         "@durabull/redis-connector": "workspace:*",
         "@durabull/utils": "workspace:*",
@@ -166,6 +167,7 @@
       "name": "@durabull/analytics",
       "version": "1.0.0",
       "dependencies": {
+        "@durabull/utils": "workspace:*",
         "@posthog/mcp": "0.22.2",
         "posthog-js": "1.351.1",
         "posthog-node": "5.55.0",
@@ -255,6 +257,7 @@
         "ioredis": "^5.4.2",
       },
       "devDependencies": {
+        "@types/bun": "^1.5.0",
         "@types/node": "^22.10.5",
         "typescript": "^5.7.2",
       },
@@ -326,6 +329,7 @@
       "name": "@durabull/scripts",
       "version": "1.0.0",
       "dependencies": {
+        "@durabull/analytics": "workspace:*",
         "@durabull/dal": "workspace:*",
         "@durabull/env": "workspace:*",
         "@durabull/mcp": "workspace:*",

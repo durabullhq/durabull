@@ -1,4 +1,7 @@
+import { env } from '@durabull/env'
 import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
+import { isDemoRedisUrl } from '@durabull/utils/demo-account'
+import { allowsLocalSockets } from '@durabull/utils/local-sockets'
 
 /**
  * Shared Redis URL validation.
@@ -13,6 +16,18 @@ export interface RedisUrlValidationResult {
 }
 
 /**
+ * ioredis reads its options from the query string too, and `path` there names a socket. So does an
+ * address without the two slashes, such as `redis:/tmp/redis.sock`. The code that connects checks
+ * again what ioredis made of the address, because it parses it differently.
+ */
+function namesForbiddenSocket(url: string, parsed: URL): boolean {
+  const isSocket = parsed.searchParams.has('path') || !/^\s*rediss?:\/\//i.test(url)
+  return isSocket && !allowsLocalSockets(env)
+}
+
+const LOCAL_SOCKET_ERROR = 'Unix sockets are not supported. Use a redis:// or rediss:// address.'
+
+/**
  * Strict production-safe Redis URL validation.
  */
 export function validateRedisUrl(url: string): RedisUrlValidationResult {
@@ -25,6 +40,8 @@ export function validateRedisUrl(url: string): RedisUrlValidationResult {
         error: `Invalid protocol "${parsed.protocol}". Only redis:// and rediss:// are allowed.`,
       }
     }
+
+    if (namesForbiddenSocket(url, parsed)) return { valid: false, error: LOCAL_SOCKET_ERROR }
 
     const port = parsed.port ? parseInt(parsed.port, 10) : 6379
     if (port < 1 || port > 65535) {
@@ -65,6 +82,9 @@ export function validateRedisUrlForEnvironment(url: string): RedisUrlValidationR
   if (isConnectorRedisUrl(url.trim())) {
     return { valid: false, error: 'This address is reserved. Create a private connection instead.' }
   }
+  if (isDemoRedisUrl(url)) {
+    return { valid: false, error: 'This address is reserved for demo accounts.' }
+  }
   if (allowsInternalConnections()) {
     try {
       const parsed = new URL(url)
@@ -74,6 +94,7 @@ export function validateRedisUrlForEnvironment(url: string): RedisUrlValidationR
           error: `Invalid protocol "${parsed.protocol}". Only redis:// and rediss:// are allowed.`,
         }
       }
+      if (namesForbiddenSocket(url, parsed)) return { valid: false, error: LOCAL_SOCKET_ERROR }
       return {
         valid: true,
         hostname: parsed.hostname,

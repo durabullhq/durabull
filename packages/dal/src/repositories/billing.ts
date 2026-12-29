@@ -1,5 +1,6 @@
+import { DEMO_ID_PATTERN } from '@durabull/utils/demo-account'
 import { isOwnerRole } from '@durabull/utils/roles'
-import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, notLike, or, sql } from 'drizzle-orm'
 import { getDatabaseMode, getDb, getPgLockPool } from '../db/client'
 import { alertDestination } from '../db/schemas/alert-destination/schema'
 import { alertRule } from '../db/schemas/alert-rule/schema'
@@ -457,11 +458,13 @@ export const billingRepository = {
     return rows[0] ?? null
   },
 
+  /** Demo accounts have no plan, so they are not among them. */
   async listAllOrganizationIds(): Promise<Array<{ id: string; createdAt: Date }>> {
     const db = await getDb()
     return db
       .select({ id: organization.id, createdAt: organization.createdAt })
       .from(organization)
+      .where(notLike(organization.id, DEMO_ID_PATTERN))
       .orderBy(asc(organization.createdAt))
   },
 

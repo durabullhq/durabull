@@ -137,7 +137,7 @@ export default function PrivacyPage() {
       <PageHeading label="Legal · Durabull" title="Privacy Policy">
         <p>{policyDescription}</p>
         <p className="v2-mono mt-5 text-[var(--v2-muted)]">
-          Last updated: <time dateTime="2026-12-26">December 26, 2026</time>
+          Last updated: <time dateTime="2026-12-28">December 28, 2026</time>
         </p>
       </PageHeading>
 
@@ -296,6 +296,13 @@ function PrivacyAnalyticsSection() {
         website also loads Google Analytics in production when a measurement ID is configured.
         Provider-enabled features, including session replay, may process page content and
         interactions under the operator’s analytics settings.
+      </p>
+      <p>
+        When you open a live demo account, Durabull records in the same PostHog project when the
+        visit began and ended, which pages and features were used, and whether you connected an
+        agent. This is linked to the analytics cookie of the website, so that Durabull can tell
+        whether the demo leads to signups, and is associated with your account if you create one. It
+        does not include what you type into the demo.
       </p>
       <p>
         Durabull’s separate sanitized telemetry stream is enabled in production, including desktop

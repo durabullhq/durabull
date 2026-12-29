@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
 const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
 
 vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+vi.mock('@/hooks/use-app-mode', () => ({ useAppMode: () => ({ isLiveDemo: false }) }))
 
 vi.mock('@/hooks/use-alerts', () => ({
   useLinearIntegration: () => ({

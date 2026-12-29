@@ -1,7 +1,7 @@
 import posthog from 'posthog-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('posthog-js', () => ({ default: { init: vi.fn() } }))
+vi.mock('posthog-js', () => ({ default: { init: vi.fn(), capture: vi.fn() } }))
 
 const configured = { posthogKey: 'phc_example', gaMeasurementId: 'G-EXAMPLE' }
 const tag = () => document.getElementById('durabull-google-analytics') as HTMLScriptElement | null
@@ -10,9 +10,11 @@ const tag = () => document.getElementById('durabull-google-analytics') as HTMLSc
 async function open(hostname: string, answer: () => Response) {
   const ask = vi.fn(async () => answer())
   vi.stubGlobal('fetch', ask)
-  const { posthogReady, startSiteAnalytics } = await import('./site-analytics')
+  const { captureOnSite, posthogReady, startSiteAnalytics } = await import('./site-analytics')
   const ready = vi.fn()
   void posthogReady.then(ready)
+  captureOnSite('demo_opened', { demo_kind: 'live' })
+  expect(posthog.capture).not.toHaveBeenCalled()
   await startSiteAnalytics(hostname)
   return { ask, ready, startSiteAnalytics }
 }
@@ -23,6 +25,7 @@ describe('analytics of the public site', () => {
     vi.stubEnv('PUBLIC_SITE_URL', 'https://durabull.io')
     vi.stubEnv('PUBLIC_WEB_APP_URL', 'https://app.durabull.io')
     vi.mocked(posthog.init).mockClear()
+    vi.mocked(posthog.capture).mockClear()
     tag()?.remove()
   })
   afterEach(() => {
@@ -37,6 +40,8 @@ describe('analytics of the public site', () => {
     await startSiteAnalytics('durabull.io')
     expect(ask).toHaveBeenCalledExactlyOnceWith('/api/site-config')
     expect(ready).toHaveBeenCalledOnce()
+    // Clicked before PostHog had started.
+    expect(posthog.capture).toHaveBeenCalledExactlyOnceWith('demo_opened', { demo_kind: 'live' })
     expect(posthog.init).toHaveBeenCalledExactlyOnceWith(
       'phc_example',
       expect.objectContaining({ api_host: 'https://app.durabull.io/ingest' })
@@ -56,6 +61,7 @@ describe('analytics of the public site', () => {
       throw new TypeError('offline')
     })
     expect(posthog.init).not.toHaveBeenCalled()
+    expect(posthog.capture).not.toHaveBeenCalled()
     expect(tag()).toBeNull()
   })
 

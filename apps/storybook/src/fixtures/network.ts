@@ -304,6 +304,8 @@ export const appConfig = {
 }
 function readFixture(path: string, url: URL): unknown {
   const list = <T>(items: T[]) => (state === 'empty' ? [] : items)
+  // A public site without statistics, whose demo runs in the browser alone.
+  if (path === '/site-config') return { posthogKey: null, gaMeasurementId: null, liveDemoUrl: null }
   if (path === '/app/config' || path === '/app/version')
     return path.endsWith('version')
       ? {

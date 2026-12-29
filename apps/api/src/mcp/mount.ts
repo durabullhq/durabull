@@ -1,15 +1,18 @@
 import { env } from '@durabull/env'
 import type { McpToolInvocationAuditInput } from '@durabull/mcp'
 import { createMcpRoutes, getDefaultAllowedHosts, getProductionAllowedHosts } from '@durabull/mcp'
+import { buildMcpUnauthorizedResponse } from '@durabull/mcp/auth'
 
 import { createMiddleware } from 'hono/factory'
+import { belongsOnHost, demoHostname } from '../demo/registry'
+import { requestHostname } from '../demo/visitor'
 import { APP_VERSION } from '../lib/build-info'
 import {
   describeMcpChange,
   hashMcpToolInput,
   writeMcpAuditEventNonBlocking,
 } from './audit/mcp-audit'
-import { assertMcpAuthConfiguration } from './auth/mcp-auth-config'
+import { assertMcpAuthConfiguration, getMcpAuthConfig } from './auth/mcp-auth-config'
 import { createMcpSessionMiddleware } from './auth/mcp-session-middleware'
 import { createMcpToolRateLimitMiddleware } from './middleware/mcp-tool-rate-limit'
 import {
@@ -51,6 +54,14 @@ import { pauseQueueHandler, resumeQueueHandler } from './tools/queue-mutation-ha
 import { resolveAlertEventHandler } from './tools/resolve-alert-event-handler'
 import { getScheduledJobHandler, listScheduledJobsHandler } from './tools/scheduled-jobs-handlers'
 
+/** Demo visitors reach MCP on their own hostname, where only their tokens work. */
+function withDemoHost(hosts: ReadonlySet<string>): ReadonlySet<string> {
+  const hostname = demoHostname()
+  if (!hostname) return hosts
+  const port = env.APP_BASE_URL && new URL(env.APP_BASE_URL).port
+  return new Set([...hosts, hostname, `${hostname}:443`, ...(port ? [`${hostname}:${port}`] : [])])
+}
+
 /**
  * Thin API ingress: mounts MCP Streamable HTTP transport at `/mcp`.
  * Protocol, transport, the tool/resource/prompt catalog, and schemas live in `@durabull/mcp`;
@@ -71,9 +82,11 @@ export async function mountMcpIngress() {
     version: APP_VERSION,
     observabilityMiddleware: createMcpRequestAnalyticsMiddleware(),
     widgetDomain: appOrigin,
-    allowedHosts: isProduction
-      ? getProductionAllowedHosts(appBaseUrl)
-      : getDefaultAllowedHosts({ appBaseUrl, includeDevHosts: true }),
+    allowedHosts: withDemoHost(
+      isProduction
+        ? getProductionAllowedHosts(appBaseUrl)
+        : getDefaultAllowedHosts({ appBaseUrl, includeDevHosts: true })
+    ),
     corsOrigins: [appOrigin],
     allowHostnameWithoutPort: !isProduction,
     toolHandlers: {
@@ -189,6 +202,12 @@ export async function mountMcpIngress() {
       authMiddleware,
       createMiddleware(async (c, next) => {
         const principal = await resolveMcpPrincipal(c.get('mcpSession'))
+        const accountId =
+          principal?.type === 'service_account' ? principal.organizationId : principal?.userId
+        // Tokens are remembered for a while, so one of a demo could outlive its account.
+        if (principal && !belongsOnHost(accountId, requestHostname(c))) {
+          return buildMcpUnauthorizedResponse(getMcpAuthConfig(appBaseUrl).resourceMetadataUrl)
+        }
         if (principal) c.set('mcpPrincipal', principal)
         return next()
       }),

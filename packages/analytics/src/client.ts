@@ -1,3 +1,4 @@
+import { isDemoAccountId } from '@durabull/utils/demo-account'
 import posthog from 'posthog-js'
 import { AnalyticsEvents } from './events'
 import { isKnownDurabullTelemetryEvent, PAGEVIEW_EVENT, sanitizeTelemetryEvent } from './sanitizer'
@@ -193,9 +194,12 @@ export function initAnalytics(
 /**
  * Identify a user when they sign up or log in
  * This associates all future events with this user
+ *
+ * Never for the user of a demo account: the visitor only borrows it. They keep the anonymous id they
+ * came with, or nobody could tell afterwards that they signed up.
  */
 export function identifyUser(user: UserProperties) {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || isDemoAccountId(user.id)) {
     return
   }
 
@@ -214,7 +218,7 @@ export function identifyUser(user: UserProperties) {
  * Call this when a user creates or joins an organization
  */
 export function identifyOrganization(organization: OrganizationProperties) {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || isDemoAccountId(organization.id)) {
     return
   }
 
@@ -309,9 +313,12 @@ export function trackPageView(path: string, properties?: Record<string, unknown>
 
 /**
  * Reset the user identity (call on logout)
+ *
+ * Whoever was not identified stays who they are. The id is shared with the public site, and a visitor
+ * who leaves a demo account may still sign up.
  */
 export function resetIdentity() {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || !hasIdentifiedPosthogUser) {
     return
   }
 

@@ -19,6 +19,12 @@ export class TokenBucketStore {
     this.buckets.clear()
   }
 
+  /** For work whose size shows only afterwards. The bucket may owe tokens, and then has to refill. */
+  charge(key: string, tokens: number): void {
+    const bucket = this.buckets.get(key)
+    if (bucket) bucket.tokens -= tokens
+  }
+
   take(key: string, policy: TokenBucketPolicy, now = Date.now()) {
     let bucket = this.buckets.get(key)
     if (!bucket) {

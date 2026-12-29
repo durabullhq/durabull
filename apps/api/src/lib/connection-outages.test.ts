@@ -18,6 +18,7 @@ import {
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
+import { setDemoDirectory } from '../demo/registry'
 import { listConnectionsHandler } from '../mcp/tools/list-connections-handler'
 import { __alertMonitorTestUtils } from './alert-monitor'
 import { resetAuthlessStateForTests } from './authless'
@@ -196,6 +197,29 @@ describe('recording outages', () => {
     expect(await poll(HOUR, [1, 2], [])).toBe(true)
     expect((await find(1)).unreachableSince).toEqual(at(HOUR))
     warning.mockRestore()
+  })
+
+  it('does not take the store of a demo account for proof that the network works', async () => {
+    const warning = spyOn(console, 'warn').mockImplementation(() => {})
+    setDemoDirectory({
+      hostname: 'demo.example.test',
+      redisOptions: () => null,
+      connectionIds: () => [idOf(99)],
+      queueNames: [],
+      mayAddIncident: () => true,
+      countIncident: () => {},
+    })
+    try {
+      for (const index of [3, 4, 5]) await addConnection(index)
+      expect(await poll(0, [1, 2, 3, 4, 5], [99])).toBe(false)
+      expect((await find(1)).unreachableSince).toBeNull()
+      // And a store that is gone is no outage of a customer.
+      expect(await poll(HOUR, [99], [])).toBe(false)
+      expect((await find(99)).unreachableSince).toBeNull()
+    } finally {
+      setDemoDirectory(null)
+      warning.mockRestore()
+    }
   })
 
   it('is off outside the cloud unless it is configured', async () => {
@@ -523,6 +547,36 @@ describe('reconnecting', () => {
       expect(answer.status).toBe(200)
       expect(await connectionOutageRepository.findSuspendedIds()).toEqual([])
     } finally {
+      server.stop(true)
+    }
+  })
+
+  it('does not open a socket file where the store of the demo has one', async () => {
+    let opened = 0
+    const path = join(directory, 'kv.sock')
+    const server = Bun.listen({
+      unix: path,
+      socket: {
+        open: () => {
+          opened += 1
+        },
+        data: () => {},
+      },
+    })
+    try {
+      const { app, id } = await appWithSuspended('redis://127.0.0.1:1/0')
+      // Such an address could be saved before it was refused.
+      await (await getDb())
+        .update(redisConnection)
+        .set({ url: encryptRedisUrl(`redis://localhost/0?path=${path}`) })
+        .where(eq(redisConnection.id, id))
+      mutableEnv.DURABULL_DEMO_HOST = 'demo.example.test'
+      const answer = await app.request(`/api/connections/${id}/reconnect`, { method: 'POST' })
+      expect(answer.status).toBe(400)
+      expect(opened).toBe(0)
+      expect(await connectionOutageRepository.findSuspendedIds()).toEqual([id])
+    } finally {
+      mutableEnv.DURABULL_DEMO_HOST = undefined
       server.stop(true)
     }
   })

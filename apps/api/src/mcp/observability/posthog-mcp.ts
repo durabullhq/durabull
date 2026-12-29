@@ -30,6 +30,7 @@ export function instrumentMcpAnalytics(server: unknown): void {
       // Existing ingress analytics covers listings, handshakes and rejected calls.
       if (event.event !== E.ToolCall) return null
       const context = mcpAnalyticsContext.getStore()
+      if (context?.excluded) return null
       if (context) context.sdkToolCallCaptured = true
       const properties: Record<string, unknown> = {
         mcp_server_instance: serverInstance,
