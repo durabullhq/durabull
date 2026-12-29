@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.51.1](https://github.com/durabullhq/durabull/compare/v1.51.0...v1.51.1) (2026-12-29)
+
+
+### Fixes
+
+* never create a queue that does not exist ([#233](https://github.com/durabullhq/durabull/issues/233)) ([854900b](https://github.com/durabullhq/durabull/commit/854900bc1bcd2e94e89df295fcdc301cb43f447c))
+
 ## [1.51.0](https://github.com/durabullhq/durabull/compare/v1.50.0...v1.51.0) (2026-12-29)
 
 
