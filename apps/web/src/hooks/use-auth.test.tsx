@@ -257,6 +257,11 @@ describe('useAuth app config sync', () => {
     await setSession(signedIn('user-1', 'org-1'))
     await settle(queryClient)
     queryClient.setQueryData(['organizations', 'list'], [{ slug: 'first' }])
+    await queryClient.fetchQuery({
+      queryKey: ['invitation', 'one'],
+      queryFn: () => 'for everyone',
+      meta: { sameForEveryUser: true },
+    })
     let answer: (value: string) => void = () => {}
     const pending = queryClient
       .fetchQuery({
@@ -279,6 +284,7 @@ describe('useAuth app config sync', () => {
     expect(queryClient.getQueryData(['organizations', 'list'])).toBeUndefined()
     expect(queryClient.getQueryData(['late'])).toBeUndefined()
     expect(queryClient.getQueryData(appConfigQueryKey)).toBeDefined()
+    expect(queryClient.getQueryData(['invitation', 'one'])).toBe('for everyone')
   })
 
   it('syncs each query client on its own', async () => {

@@ -117,11 +117,13 @@ function forgetOrganizationConfig(queryClient: QueryClient) {
 
 /**
  * Organizations, queues and members of one user must not be shown to the next one in this browser,
- * who would even be sent to an organization they cannot open. The app config is synced on its own.
+ * who would even be sent to an organization they cannot open. The app config is synced on its own,
+ * and queries with `meta.sameForEveryUser` stay.
  */
 function forgetUserData(queryClient: QueryClient, nextUserId: string | null) {
   const filters = {
-    predicate: (query: Query) => query.queryKey[0] !== appConfigQueryKey[0],
+    predicate: (query: Query) =>
+      query.queryKey[0] !== appConfigQueryKey[0] && !query.meta?.sameForEveryUser,
   }
   // Pages that stay open for the next user load again. After a sign-out they could only be refused.
   if (nextUserId) void queryClient.resetQueries(filters)
