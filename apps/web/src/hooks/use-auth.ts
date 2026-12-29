@@ -1,6 +1,6 @@
 import { identifyUser, resetIdentity } from '@durabull/analytics/client'
 import { authClient } from '@durabull/auth/client'
-import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { type Query, type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { type AppConfigResponse, appConfigQueryKey } from './use-app-config'
@@ -116,6 +116,19 @@ function forgetOrganizationConfig(queryClient: QueryClient) {
 }
 
 /**
+ * Organizations, queues and members of one user must not be shown to the next one in this browser,
+ * who would even be sent to an organization they cannot open. The app config is synced on its own.
+ */
+function forgetUserData(queryClient: QueryClient, nextUserId: string | null) {
+  const filters = {
+    predicate: (query: Query) => query.queryKey[0] !== appConfigQueryKey[0],
+  }
+  // Pages that stay open for the next user load again. After a sign-out they could only be refused.
+  if (nextUserId) void queryClient.resetQueries(filters)
+  else queryClient.removeQueries(filters)
+}
+
+/**
  * Convenience hook that provides the session with loading state
  * and auth methods with proper typing.
  */
@@ -165,6 +178,7 @@ export function useAuth() {
       forgetOrganizationConfig(queryClient)
     }
     appConfigSyncedFor.set(queryClient, { userId, organizationId: configOrganizationId })
+    if (synced?.userId && synced.userId !== userId) forgetUserData(queryClient, userId)
     if (!userId) return
     void queryClient.invalidateQueries({ queryKey: appConfigQueryKey })
   }, [queryClient, user, configOrganizationId])

@@ -432,7 +432,6 @@ test.describe('Authentication Integration', () => {
   }
 })
 
-
 test.describe('Account switching', () => {
   test.use({ storageState: { cookies: [], origins: [] } })
   test('does not reuse the previous organization after signing in as another user', async ({ page }) => {
