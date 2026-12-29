@@ -1,0 +1,59 @@
+name: Redeploy an Earlier Release
+
+# Goes back to a release that was live before. Database migrations are not undone.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full hash of a commit on main that has been released
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: render-release
+  cancel-in-progress: false
+
+jobs:
+  redeploy:
+    name: Redeploy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    env:
+      IMAGE: ghcr.io/durabullhq/durabull
+      COMMIT: ${{ inputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Find the image
+        id: find
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Enter the full commit hash."; exit 1; }
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digest="$(docker buildx imagetools inspect "$IMAGE:cloud-$COMMIT" --format '{{.Manifest.Digest}}')"
+          echo "image=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy
+        run: bun tooling/unified-app/scripts/render.ts "$RELEASE" "$COMMIT"
+        env:
+          RELEASE: ${{ steps.find.outputs.image }}
+          CLOUD_DEPLOY_HOOK_URL: ${{ secrets.CLOUD_DEPLOY_HOOK_URL }}
+
+      - name: Mark it as the live release
+        run: docker buildx imagetools create --tag "$IMAGE:cloud" "$RELEASE"
+        env:
+          RELEASE: ${{ steps.find.outputs.image }}

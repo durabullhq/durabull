@@ -223,4 +223,29 @@ describe('redisConnectionRepository encryption', () => {
       expect(await redisConnectionRepository.findByIdUnsafe(id)).not.toBeNull()
     }
   })
+
+  it('verifyEncryptionKeyParity succeeds on matching key and throws on mismatched key', async () => {
+    await setupBaseOrganization()
+    await redisConnectionRepository.verifyEncryptionKeyParity()
+
+    await redisConnectionRepository.create({
+      name: 'Parity Check Connection',
+      url: 'redis://localhost:6379/0',
+      environment: 'production',
+      isDefault: true,
+      organizationId: TEST_ORG_ID,
+    })
+
+    await expect(redisConnectionRepository.verifyEncryptionKeyParity()).resolves.toBeUndefined()
+
+    const originalKey = mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY
+    mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = Buffer.alloc(32, 99).toString('base64')
+    try {
+      await expect(redisConnectionRepository.verifyEncryptionKeyParity()).rejects.toThrow(
+        'Failed to decrypt Redis connection URL'
+      )
+    } finally {
+      mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = originalKey
+    }
+  })
 })

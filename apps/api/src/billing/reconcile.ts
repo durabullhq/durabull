@@ -235,7 +235,11 @@ function emitLifecycleEvents(
 }
 
 /** Reconcile every organization that has a Stripe Customer (scheduled sweep). */
-export async function reconcileAllOrganizations(options: { reason: string }): Promise<{
+export async function reconcileAllOrganizations(options: {
+  reason: string
+  /** Asked before each organization, so a long run ends when its process has to. */
+  mayContinue?: () => boolean
+}): Promise<{
   reconciled: number
   failed: number
 }> {
@@ -243,6 +247,7 @@ export async function reconcileAllOrganizations(options: { reason: string }): Pr
   let reconciled = 0
   let failed = 0
   for (const account of accounts) {
+    if (options.mayContinue?.() === false) break
     try {
       await reconcileOrganization(account.organizationId, { reason: options.reason })
       reconciled += 1

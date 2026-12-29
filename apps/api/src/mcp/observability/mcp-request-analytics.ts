@@ -9,6 +9,7 @@ import { createMiddleware } from 'hono/factory'
 import { parseMcpJsonRpcMethod, parseMcpPolicyOperation } from '../json-rpc-tool-call'
 import { type McpAnalyticsIdentity, recordMcpAnalytics } from './mcp-analytics'
 import {
+  detachMcpAnalyticsContext,
   mcpAnalyticsContext,
   mcpAnalyticsKey,
   mcpClientFamily,
@@ -144,6 +145,7 @@ export function createMcpRequestAnalyticsMiddleware() {
       try {
         await next()
       } finally {
+        detachMcpAnalyticsContext(context)
         const status = c.error ? 500 : c.res.status
         const body = c.get('mcpRequestJsonBody')
         const method = parseMcpJsonRpcMethod(body) ?? c.req.header('mcp-method')

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import SlackIntegrationPage from '../../../docs/app/integrations/slack/page'
-import '@docs/styles/v2.css'
+import SlackIntegrationPage from '@/marketing/pages/integrations-slack'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/Pages/Slack Integration',
   component: SlackIntegrationPage,

@@ -90,7 +90,8 @@ function EnvTag({ env }: { env: ConnectionEnvironment | null }) {
 }
 
 export function ConnectionSelector() {
-  const { connections, currentConnection, setCurrentConnection, isLoading, error } = useConnection()
+  const { connections, currentConnection, setCurrentConnection, canManage, isLoading, error } =
+    useConnection()
   const { orgSlug } = useParams({ strict: false }) as { orgSlug?: string }
 
   if (isLoading) {
@@ -227,6 +228,10 @@ export function ConnectionSelector() {
                     </span>
                   ) : connection.enabled === false ? (
                     <span className="ml-2 shrink-0 text-xs text-muted-foreground">Disabled</span>
+                  ) : connection.unreachable ? (
+                    <span className="ml-2 shrink-0 text-xs text-status-danger">
+                      {connection.unreachable.suspendedAt ? 'Suspended' : 'Unreachable'}
+                    </span>
                   ) : null}
                   {currentConnection?.id === connection.id && (
                     <Check className="ml-2 h-3.5 w-3.5 text-foreground" />
@@ -242,7 +247,7 @@ export function ConnectionSelector() {
             <DropdownMenuItem asChild className="cursor-pointer text-muted-foreground">
               <Link to="/$orgSlug/settings/connections" params={{ orgSlug }}>
                 <Settings2 />
-                Manage connections
+                {canManage ? 'Manage connections' : 'View connections'}
               </Link>
             </DropdownMenuItem>
           </>

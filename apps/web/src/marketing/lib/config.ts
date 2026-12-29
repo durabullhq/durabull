@@ -1,0 +1,21 @@
+/**
+ * Configuration for the docs/marketing site
+ */
+
+// The URL of the main web application (for auth links)
+export const WEB_APP_URL = process.env.PUBLIC_WEB_APP_URL || 'https://app.durabull.io'
+
+// Site URL for this docs/marketing site
+export const SITE_URL = process.env.PUBLIC_SITE_URL || 'https://durabull.io'
+
+// Team inbox for support, sales and security
+export const CONTACT_EMAIL = 'hello@durabull.io'
+
+// Desktop distribution and release links
+export const GITHUB_RELEASE_URL = 'https://github.com/durabullhq/durabull/releases/latest'
+export const MAC_DOWNLOAD_URL = GITHUB_RELEASE_URL
+export const MAC_CHECKSUM_URL =
+  'https://github.com/durabullhq/durabull/releases/latest/download/durabull-macos-arm64.sha256'
+export const WINDOWS_DOWNLOAD_URL = GITHUB_RELEASE_URL
+export const WINDOWS_ZIP_DOWNLOAD_URL = GITHUB_RELEASE_URL
+export const HOMEBREW_INSTALL_COMMAND = 'brew install --cask durabullhq/tap/durabull'

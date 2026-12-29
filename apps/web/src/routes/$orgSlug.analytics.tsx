@@ -12,6 +12,7 @@ function AnalyticsFallbackRoute() {
   return (
     <NoConnectionConfigured
       orgSlug={orgSlug}
+      connectionPage="analytics"
       area="Analytics"
       icon={BarChart3}
       description="Analytics needs a connection before Durabull can aggregate queue health, throughput, and fleet-level risk signals."

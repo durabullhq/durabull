@@ -505,7 +505,7 @@ function shouldSkipRowNavigation(target: EventTarget | null): boolean {
  * Prevents unnecessary re-renders when other queues change
  */
 const QueueTableRow = memo(function QueueTableRow({ queue }: QueueTableRowProps) {
-  const { currentConnection } = useConnection()
+  const { currentConnection, canOperate } = useConnection()
   const connectionId = currentConnection?.id ?? ''
   const navigate = useNavigate()
   // Get orgSlug from route params for org-scoped navigation
@@ -628,20 +628,24 @@ const QueueTableRow = memo(function QueueTableRow({ queue }: QueueTableRowProps)
                 View details
               </Link>
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={handleTogglePause} disabled={isToggling}>
-              {queue.isPaused ? (
-                <>
-                  <Play />
-                  Resume queue
-                </>
-              ) : (
-                <>
-                  <Pause />
-                  Pause queue
-                </>
-              )}
-            </DropdownMenuItem>
+            {canOperate ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={handleTogglePause} disabled={isToggling}>
+                  {queue.isPaused ? (
+                    <>
+                      <Play />
+                      Resume queue
+                    </>
+                  ) : (
+                    <>
+                      <Pause />
+                      Pause queue
+                    </>
+                  )}
+                </DropdownMenuItem>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       </TableCell>

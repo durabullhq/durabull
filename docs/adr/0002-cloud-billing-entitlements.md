@@ -34,7 +34,8 @@ evaluation, queued deliveries and history queries.
    error with the same `data.code`.
 7. **Billing narrows, never widens.** Plan checks run after authentication, membership, role and MCP
    scope policy. A plan never expands a token's consented scopes; ADR-0001's opt-in writes,
-   redaction and tenant isolation are unchanged. The MCP billing organization is derived from the
+   redaction and tenant isolation are unchanged. Likewise `members.viewer_role` gates only *giving* someone
+   the viewer role; the role itself is enforced on every plan, so a downgrade never widens access. The MCP billing organization is derived from the
    authorized connection (delegated users) or the bound organization (service accounts).
 8. **Reversible suspension.** Over-limit resources are suspended through
    `billing_resource_suspension`, never deleted, and billing never mutates customer Redis data.

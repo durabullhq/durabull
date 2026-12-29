@@ -24,6 +24,10 @@ const {
   acknowledgeEventMutateAsyncMock: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
     children,
@@ -45,6 +49,15 @@ vi.mock('@tanstack/react-router', () => ({
 // The tab row has its own queries; these tests cover the view beneath it.
 vi.mock('@/components/alerts/alerts-view-switcher', () => ({
   AlertsHeader: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+}))
+
+// Covered by its own tests; it has its own queries.
+vi.mock('@/components/alerts/suggested-alerts', () => ({
+  SuggestedAlerts: ({ onShownChange }: { onShownChange?: (shown: boolean) => void }) => (
+    <button type="button" onClick={() => onShownChange?.(true)}>
+      Show the offer
+    </button>
+  ),
 }))
 
 vi.mock('@/components/app-top-bar', () => ({
@@ -136,6 +149,30 @@ describe('ConnectionIncidentsView', () => {
     expect(within(filters).getByRole('button', { name: /^Acknowledged/ })).toBeInTheDocument()
     expect(screen.getByText('resolved in 24h')).toBeInTheDocument()
     expect(screen.getByText('3')).toBeInTheDocument()
+  })
+
+  it.each([
+    [false],
+    [undefined],
+  ])('offers no incident actions when canOperate is %s', async (canOperate) => {
+    access.canOperate = canOperate
+    try {
+      render(
+        <ConnectionIncidentsView
+          orgSlug="acme"
+          connectionId="conn-1"
+          status="open"
+          onStatusChange={vi.fn()}
+        />
+      )
+      expect(screen.getByText('resolved in 24h')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^resolve(?!d)/i })).not.toBeInTheDocument()
+      const menu = screen.queryByRole('button', { name: 'Incident actions' })
+      if (menu) await userEvent.click(menu)
+      expect(screen.queryByRole('menuitem', { name: /resolve|acknowledge/i })).toBeNull()
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('maps the open filter to firing events and resolves incidents', async () => {
@@ -249,6 +286,31 @@ describe('ConnectionIncidentsView', () => {
     expect(screen.getByText('No open incidents')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'View rules' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Create rule' })).toBeInTheDocument()
+  })
+
+  it('leaves the next step to the suggested alerts while they are offered', async () => {
+    const user = userEvent.setup()
+    useConnectionAlertRulesMock.mockReturnValue({ isLoading: false, data: { rules: [] } })
+    useConnectionAlertEventsMock.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+      data: { events: [] },
+    })
+    render(
+      <ConnectionIncidentsView
+        orgSlug="acme"
+        connectionId="conn-1"
+        status="open"
+        onStatusChange={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('link', { name: 'Create rule' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Show the offer' }))
+    expect(screen.queryByRole('link', { name: 'Create rule' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'View rules' })).toBeInTheDocument()
+    expect(screen.getByText(/Turn on alerts above/)).toBeInTheDocument()
   })
 
   it('shows an error card with a retry action when events fail to load', async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
-import { alertEventRepository, redisConnectionRepository } from '@durabull/dal'
+import { alertEventRepository, NO_OUTAGE, redisConnectionRepository } from '@durabull/dal'
 import { resolveAlertEventHandler } from './resolve-alert-event-handler'
 
 const findById = mock(alertEventRepository.findById)
@@ -26,6 +26,7 @@ describe('resolveAlertEventHandler', () => {
       prefix: 'bull',
       allowSelfSignedCerts: false,
       enabled: true,
+      ...NO_OUTAGE,
       isDefault: false,
       createdAt: new Date(0),
       updatedAt: new Date(0),

@@ -12,6 +12,12 @@ export function useAppMode() {
     hasDurablePersistence: config.persistence === 'postgres',
     /** Durabull Cloud subscriptions are active on this deployment. */
     billingEnabled: config.billing?.enabled === true,
+    /** This server sends the weekly summary. */
+    weeklyEmailEnabled: config.weeklyEmail?.enabled === true,
+    /** Redis in a private network can be connected through the connector. */
+    connectors: config.connectors === true,
+    /** The answer above can change with the active organization. */
+    connectorsByOrganization: config.connectorsByOrganization === true,
     isLoading,
   }
 }

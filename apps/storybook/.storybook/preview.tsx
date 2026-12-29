@@ -3,9 +3,13 @@ import { CatalogProvider } from '../src/catalog-provider'
 import { controlledStory } from '../src/controlled-story'
 import {
   setBillingScenario,
+  setCanManageOrganization,
+  setConnectorFixture,
   setFixtureState,
+  setOutageFixture,
   setSlackFixture,
   setUpdateAvailable,
+  setViewer,
   startFixtures,
 } from '../src/fixtures/network'
 import { setSignedIn } from '../src/mocks/auth'
@@ -27,7 +31,11 @@ const preview: Preview = {
       setFixtureState(parameters.fixtureState ?? 'ready')
       setUpdateAvailable(parameters.updateAvailable === true)
       setBillingScenario(parameters.billingScenario ?? 'team')
+      setCanManageOrganization(parameters.canManageOrganization ?? true)
+      setViewer(parameters.viewer === true)
       setSlackFixture(parameters.slackFixture ?? 'connected')
+      setOutageFixture(parameters.outageFixture ?? 'off')
+      setConnectorFixture(parameters.connectorFixture ?? 'off')
       setSignedIn(parameters.signedIn !== false)
       setDesktop(parameters.desktop === true)
       return {}
@@ -37,7 +45,7 @@ const preview: Preview = {
     controlledStory,
     (Story, context) => (
       <CatalogProvider
-        key={`${context.id}-${context.parameters.fixtureState ?? 'ready'}-${context.parameters.slackFixture ?? 'connected'}`}
+        key={`${context.id}-${context.parameters.fixtureState ?? 'ready'}-${context.parameters.slackFixture ?? 'connected'}-${context.parameters.connectorFixture ?? 'off'}-${context.parameters.outageFixture ?? 'off'}`}
         theme={context.globals.theme === 'dark' ? 'dark' : 'light'}
       >
         {context.title.startsWith('Marketing/') ? (

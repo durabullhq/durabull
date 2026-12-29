@@ -1,17 +1,41 @@
-import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime } from 'bun:test'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+  mock,
+  setSystemTime,
+  spyOn,
+} from 'bun:test'
+import { EventEmitter } from 'node:events'
+import { env } from '@durabull/env'
+import type ConnectorConstructor from 'ioredis/built/connectors/ConnectorConstructor'
+
+interface MockRedisClient {
+  url: string
+  status: string
+  quits: number
+  disconnects: number
+  emit(event: string, error?: Error): void
+  listenerCount(event: string): number
+  endConnection(): void
+}
 
 const queueInstances: Array<{
   name: string
-  opts: { prefix?: string; connection?: { url?: string } }
+  opts: { prefix?: string; connection?: MockRedisClient }
   closed: boolean
-  emit(event: string, error: Error): void
-  endConnection(): void
+  schedulerClosed: boolean
 }> = []
 const scanCalls: Array<Array<string | number>> = []
-const redisInstances: Array<{ url: string }> = []
+const redisInstances: MockRedisClient[] = []
 let connectErrors: string[] = []
-// When set, the next queues' clients never become ready (BullMQ rejects queue.client).
-let queueConnectError: string | null = null
+// When set, connect() stays pending until the client is disconnected.
+let connectHangs = false
+// When set, BullMQ fails to start on the shared client (it rejects queue.client).
+let queueStartError: string | null = null
 let importId = 0
 
 async function importFreshRedis(): Promise<typeof import('./redis')> {
@@ -21,45 +45,26 @@ async function importFreshRedis(): Promise<typeof import('./redis')> {
 
 mock.module('bullmq', () => ({
   Queue: class MockQueue {
-    name: string
-    opts: { prefix?: string; connection?: { url?: string } }
-
     closed = false
-    readonly client: Promise<{ status: string; once(event: string, handler: () => void): void }>
+    schedulerClosed = false
+    readonly client: Promise<unknown>
+    readonly _jobScheduler = {
+      close: async () => {
+        this.schedulerClosed = true
+      },
+    }
 
-    private readonly handlers = new Map<string, (error: Error) => void>()
-    private readonly clientState = { status: 'ready', endHandlers: [] as Array<() => void> }
-
-    constructor(name: string, opts: { prefix?: string; connection?: { url?: string } }) {
-      this.name = name
-      this.opts = opts
-      const state = this.clientState
-      this.client = queueConnectError
-        ? Promise.reject(new Error(queueConnectError))
-        : Promise.resolve({
-            get status() {
-              return state.status
-            },
-            once(event: string, handler: () => void) {
-              if (event === 'end') state.endHandlers.push(handler)
-            },
-          })
+    constructor(
+      readonly name: string,
+      readonly opts: { prefix?: string; connection?: MockRedisClient }
+    ) {
+      this.client = queueStartError
+        ? Promise.reject(new Error(queueStartError))
+        : Promise.resolve(opts.connection)
       queueInstances.push(this)
     }
 
-    on(event: string, handler: (error: Error) => void) {
-      this.handlers.set(event, handler)
-    }
-
-    emit(event: string, error: Error) {
-      this.handlers.get(event)?.(error)
-    }
-
-    // Mirrors ioredis giving up after its reconnect attempts.
-    endConnection() {
-      this.clientState.status = 'end'
-      for (const handler of this.clientState.endHandlers.splice(0)) handler()
-    }
+    on() {}
 
     async close() {
       this.closed = true
@@ -67,37 +72,56 @@ mock.module('bullmq', () => ({
   },
 }))
 
-/** Lets the queue.client promise callbacks in getQueue run. */
-async function flushQueueClients() {
+/** Lets promise callbacks such as queue.client's run. */
+async function flushPromises() {
   await Bun.sleep(0)
 }
 
 mock.module('ioredis', () => ({
-  Redis: class MockRedis {
-    status = 'ready'
-    private readonly handlers = new Map<string, (error: Error) => void>()
+  Redis: class MockRedis extends EventEmitter {
+    status = 'wait'
+    quits = 0
+    disconnects = 0
 
     constructor(
       readonly url: string,
-      readonly opts: unknown
+      readonly options: unknown
     ) {
+      super()
       redisInstances.push(this)
     }
 
     async connect() {
-      if (connectErrors.length === 0) return
-      // Mirrors ioredis: the cause arrives as error events, connect() rejects generically.
-      for (const message of connectErrors) {
-        this.handlers.get('error')?.(new Error(message))
+      if (connectHangs) {
+        await new Promise((resolve) => this.once('end', resolve))
+        throw new Error('Connection is closed.')
       }
+      if (connectErrors.length === 0) {
+        this.status = 'ready'
+        this.emit('ready')
+        return
+      }
+      // Mirrors ioredis: the cause arrives as error events, connect() rejects generically.
+      for (const message of connectErrors) this.emit('error', new Error(message))
       throw new Error('Connection is closed.')
     }
 
-    on(event: string, handler: (error: Error) => void) {
-      this.handlers.set(event, handler)
+    async quit() {
+      this.quits += 1
+      this.endConnection()
     }
 
-    disconnect() {}
+    disconnect() {
+      this.disconnects += 1
+      this.endConnection()
+    }
+
+    // Mirrors ioredis giving up after its reconnect attempts, or finishing a close.
+    endConnection() {
+      if (this.status === 'end') return
+      this.status = 'end'
+      this.emit('end')
+    }
 
     async scan(...args: Array<string | number>): Promise<[string, string[]]> {
       scanCalls.push(args)
@@ -109,6 +133,7 @@ mock.module('ioredis', () => ({
 describe('redis queue prefix handling', () => {
   beforeEach(() => {
     queueInstances.length = 0
+    redisInstances.length = 0
     scanCalls.length = 0
   })
 
@@ -148,6 +173,7 @@ describe('redis queue prefix handling', () => {
 describe('redis connection failure backoff', () => {
   const resolvedHosts: string[] = []
   let unresolvableHosts = new Set<string>()
+  let addresses = ['8.8.8.8']
 
   async function importWithResolver() {
     const redis = await importFreshRedis()
@@ -156,6 +182,7 @@ describe('redis connection failure backoff', () => {
       if (unresolvableHosts.has(hostname)) {
         throw new Error(`getaddrinfo ENOTFOUND ${hostname}`)
       }
+      return addresses
     })
     return redis
   }
@@ -164,9 +191,11 @@ describe('redis connection failure backoff', () => {
     redisInstances.length = 0
     resolvedHosts.length = 0
     unresolvableHosts = new Set()
+    addresses = ['8.8.8.8']
     connectErrors = []
     queueInstances.length = 0
-    queueConnectError = null
+    connectHangs = false
+    queueStartError = null
     setSystemTime(new Date('2026-10-28T00:00:00Z'))
   })
 
@@ -338,16 +367,15 @@ describe('redis connection failure backoff', () => {
     const start = Date.now()
 
     const queue = await getQueue('conn-queue-auth', url, 'email')
-    queueInstances[0]?.emit('error', new Error('NOAUTH Authentication required.'))
+    redisInstances[0]?.emit('error', new Error('NOAUTH Authentication required.'))
 
     setSystemTime(new Date(start + 29_999))
     await expect(getQueue('conn-queue-auth', url, 'email')).rejects.toThrow('NOAUTH')
-    expect(queueInstances).toHaveLength(1)
+    expect(redisInstances).toHaveLength(1)
 
     setSystemTime(new Date(start + 30_000))
-    const rebuilt = await getQueue('conn-queue-auth', url, 'email')
-    expect(rebuilt).not.toBe(queue)
-    expect(queueInstances).toHaveLength(2)
+    expect(await getQueue('conn-queue-auth', url, 'email')).not.toBe(queue)
+    expect(redisInstances).toHaveLength(2)
   })
 
   it('evicts a queue whose connection ended and rebuilds it after the backoff', async () => {
@@ -356,9 +384,9 @@ describe('redis connection failure backoff', () => {
     const start = Date.now()
 
     const queue = await getQueue('conn-queue-end', url, 'email')
-    await flushQueueClients()
-    queueInstances[0]?.emit('error', new Error('connect ECONNREFUSED 10.0.0.1:6379'))
-    queueInstances[0]?.endConnection()
+    redisInstances[0]?.emit('error', new Error('connect ECONNREFUSED 10.0.0.1:6379'))
+    redisInstances[0]?.endConnection()
+    await flushPromises()
 
     expect(queueInstances[0]?.closed).toBe(true)
     setSystemTime(new Date(start + 4_999))
@@ -366,12 +394,11 @@ describe('redis connection failure backoff', () => {
       code: 'REDIS_UNAVAILABLE',
       message: 'Failed to connect to Redis (conn-queue-end): connect ECONNREFUSED 10.0.0.1:6379',
     })
-    expect(queueInstances).toHaveLength(1)
+    expect(redisInstances).toHaveLength(1)
 
     setSystemTime(new Date(start + 5_000))
-    const rebuilt = await getQueue('conn-queue-end', url, 'email')
-    expect(rebuilt).not.toBe(queue)
-    expect(queueInstances).toHaveLength(2)
+    expect(await getQueue('conn-queue-end', url, 'email')).not.toBe(queue)
+    expect(redisInstances).toHaveLength(2)
   })
 
   it('keeps the transport error as the cause when "Connection is closed" follows it', async () => {
@@ -379,57 +406,73 @@ describe('redis connection failure backoff', () => {
     const url = 'redis://refused-queue.example.com:6379'
 
     await getQueue('conn-queue-cause', url, 'email')
-    await flushQueueClients()
-    queueInstances[0]?.emit('error', new Error('connect ECONNREFUSED 10.0.0.1:6379'))
-    queueInstances[0]?.emit('error', new Error('Connection is closed.'))
-    queueInstances[0]?.endConnection()
+    redisInstances[0]?.emit('error', new Error('connect ECONNREFUSED 10.0.0.1:6379'))
+    redisInstances[0]?.emit('error', new Error('Connection is closed.'))
+    redisInstances[0]?.endConnection()
 
     await expect(getQueue('conn-queue-cause', url, 'email')).rejects.toThrow(
       'Failed to connect to Redis (conn-queue-cause): connect ECONNREFUSED 10.0.0.1:6379'
     )
   })
 
-  it('evicts a queue that never connects', async () => {
+  it('rejects without building a queue when the connection never opens', async () => {
     const { getQueue } = await importWithResolver()
     const url = 'redis://never-up.example.com:6379'
     const start = Date.now()
-    queueConnectError = 'connect ETIMEDOUT'
+    connectErrors = ['connect ETIMEDOUT']
 
-    await getQueue('conn-queue-never', url, 'email')
-    await flushQueueClients()
-
-    expect(queueInstances[0]?.closed).toBe(true)
     await expect(getQueue('conn-queue-never', url, 'email')).rejects.toThrow('connect ETIMEDOUT')
+    await expect(getQueue('conn-queue-never', url, 'email')).rejects.toThrow('connect ETIMEDOUT')
+    expect(redisInstances).toHaveLength(1)
 
     setSystemTime(new Date(start + 5_000))
+    connectErrors = []
     await getQueue('conn-queue-never', url, 'email')
-    expect(queueInstances).toHaveLength(2)
+    expect(queueInstances).toHaveLength(1)
   })
 
-  it('backs off exponentially while rebuilt queues keep failing', async () => {
+  it('backs off when BullMQ cannot start on an open client', async () => {
+    const { getQueue } = await importWithResolver()
+    const url = 'redis://no-info.example.com:6379'
+    const start = Date.now()
+    queueStartError = "NOPERM this user has no permissions to run the 'info' command"
+
+    await getQueue('conn-queue-start', url, 'email')
+    await flushPromises()
+
+    expect(queueInstances[0]?.closed).toBe(true)
+    await expect(getQueue('conn-queue-start', url, 'email')).rejects.toThrow('NOPERM')
+
+    queueStartError = null
+    setSystemTime(new Date(start + 5_000))
+    await getQueue('conn-queue-start', url, 'email')
+    expect(queueInstances).toHaveLength(2)
+    expect(redisInstances).toHaveLength(1)
+  })
+
+  it('backs off exponentially while the connection keeps failing', async () => {
     const { getQueue } = await importWithResolver()
     const url = 'redis://still-down.example.com:6379'
     const start = Date.now()
 
     await getQueue('conn-queue-down', url, 'email')
-    await flushQueueClients()
-    queueInstances[0]?.endConnection()
+    redisInstances[0]?.endConnection()
 
-    queueConnectError = 'connect ECONNREFUSED 10.0.0.1:6379'
+    connectErrors = ['connect ECONNREFUSED 10.0.0.1:6379']
     setSystemTime(new Date(start + 5_000))
-    await getQueue('conn-queue-down', url, 'email')
-    await flushQueueClients()
+    await expect(getQueue('conn-queue-down', url, 'email')).rejects.toThrow('ECONNREFUSED')
 
     setSystemTime(new Date(start + 14_999))
     await expect(getQueue('conn-queue-down', url, 'email')).rejects.toThrow('ECONNREFUSED')
-    expect(queueInstances).toHaveLength(2)
+    expect(redisInstances).toHaveLength(2)
 
+    connectErrors = []
     setSystemTime(new Date(start + 15_000))
     await getQueue('conn-queue-down', url, 'email')
-    expect(queueInstances).toHaveLength(3)
+    expect(redisInstances).toHaveLength(3)
   })
 
-  it('counts queues that end in the same outage as one failure', async () => {
+  it('drops every queue of an ended connection and counts one failure', async () => {
     const { getQueue } = await importWithResolver()
     const url = 'redis://many-queues.example.com:6379'
     const start = Date.now()
@@ -437,8 +480,9 @@ describe('redis connection failure backoff', () => {
     for (const name of ['email', 'billing', 'reports', 'webhooks']) {
       await getQueue('conn-queue-many', url, name)
     }
-    await flushQueueClients()
-    for (const queue of queueInstances) queue.endConnection()
+    redisInstances[0]?.endConnection()
+    await flushPromises()
+    expect(queueInstances.every((queue) => queue.closed)).toBe(true)
 
     // Four separate failures would have pushed the window out to 40s.
     setSystemTime(new Date(start + 5_000))
@@ -446,19 +490,17 @@ describe('redis connection failure backoff', () => {
     expect(queueInstances).toHaveLength(5)
   })
 
-  it('resets the backoff once a rebuilt queue connects', async () => {
+  it('resets the backoff once the connection recovers', async () => {
     const { getQueue } = await importWithResolver()
     const url = 'redis://recovered.example.com:6379'
     const start = Date.now()
 
     await getQueue('conn-queue-recovered', url, 'email')
-    await flushQueueClients()
-    queueInstances[0]?.endConnection()
+    redisInstances[0]?.endConnection()
 
     setSystemTime(new Date(start + 5_000))
     await getQueue('conn-queue-recovered', url, 'email')
-    await flushQueueClients()
-    queueInstances[1]?.endConnection()
+    redisInstances[1]?.endConnection()
 
     // The next outage starts again from the 5s window rather than 10s.
     setSystemTime(new Date(start + 10_000))
@@ -466,22 +508,321 @@ describe('redis connection failure backoff', () => {
     expect(queueInstances).toHaveLength(3)
   })
 
-  it('does not evict a replacement when an evicted queue ends again', async () => {
+  it('does not evict a replacement when an evicted client ends again', async () => {
     const { getQueue } = await importWithResolver()
     const url = 'redis://locked-then-open.example.com:6379'
     const start = Date.now()
 
     await getQueue('conn-queue-replaced', url, 'email')
-    await flushQueueClients()
-    queueInstances[0]?.emit('error', new Error('NOAUTH Authentication required.'))
+    redisInstances[0]?.emit('error', new Error('NOAUTH Authentication required.'))
 
     setSystemTime(new Date(start + 30_000))
     const replacement = await getQueue('conn-queue-replaced', url, 'email')
-    await flushQueueClients()
-    // The closed queue's client reports 'end' after its replacement is cached.
-    queueInstances[0]?.endConnection()
+    redisInstances[0]?.emit('end')
+    await flushPromises()
 
     expect(await getQueue('conn-queue-replaced', url, 'email')).toBe(replacement)
     expect(queueInstances[1]?.closed).toBe(false)
+  })
+
+  it('gives up on a host that accepts the connection but never answers', async () => {
+    jest.useFakeTimers()
+    try {
+      const { getRedis } = await importWithResolver()
+      connectHangs = true
+      const attempt = getRedis('conn-silent', 'redis://127.0.0.1:6379')
+      attempt.catch(() => {})
+      // Let the lookup and constructor run before the deadline passes.
+      for (let i = 0; i < 5; i += 1) await Promise.resolve()
+      jest.advanceTimersByTime(20_000)
+
+      await expect(attempt).rejects.toThrow('Timed out waiting for Redis to respond')
+      expect(redisInstances[0]?.disconnects).toBeGreaterThan(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  describe('in the log', () => {
+    const lines: string[] = []
+    let spies: Array<{ mockRestore(): void }> = []
+    const minute = 60_000
+
+    beforeEach(() => {
+      lines.length = 0
+      const write = (line: string) => void lines.push(line)
+      spies = [
+        spyOn(console, 'error').mockImplementation(write),
+        spyOn(console, 'log').mockImplementation(write),
+      ]
+    })
+
+    afterEach(() => {
+      for (const spy of spies) spy.mockRestore()
+    })
+
+    it('reports a Redis that stays away once, whoever asks for it, and its return', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      const url = 'redis://unreachable.example.com:6379'
+      const start = Date.now()
+      connectErrors = ['connect ETIMEDOUT', 'Connection is closed.']
+
+      for (let index = 0; index < 120; index++) {
+        setSystemTime(new Date(start + index * minute))
+        // As the alert monitor does: a client of its own for INFO, then the shared one.
+        await getRedis('conn-log', url, 'Orders', undefined, { cache: false }).catch(() => {})
+        await getQueue('conn-log', url, 'email').catch(() => {})
+      }
+      expect(redisInstances.length).toBeGreaterThan(20)
+      expect(lines.splice(0)).toEqual([
+        '❌ Redis unavailable (Orders, conn-log): connect ETIMEDOUT',
+      ])
+
+      connectErrors = []
+      setSystemTime(new Date(start + 180 * minute))
+      await getRedis('conn-log', url, 'Orders')
+      expect(lines).toEqual([
+        '✅ Redis available again (Orders, conn-log) after 3 h',
+        '✅ Connected to Redis: Orders',
+      ])
+    })
+
+    it('names the cause when every address of a host failed', async () => {
+      const { getRedis } = await importWithResolver()
+      const client = await getRedis('conn-many', 'redis://many.example.com', 'Many')
+      lines.length = 0
+      const refused = ['192.0.2.1', '192.0.2.2'].map(
+        (address) => new Error(`connect ECONNREFUSED ${address}:6379`)
+      )
+      client.emit('error', new AggregateError(refused))
+      expect(lines).toEqual([
+        '❌ Redis unavailable (Many, conn-many): connect ECONNREFUSED 192.0.2.1:6379',
+      ])
+    })
+
+    it('keeps a Redis that refuses further clients apart from one that is down', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      const url = 'redis://full.example.com:6379'
+      const start = Date.now()
+      await getRedis('conn-full', url, 'Full')
+      lines.length = 0
+
+      connectErrors = ['ERR max number of clients reached']
+      for (let index = 0; index < 60; index++) {
+        setSystemTime(new Date(start + index * minute))
+        await getRedis('conn-full', url, 'Full', undefined, { cache: false }).catch(() => {})
+        await getRedis('conn-full', url, 'Full')
+      }
+      expect(lines.splice(0)).toEqual([
+        '❌ Redis unavailable (Full, conn-full): ERR max number of clients reached',
+      ])
+
+      // The shared client still works, so trouble with its queues is news of its own.
+      queueStartError = "NOPERM this user has no permissions to run the 'info' command"
+      setSystemTime(new Date(start + 65 * minute))
+      await getQueue('conn-full', url, 'email')
+      await flushPromises()
+      expect(lines.splice(0)).toEqual([`❌ Queues unavailable (conn-full): ${queueStartError}`])
+
+      connectErrors = []
+      setSystemTime(new Date(start + 180 * minute))
+      await getRedis('conn-full', url, 'Full', undefined, { cache: false })
+      expect(lines).toEqual(['✅ Redis available again (Full, conn-full) after 3 h'])
+    })
+
+    it('reports a server that hangs up without an error, but not a client that was closed', async () => {
+      const { closeRedisConnection, getRedis } = await importWithResolver()
+      const url = 'redis://hangs-up.example.com:6379'
+      const lost = await getRedis('conn-hangup', url, 'Hangs up')
+      lines.length = 0
+      ;(lost as unknown as { endConnection(): void }).endConnection()
+      await getRedis('conn-hangup', url, 'Hangs up').catch(() => {})
+      expect(lines).toEqual(['❌ Redis unavailable (Hangs up, conn-hangup): Connection is closed.'])
+
+      await getRedis('conn-closed', url, 'Closed')
+      lines.length = 0
+      closeRedisConnection('conn-closed')
+      await flushPromises()
+      expect(lines).toEqual([])
+    })
+
+    it('reports a host that does not resolve', async () => {
+      const { getRedis } = await importWithResolver()
+      unresolvableHosts.add('gone.example.com')
+      for (let index = 0; index < 3; index++) {
+        await getRedis('conn-gone', 'redis://gone.example.com', 'Gone').catch(() => {})
+      }
+      expect(lines).toEqual([
+        '❌ Redis unavailable (Gone, conn-gone): getaddrinfo ENOTFOUND gone.example.com',
+      ])
+    })
+
+    it('reports queues that cannot start once, although the client connects every time', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      const url = 'redis://no-info.example.com:6379'
+      const start = Date.now()
+      queueStartError = "NOPERM this user has no permissions to run the 'info' command"
+
+      for (let index = 0; index < 30; index++) {
+        setSystemTime(new Date(start + index * minute))
+        await getRedis('conn-noperm', url, 'Limited', undefined, { cache: false }).catch(() => {})
+        await getQueue('conn-noperm', url, 'email').catch(() => {})
+        await flushPromises()
+      }
+      expect(lines.filter((line) => line.includes('NOPERM'))).toHaveLength(1)
+      expect(lines.some((line) => line.includes('again'))).toBe(false)
+    })
+  })
+
+  describe('in Durabull Cloud', () => {
+    const mutableEnv = env as { DURABULL_CLOUD?: boolean }
+    const originalCloud = mutableEnv.DURABULL_CLOUD
+    const refusal = {
+      code: 'REDIS_UNAVAILABLE',
+      problem: 'internal_address',
+      publicMessage: expect.stringContaining('public address'),
+    }
+
+    beforeEach(() => {
+      mutableEnv.DURABULL_CLOUD = true
+    })
+
+    afterEach(() => {
+      mutableEnv.DURABULL_CLOUD = originalCloud
+    })
+
+    it('never dials an internal address', async () => {
+      const { getQueue, getRedis } = await importWithResolver()
+      await expect(getRedis('conn-local', 'redis://127.0.0.1:6379')).rejects.toMatchObject(refusal)
+
+      addresses = ['8.8.8.8', '10.0.0.5']
+      const url = 'redis://internal.example.com:6379'
+      await expect(getRedis('conn-name', url)).rejects.toMatchObject(refusal)
+      // The same answer while it backs off
+      await expect(getQueue('conn-name', url, 'email')).rejects.toMatchObject(refusal)
+      expect(redisInstances).toHaveLength(0)
+    })
+
+    it('does not follow DNS to an internal address when it reconnects', async () => {
+      const { getRedis } = await importWithResolver()
+      const url = 'redis://rebind.example.com:6379'
+      const client = await getRedis('conn-rebind', url)
+      const { Connector } = client.options as { Connector?: ConnectorConstructor }
+      if (!Connector) throw new Error('The client connects without a check')
+
+      addresses = ['127.0.0.1']
+      const dial = new Connector({ host: 'rebind.example.com', port: 6379 }).connect(() => {})
+      const error = await dial.then(
+        () => null,
+        (reason) => reason
+      )
+      expect(error).toMatchObject({ problem: 'internal_address' })
+
+      // Mirrors ioredis, which gives a client up when its connector rejects.
+      client.emit('error', error)
+      ;(client as unknown as { endConnection(): void }).endConnection()
+      await expect(getRedis('conn-rebind', url)).rejects.toMatchObject(refusal)
+      expect(redisInstances).toHaveLength(1)
+    })
+
+    it('connects to a public address', async () => {
+      const { getRedis } = await importWithResolver()
+      await getRedis('conn-public', 'rediss://redis.example.com:6380')
+      expect(redisInstances).toHaveLength(1)
+    })
+  })
+})
+
+describe('redis client reuse and release', () => {
+  const url = 'redis://127.0.0.1:6379'
+  const start = new Date('2026-10-28T00:00:00Z').getTime()
+  const minutes = (count: number) => setSystemTime(new Date(start + count * 60_000))
+
+  beforeEach(() => {
+    queueInstances.length = 0
+    redisInstances.length = 0
+    connectErrors = []
+    connectHangs = false
+    queueStartError = null
+    minutes(0)
+  })
+
+  afterEach(() => {
+    setSystemTime()
+  })
+
+  it('opens one client for every queue and scan of a connection', async () => {
+    const { getQueue, getRedis } = await importFreshRedis()
+
+    await Promise.all(
+      Array.from({ length: 50 }, (_, index) => getQueue('conn-one', url, `queue-${index}`))
+    )
+    const client = await getRedis('conn-one', url)
+
+    expect(redisInstances).toHaveLength(1)
+    expect(queueInstances).toHaveLength(50)
+    expect(queueInstances.every((queue) => Object.is(queue.opts.connection, client))).toBe(true)
+  })
+
+  it('builds a queue once when several callers ask for it together', async () => {
+    const { getQueue } = await importFreshRedis()
+
+    const [first, second] = await Promise.all([
+      getQueue('conn-race', url, 'email'),
+      getQueue('conn-race', url, 'email'),
+    ])
+
+    expect(second).toBe(first)
+    expect(queueInstances).toHaveLength(1)
+  })
+
+  it('releases an idle queue but keeps the client its other queues use', async () => {
+    const { getQueue } = await importFreshRedis()
+    await getQueue('conn-idle', url, 'idle')
+    const busy = await getQueue('conn-idle', url, 'busy')
+
+    for (const minute of [2, 4]) {
+      minutes(minute)
+      await getQueue('conn-idle', url, 'busy')
+    }
+    await flushPromises()
+    expect(queueInstances[0]?.closed).toBe(false)
+
+    minutes(6)
+    expect(await getQueue('conn-idle', url, 'busy')).toBe(busy)
+    await flushPromises()
+    expect(queueInstances[0]).toMatchObject({ name: 'idle', closed: true, schedulerClosed: true })
+    expect(queueInstances[1]?.closed).toBe(false)
+    expect(redisInstances[0]?.quits).toBe(0)
+  })
+
+  it('closes an idle client without starting a backoff', async () => {
+    const { getQueue } = await importFreshRedis()
+    await getQueue('conn-left', url, 'email')
+
+    minutes(31)
+    await getQueue('conn-other', url, 'email')
+    await flushPromises()
+    expect(redisInstances[0]?.quits).toBe(1)
+    expect(queueInstances[0]?.closed).toBe(true)
+
+    await getQueue('conn-left', url, 'email')
+    expect(redisInstances).toHaveLength(3)
+  })
+
+  it('closes only the clients of a connection that was deleted or changed', async () => {
+    const { closeRedisConnection, getQueue } = await importFreshRedis()
+    await getQueue('conn-deleted', url, 'email')
+    const kept = await getQueue('conn-kept', url, 'email')
+
+    closeRedisConnection('conn-deleted')
+    await flushPromises()
+
+    expect(redisInstances.map((redis) => redis.quits)).toEqual([1, 0])
+    expect(queueInstances.map((queue) => queue.closed)).toEqual([true, false])
+    expect(await getQueue('conn-kept', url, 'email')).toBe(kept)
+    // A deliberate close is not an outage, so the connection can be used again at once.
+    await getQueue('conn-deleted', url, 'email')
+    expect(redisInstances).toHaveLength(3)
   })
 })

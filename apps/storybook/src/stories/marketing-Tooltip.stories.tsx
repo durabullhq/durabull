@@ -3,9 +3,9 @@ import {
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-} from '@docs/components/ui/tooltip'
+} from '@/marketing/components/ui/tooltip'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/Ui / Tooltip/Tooltip',
   component: Tooltip,

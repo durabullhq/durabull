@@ -1,6 +1,6 @@
-import { DurabullWordmark } from '@docs/components/durabull-logo'
+import { DurabullWordmark } from '@/marketing/components/durabull-logo'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/Durabull Logo/DurabullWordmark',
   component: DurabullWordmark,

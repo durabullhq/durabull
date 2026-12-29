@@ -13,23 +13,7 @@
     "types": ["vite/client", "bun"],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["../web/src/*"],
-      "@docs/*": ["../docs/src/*"],
-      "@/lib/config": ["../docs/src/lib/config.ts"],
-      "@/lib/faqs": ["../docs/src/lib/faqs.ts"],
-      "@/lib/mcp-facts": ["../docs/src/lib/mcp-facts.ts"],
-      "@/lib/mcp-faqs": ["../docs/src/lib/mcp-faqs.ts"],
-      "@/lib/slack-faqs": ["../docs/src/lib/slack-faqs.ts"],
-      "@/lib/mcp-demo-fixtures": ["../docs/src/lib/mcp-demo-fixtures.ts"],
-      "@/components": ["../docs/src/components/index.ts"],
-      "@/components/v2/*": ["../docs/src/components/v2/*"],
-      "@/components/mcp/*": ["../docs/src/components/mcp/*"],
-      "@/components/integrations/*": ["../docs/src/components/integrations/*"],
-      "@/lib/seo": ["../docs/src/lib/seo.ts"],
-      "@/lib/pricing": ["../docs/src/lib/pricing.ts"],
-      "@/components/pricing/*": ["../docs/src/components/pricing/*"],
-      "@/components/compare/*": ["../docs/src/components/compare/*"],
-      "@/lib/compare/*": ["../docs/src/lib/compare/*"]
+      "@/*": ["../web/src/*"]
     }
   },
   "include": [

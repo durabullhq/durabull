@@ -10,12 +10,11 @@ release/
 # Turbo
 .turbo/
 
-# Local env files
+# Local env files. This repository is public: only the example may be committed.
 .env
-.env.keys
-.env.local
-.env.docker
-.env.self-hosted
+.env.*
+*.env
+!.env.example
 
 # Editor
 .idea/

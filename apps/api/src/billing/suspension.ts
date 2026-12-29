@@ -5,6 +5,7 @@ import {
   selectResourcesWithinLimit,
 } from '@durabull/billing'
 import { type BillingResourceKind, billingRepository, isOwnerRole } from '@durabull/dal'
+import { connectorHub } from '../connector/hub'
 
 /** Owner's explicit choice of resources to keep, keyed by capacity limit. */
 export type CapacityPreferences = Partial<Record<CapacityLimitKey, string[]>>
@@ -272,6 +273,9 @@ export async function allocateCapacity(
   // run, or a stale decision, can never push usage above the limit.
   if (toSuspend.length > 0)
     await billingRepository.suspend(organizationId, toSuspend, options.reason)
+  for (const { kind, resourceId } of toSuspend) {
+    if (kind === 'connection') connectorHub.revoke(resourceId)
+  }
   const restored = await billingRepository.restoreWithinLimits(
     organizationId,
     toRestore.map((item) => ({ ...item, allowed: limits[item.limit] }))

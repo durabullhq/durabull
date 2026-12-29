@@ -16,6 +16,22 @@ export interface McpAnalyticsContext {
 
 export const mcpAnalyticsContext = new AsyncLocalStorage<McpAnalyticsContext | undefined>()
 
+/**
+ * Replaces the lookups by their results, so that the context no longer leads to the request. The
+ * runtime decides how long a context lives: Bun 1.3 kept every one, and with it the request and
+ * its MCP server, about 1 MB per call.
+ */
+export function detachMcpAnalyticsContext(context: McpAnalyticsContext): void {
+  const identity = context.identity()
+  const clientId = context.clientId()
+  const clientName = context.clientName?.()
+  const connectionId = context.connectionId?.()
+  context.identity = () => identity
+  context.clientId = () => clientId
+  context.clientName = () => clientName
+  context.connectionId = () => connectionId
+}
+
 export function mcpAnalyticsKey(kind: string, value: string | undefined): string | undefined {
   const secret = tryGetServerAnalyticsOptions()?.hmacSecret
   return value && secret

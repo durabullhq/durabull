@@ -18,7 +18,7 @@ function read(relativePath: string): string {
  * away from it when tools, scopes, resources, or prompts change.
  */
 describe('MCP docs stay in sync with the catalog', () => {
-  const userDoc = read('apps/docs/content/documentation/integrations/mcp-server.mdx')
+  const userDoc = read('apps/web/content/documentation/integrations/mcp-server.mdx')
   const adr = read('docs/adr/0001-mcp-security-architecture.md')
 
   it('user doc lists every tool with its required scopes', () => {

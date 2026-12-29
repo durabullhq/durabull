@@ -15,9 +15,9 @@ function loadEnvFile(): void {
   // Cwd first: when running `bun tooling/scripts/...` from the repo root, this is the real `.env`.
   // Module-relative `repoRoot` can disagree with cwd in some workspace/symlink layouts.
   const cwdEnvPath = path.join(process.cwd(), '.env')
-  loadDotenv({ path: cwdEnvPath })
+  loadDotenv({ path: cwdEnvPath, quiet: true })
   if (cwdEnvPath !== envPath) {
-    loadDotenv({ path: envPath })
+    loadDotenv({ path: envPath, quiet: true })
   }
   envLoaded = true
 }
@@ -45,6 +45,32 @@ const optionalBoolean = z.preprocess((value) => {
   if (typeof value === 'number') return value === 1
   return value
 }, z.boolean().optional())
+
+/**
+ * A boolean, or a comma-separated list of the organizations a feature is on for. Their ids have 32
+ * characters ("authless-org" has 12), so a mistyped `true` or a word such as `none` is refused.
+ */
+const optionalSwitch = z.preprocess(
+  (value) => {
+    if (typeof value !== 'string') return value
+    const flag = optionalBoolean.safeParse(value)
+    if (flag.success) return flag.data
+    return value
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+  },
+  z
+    .custom<boolean | string[]>(
+      (value) =>
+        typeof value === 'boolean' ||
+        (Array.isArray(value) &&
+          value.length > 0 &&
+          value.every((id) => /^[\w-]{12,64}$/.test(String(id)))),
+      'must be true, false or a comma-separated list of organization ids'
+    )
+    .optional()
+)
 
 const nodeEnvSchema = z.preprocess(
   emptyToUndefined,
@@ -79,6 +105,15 @@ const envSchema = z.object({
   REDIS_URL: optionalString,
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: emailFromSchema,
+  /** Send the weekly summary to owners and admins. Off unless set to true. */
+  DURABULL_WEEKLY_EMAIL_ENABLED: optionalBoolean,
+  /** Most summaries sent per week, so that the rest of the email quota is left to alerts. */
+  DURABULL_WEEKLY_EMAIL_MAX_PER_WEEK: optionalNonNegativeInt,
+  /**
+   * Days after the email about an unreachable connection until it is suspended. 0 turns both off.
+   * Defaults to 7 with DURABULL_CLOUD, and to 0 without.
+   */
+  DURABULL_CONNECTION_SUSPEND_AFTER_DAYS: optionalNonNegativeInt,
   GOOGLE_OAUTH_CLIENT_ID: optionalString,
   GOOGLE_OAUTH_CLIENT_SECRET: optionalString,
   GITHUB_OAUTH_CLIENT_ID: optionalString,
@@ -101,16 +136,42 @@ const envSchema = z.object({
   /** Dev-only MCP bearer when `DURABULL_AUTHLESS=true` (use a long random value locally). */
   MCP_AUTHLESS_BEARER_TOKEN: optionalString,
   DURABULL_ENV_CONNECTIONS: optionalBoolean,
+  /** Addresses this deployment reaches Redis from, shown next to the connection URL field. */
+  DURABULL_OUTBOUND_IPS: optionalString,
+  /**
+   * With DURABULL_CLOUD, connections to private, local and reserved addresses are refused. Set to
+   * true to allow them, for example to test the Cloud image against a local Redis.
+   */
+  DURABULL_ALLOW_INTERNAL_REDIS: optionalBoolean,
   DURABULL_REDIS_URL_ENCRYPTION_KEY: optionalString,
   DURABULL_SECRET_ENCRYPTION_KEY: optionalString,
   DURABULL_REDIS_PORT: optionalInt,
   DURABULL_REDIS_URL_DEFAULT: optionalString,
   DURABULL_DEMO_ACCOUNT_REDIS_CONNECTION_STRING: optionalString,
+  /**
+   * Let teams connect a Redis in a private network through the outbound-only connector
+   * (docs/adr/0003). Off by default: no route, socket or UI exists without it.
+   * `true`, or the ids of the only organizations that may use it, separated by commas.
+   * Not released yet, see docs/launch/private-redis-connector.
+   */
+  DURABULL_CONNECTOR_ENABLED: optionalSwitch,
+  /** Disable background jobs for isolated tests or standby deployments. */
+  DURABULL_BACKGROUND_ENABLED: optionalBoolean,
+  /**
+   * Run the background jobs only while holding a lease in PostgreSQL, so that of several
+   * processes (old and new during a deploy) exactly one works on them.
+   */
+  DURABULL_BACKGROUND_LEASE: optionalBoolean,
+  /** Time that work in progress gets after SIGTERM. Defaults to 3000. */
+  DURABULL_SHUTDOWN_DRAIN_MS: optionalInt,
   DURABULL_ALERT_ENABLED: optionalBoolean,
   DURABULL_ALERT_POLL_INTERVAL_MS: optionalInt,
   DURABULL_ALERT_JOB_RESOLVE_INTERVAL_MS: optionalInt,
   DURABULL_REDIS_HEALTH_HISTORY_ENABLED: optionalBoolean,
   DURABULL_REDIS_HEALTH_RETENTION_DAYS: optionalInt,
+  DURABULL_QUEUE_HISTORY_ENABLED: optionalBoolean,
+  /** How long the organization activity log is kept. Defaults to 90 days, at most 730. */
+  DURABULL_ACTIVITY_RETENTION_DAYS: optionalInt,
   DURABULL_WEBHOOK_ALLOW_HTTP: optionalBoolean,
   LINEAR_OAUTH_CLIENT_ID: optionalString,
   LINEAR_OAUTH_CLIENT_SECRET: optionalString,

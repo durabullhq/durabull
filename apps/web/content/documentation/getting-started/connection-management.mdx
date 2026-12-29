@@ -1,0 +1,102 @@
+---
+title: Connection Management
+description: Configure env-driven or DB-managed Redis connections and understand connection lifecycle operations.
+---
+
+## Connection Sources
+
+Durabull can source connections from two places.
+
+### Env-Driven Connections (`DURABULL_ENV_CONNECTIONS=true`)
+
+Connections are defined through environment variables:
+
+```bash
+DURABULL_REDIS_URL_MAIN=redis://localhost:6379
+DURABULL_ENV_CONNECTIONS=true
+DURABULL_REDIS_URL_MAIN_ENVIRONMENT=development
+DURABULL_REDIS_URL_MAIN_PREFIX=bull
+DURABULL_REDIS_URL_MAIN_ALLOW_SELF_SIGNED_CERTS=false
+DURABULL_REDIS_URL_WORKERS=redis://localhost:6380
+DURABULL_REDIS_URL_WORKERS_ENVIRONMENT=staging
+DURABULL_REDIS_URL_DEFAULT=MAIN
+```
+
+Behavior:
+
+- Connections are synchronized into org scope.
+- Connection create/edit/delete endpoints return `403`.
+- Restart the API after changing environment variables; connection definitions are cached per process.
+- Connection names use uppercase letters, digits, and underscores, beginning with a letter (for example `MAIN` or `PROD_EAST`).
+- `_PREFIX` defaults to `bull`; it must match the `prefix` option used by your BullMQ queues and workers.
+
+### DB-Managed Connections (`DURABULL_ENV_CONNECTIONS=false`)
+
+Connections are managed in UI/API:
+
+- Create connection
+- Test connection
+- Edit name, URL, environment, default selection, BullMQ prefix, and TLS options
+- Delete with guardrails
+
+Only organization owners and admins can add, test, edit, disable or delete connections, and only
+they can see a connection's URL. Members can list connections and use them;
+viewers can only look. In authless mode the
+local user is the owner.
+
+## Connection Validation and Safety
+
+When creating/testing a connection URL:
+
+- URLs must use `redis://` or `rediss://`. Self-hosted and desktop Durabull can use private and internal hosts so they can reach your infrastructure; there, URL validation is not a network isolation boundary. Durabull Cloud only connects to public addresses and refuses private, local and reserved ones.
+- Connection test endpoint is rate-limited.
+- Production error messages are sanitized.
+- Redis connection URLs are encrypted at rest in the `redis_connection` table, including environment-managed connections. Set `DURABULL_REDIS_URL_ENCRYPTION_KEY` in either connection mode.
+
+## Default Connection Rules
+
+- The selected default is used as the organization-level routing fallback.
+- In environment mode, `DURABULL_REDIS_URL_DEFAULT` selects the connection key. If it is unset or invalid, the first valid key in alphabetical order becomes the default.
+- In database-managed mode, deleting a default connection promotes another remaining connection.
+- The API permits deleting the last connection. Add another connection to resume queue operations. Deleting a connection removes its Durabull configuration, not its Redis database.
+
+## Unreachable Connections
+
+Durabull Cloud stops polling a connection whose Redis is gone:
+
+1. After a full day without an answer, owners and admins get one email, and the connection shows
+   **Unreachable** with the day it will be suspended.
+2. Seven days after that email, the connection is **Suspended**. Polling, analytics, alert checks, and
+   access from MCP and Slack stop. Its settings and alert rules are kept. Its history is kept for as long
+   as [your plan's history retention](/documentation/deployment/plans-and-billing#history-retention)
+   allows.
+
+The seven days also start without an email if there is no email provider or no verified owner or admin,
+or if the email still cannot be sent three days into the outage. The app shows the date in every case.
+
+If Redis answers at any time before the suspension, the count ends and there is nothing to do. A Redis
+that refuses Durabull's password counts as unreachable, because Durabull cannot connect.
+
+To resume a suspended connection, an owner or admin selects **Reconnect** in Settings → Connections or
+on the connection's pages. It resumes only if Redis answers. Saving another URL or certificate option,
+or disabling and enabling the connection, also resumes it. Durabull does not try a suspended connection by
+itself. It still counts toward the plan's connection limit until you disable or delete it.
+
+Self-hosted Durabull does this only if you set
+[`DURABULL_CONNECTION_SUSPEND_AFTER_DAYS`](/documentation/getting-started/environment-variables).
+Connections from environment variables are never suspended.
+
+## UI Behavior
+
+Connections are grouped and shown by environment:
+
+- Development
+- Staging
+- Production
+
+From connection selector:
+
+- Switching connection updates route context to `/$orgSlug/c/$connectionId`.
+
+Need help adding a connection or resolving test failures? See
+[Connection Troubleshooting](/documentation/getting-started/connection-troubleshooting).

@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   closeDb,
+  eq,
   getDb,
+  mcpAuditEvent,
   mcpPolicyBinding,
   mcpServiceAccount,
   member,
@@ -16,10 +18,15 @@ import {
   user,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
-import { MCP_LEGACY_PROTOCOL_VERSION as MCP_PROTOCOL_VERSION } from '@durabull/mcp'
+import {
+  MCP_LEGACY_PROTOCOL_VERSION as MCP_PROTOCOL_VERSION,
+  MCP_TOOL_CATALOG,
+  MCP_WRITE_TOOL_NAMES,
+} from '@durabull/mcp'
 import { MCP_JSON_RPC_VERSION, mcpHeaders, parseSseJson, postMcpJson } from '@durabull/mcp/testing'
 import type { Hono } from 'hono'
 import { createApiApp } from '../app'
+import { drainBackgroundTasks } from '../lib/background-tasks'
 import { DEFAULT_AUTHLESS_MCP_BEARER_TOKEN } from './auth/mcp-auth-config'
 import { mountMcpIngress } from './mount'
 
@@ -1732,6 +1739,7 @@ describe('api MCP ingress', () => {
 
     return {
       connectionId: connection.id,
+      setRole: (role: string) => db.update(member).set({ role }).where(eq(member.userId, userId)),
       token,
       call: (body: Parameters<typeof postMcpJson>[2]) =>
         postMcp(body, { authorization: `Bearer ${token}`, sessionId: sessionId ?? undefined }),
@@ -1807,6 +1815,65 @@ describe('api MCP ingress', () => {
       expect(response.headers.get('www-authenticate')).toContain('error="insufficient_scope"')
       expect(response.headers.get('www-authenticate')).toContain(scope)
     }
+  })
+
+  it('refuses every write tool to a viewer, whatever the token was granted', async () => {
+    const scopes = [...new Set(MCP_TOOL_CATALOG.flatMap((tool) => tool.requiredScopes))]
+    const { connectionId, setRole, call } = await seedDelegatedToken(scopes.join(' '))
+    let id = 10
+    const callTool = (name: string, args: Record<string, unknown> = {}) =>
+      call({
+        jsonrpc: MCP_JSON_RPC_VERSION,
+        id: id++,
+        method: 'tools/call',
+        params: { name, arguments: { connectionId, ...args } },
+      })
+
+    // The token was issued while its owner was a member.
+    expect(await (await callTool('snooze_alert_rule')).text()).not.toContain('read_only_role')
+    await setRole('viewer')
+    for (const name of MCP_WRITE_TOOL_NAMES) {
+      const response = await callTool(name)
+      expect([name, response.status]).toEqual([name, 403])
+      expect(await response.text()).toContain('read_only_role')
+    }
+    const read = await callTool('list_connections')
+    expect(read.status).toBe(200)
+    expect(await read.text()).toContain(connectionId)
+
+    // Every refused change carries what the activity log shows; reading carries nothing.
+    await drainBackgroundTasks()
+    const audit = await (await getDb()).select().from(mcpAuditEvent)
+    const refused = audit.filter((event) => event.actorName && !event.granted)
+    expect(refused.map((event) => event.toolName).sort()).toEqual([...MCP_WRITE_TOOL_NAMES].sort())
+    for (const event of refused) {
+      expect(event).toMatchObject({
+        actorName: 'Seed User',
+        clientName: 'seed-client',
+        connectionName: 'Seed Connection',
+        organizationId: expect.stringContaining('seed-org-'),
+      })
+    }
+    for (const event of audit.filter((event) => event.toolName === 'list_connections')) {
+      expect(event.actorName).toBeNull()
+    }
+
+    await setRole('member')
+    expect(await (await callTool('snooze_alert_rule')).text()).not.toContain('read_only_role')
+  })
+
+  it('refuses a viewer’s write tool that names no connection', async () => {
+    const { setRole, call } = await seedDelegatedToken('mcp:discover mcp:queues:pause')
+    await setRole('viewer')
+    const response = await call({
+      jsonrpc: MCP_JSON_RPC_VERSION,
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'pause_queue', arguments: { queueName: 'q' } },
+    })
+    const body = await response.text()
+    expect(response.status === 403 || body.includes('isError') || body.includes('error')).toBe(true)
+    expect(body).toContain('connectionId')
   })
 
   it('opens a data-free view with discovery scope but requires data scopes for the subsequent read', async () => {

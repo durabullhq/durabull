@@ -6,6 +6,7 @@ import {
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   isResourceSuspended,
@@ -16,6 +17,7 @@ import { toBillingHttpError } from '../billing/errors'
 import { validateWebhookUrls } from '../lib/alert-webhook-channels'
 import { sendRateLimitedTestWebhook } from '../lib/alert-webhook-rate-limit'
 import { requireOrganization } from '../middleware/auth'
+import { requireOrgAdmin } from '../middleware/org-role'
 
 const webhookDestinationPayloadSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -25,6 +27,13 @@ const webhookDestinationPayloadSchema = z.object({
 })
 
 const webhookDestinationUpdateSchema = webhookDestinationPayloadSchema.partial()
+
+// A destination is shared by every rule in the organization: changing one
+// redirects all of their alerts, and its secret signs them. Choosing one on a
+// rule and sending it a test stay open to every member.
+const adminOnly = requireOrgAdmin(
+  'Only organization owners and admins can manage alert destinations. Ask one of them to make this change.'
+)
 
 const app = new Hono()
   .use('*', requireOrganization)
@@ -41,7 +50,7 @@ const app = new Hono()
     )
     return c.json({ destinations: destinations.map(serializeWebhookDestination) })
   })
-  .post('/', zValidator('json', webhookDestinationPayloadSchema), async (c) => {
+  .post('/', adminOnly, zValidator('json', webhookDestinationPayloadSchema), async (c) => {
     const body = c.req.valid('json')
     const organizationId = c.get('organizationId')
     if (!organizationId) {
@@ -63,6 +72,7 @@ const app = new Hono()
         signingSecret: body.signingSecret,
         enabled: body.enabled,
       })
+      describeActivity(c, { targetId: destination.id, targetName: destination.name })
 
       return c.json({ destination: serializeWebhookDestination(destination) }, 201)
     } catch (error) {
@@ -70,72 +80,84 @@ const app = new Hono()
       return c.json({ error: normalizeDestinationWriteError(error) }, 400)
     }
   })
-  .patch('/:destinationId', zValidator('json', webhookDestinationUpdateSchema), async (c) => {
-    const { destinationId } = c.req.param()
-    const body = c.req.valid('json')
-    const organizationId = c.get('organizationId')
-    if (!organizationId) {
-      return c.json({ error: 'Organization is required' }, 403)
-    }
-
-    // This alias only ever manages webhook destinations — reject requests
-    // targeting an email/linear destination rather than silently writing
-    // url/signingSecret onto a row of the wrong type.
-    const existing = await alertWebhookDestinationRepository.findById(destinationId, organizationId)
-    if (!existing || existing.type !== 'webhook') {
-      return c.json({ error: 'Webhook destination not found' }, 404)
-    }
-
-    if (body.url !== undefined) {
-      const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }])
-      if (urlError) {
-        return c.json({ error: urlError }, 400)
+  .patch(
+    '/:destinationId',
+    adminOnly,
+    zValidator('json', webhookDestinationUpdateSchema),
+    async (c) => {
+      const { destinationId } = c.req.param()
+      const body = c.req.valid('json')
+      const organizationId = c.get('organizationId')
+      if (!organizationId) {
+        return c.json({ error: 'Organization is required' }, 403)
       }
-    }
 
-    if (body.enabled === true && !existing.enabled) {
-      await requireDeliveryFeature(organizationId, 'webhook')
-    }
-
-    if (body.enabled === false) {
-      const references = await alertWebhookDestinationRepository.countRuleReferences(
+      // This alias only ever manages webhook destinations — reject requests
+      // targeting an email/linear destination rather than silently writing
+      // url/signingSecret onto a row of the wrong type.
+      const existing = await alertWebhookDestinationRepository.findById(
         destinationId,
         organizationId
       )
-      if (references > 0) {
-        return c.json(
-          {
-            error:
-              'Webhook destination is used by alert rules. Remove it from rules before disabling.',
-          },
-          409
-        )
-      }
-    }
-
-    try {
-      const destination = await alertWebhookDestinationRepository.update(
-        destinationId,
-        organizationId,
-        {
-          name: body.name,
-          url: body.url,
-          signingSecret: body.signingSecret,
-          enabled: body.enabled,
-        }
-      )
-
-      if (!destination) {
+      if (!existing || existing.type !== 'webhook') {
         return c.json({ error: 'Webhook destination not found' }, 404)
       }
+      describeActivity(c, {
+        targetName: existing.name,
+        detail: { changed: changedFields(body, existing) },
+      })
 
-      return c.json({ destination: serializeWebhookDestination(destination) })
-    } catch (error) {
-      if (toBillingHttpError(error)) throw error
-      return c.json({ error: normalizeDestinationWriteError(error) }, 400)
+      if (body.url !== undefined) {
+        const urlError = await validateWebhookUrls([{ type: 'webhook', url: body.url }])
+        if (urlError) {
+          return c.json({ error: urlError }, 400)
+        }
+      }
+
+      if (body.enabled === true && !existing.enabled) {
+        await requireDeliveryFeature(organizationId, 'webhook')
+      }
+
+      if (body.enabled === false) {
+        const references = await alertWebhookDestinationRepository.countRuleReferences(
+          destinationId,
+          organizationId
+        )
+        if (references > 0) {
+          return c.json(
+            {
+              error:
+                'Webhook destination is used by alert rules. Remove it from rules before disabling.',
+            },
+            409
+          )
+        }
+      }
+
+      try {
+        const destination = await alertWebhookDestinationRepository.update(
+          destinationId,
+          organizationId,
+          {
+            name: body.name,
+            url: body.url,
+            signingSecret: body.signingSecret,
+            enabled: body.enabled,
+          }
+        )
+
+        if (!destination) {
+          return c.json({ error: 'Webhook destination not found' }, 404)
+        }
+
+        return c.json({ destination: serializeWebhookDestination(destination) })
+      } catch (error) {
+        if (toBillingHttpError(error)) throw error
+        return c.json({ error: normalizeDestinationWriteError(error) }, 400)
+      }
     }
-  })
-  .delete('/:destinationId', async (c) => {
+  )
+  .delete('/:destinationId', adminOnly, async (c) => {
     const { destinationId } = c.req.param()
     const organizationId = c.get('organizationId')
     if (!organizationId) {
@@ -146,6 +168,7 @@ const app = new Hono()
     if (!existing || existing.type !== 'webhook') {
       return c.json({ error: 'Webhook destination not found' }, 404)
     }
+    describeActivity(c, { targetName: existing.name })
 
     const references = await alertWebhookDestinationRepository.countRuleReferences(
       destinationId,

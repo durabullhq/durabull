@@ -1,3 +1,4 @@
+import { AnalyticsEvents } from '@durabull/analytics/events'
 import {
   getTelemetryStatusFromOptions,
   isDurabullTelemetryCollectConfigured,
@@ -50,6 +51,40 @@ const telemetryCollectPayloadSchema = z.object({
   runtime: telemetryCollectRuntimeSchema,
   events: z.array(telemetryCollectEventSchema).min(1).max(MAX_COLLECT_EVENTS_PER_BATCH),
 })
+
+const earlierBatchSchema = z
+  .object({
+    events: z
+      .array(
+        z.object({ event: z.string(), properties: z.record(z.unknown()).default({}) }).passthrough()
+      )
+      .min(1),
+  })
+  .passthrough()
+
+/**
+ * Self-hosted instances are updated when their owners like, so reports in earlier formats keep
+ * coming. Before 1.10 the runtime was sent with each event instead of once for the batch, and
+ * before 1.42 `$mcp_tool_call` was `mcp_tool_called`.
+ */
+function upgradeCollectPayload(payload: unknown): unknown {
+  const batch = earlierBatchSchema.safeParse(payload)
+  if (!batch.success) return payload
+  const { events, ...rest } = batch.data
+  return {
+    ...rest,
+    runtime: rest.runtime ?? events[0]?.properties,
+    events: events.map((event) =>
+      event.event === 'mcp_tool_called'
+        ? {
+            ...event,
+            event: AnalyticsEvents.MCP_TOOL_CALLED,
+            properties: { $mcp_tool_name: event.properties.tool_name, ...event.properties },
+          }
+        : event
+    ),
+  }
+}
 
 export function getTelemetryStatus() {
   const options = tryGetServerAnalyticsOptions()
@@ -116,7 +151,7 @@ const telemetryRoutes = new Hono()
       return c.json({ error: 'Invalid telemetry collect payload' }, 400)
     }
 
-    const payloadResult = telemetryCollectPayloadSchema.safeParse(parsed)
+    const payloadResult = telemetryCollectPayloadSchema.safeParse(upgradeCollectPayload(parsed))
     if (!payloadResult.success) {
       return c.json({ error: 'Invalid telemetry collect payload' }, 400)
     }

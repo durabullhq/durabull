@@ -1,0 +1,46 @@
+{
+  "name": "@durabull/redis-connector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Connects a Redis server in a private network to Durabull, without an inbound port",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "redis-connector": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    "./config": {
+      "types": "./src/config.ts",
+      "import": "./src/config.ts"
+    },
+    "./protocol": {
+      "types": "./src/protocol.ts",
+      "import": "./src/protocol.ts"
+    },
+    "./connector": {
+      "types": "./src/connector.ts",
+      "import": "./src/connector.ts"
+    }
+  },
+  "scripts": {
+    "start": "bun src/cli.ts",
+    "build": "bun build src/cli.ts --target=node --outfile dist/cli.js",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint ./src",
+    "lint:fix": "biome lint --write ./src",
+    "format": "biome format --write ./src",
+    "format:check": "biome format ./src"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.2"
+  }
+}

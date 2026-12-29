@@ -96,7 +96,7 @@ export default defineConfig({
         ".asdf",
         "installs",
         "nodejs",
-        "22.18.0",
+        "22.22.3",
         "bin"
       );
       const prepend = fs.existsSync(nodeBin) ? `${nodeBin}${path.delimiter}` : "";

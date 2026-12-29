@@ -11,15 +11,20 @@ import {
   getDb,
   member,
   organization,
+  organizationActivity,
+  organizationEntitlement,
+  queueHistory,
   redisConnection,
   user,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
 import { AUTHLESS_ORG_ID, getAuthlessContext, resetAuthlessStateForTests } from '../lib/authless'
+import { drainBackgroundTasks } from '../lib/background-tasks'
+import { __redisHealthCleanupTestUtils } from '../lib/redis-health-cleanup'
 import { evaluateMcpBillingPolicy } from '../mcp/policy/mcp-billing-guard'
 import { createBillingOrganizationPolicy } from './auth-policy'
-import { CheckoutRefusedError, startCheckout } from './checkout'
+import { CheckoutRefusedError, canStartTrial, startCheckout } from './checkout'
 import { type BillingConfig, setBillingConfigForTests } from './config'
 import {
   getEntitlement,
@@ -49,6 +54,7 @@ const mutableEnv = env as {
   DURABULL_AUTHLESS?: boolean
   DURABULL_ENV_CONNECTIONS?: boolean
   DURABULL_REDIS_URL_ENCRYPTION_KEY?: string
+  DURABULL_SECRET_ENCRYPTION_KEY?: string
 }
 const original = { ...mutableEnv }
 const originalPgliteDir = process.env.DURABULL_PGLITE_DIR
@@ -247,6 +253,7 @@ describe('Cloud billing', () => {
     mutableEnv.DURABULL_AUTHLESS = true
     mutableEnv.DURABULL_ENV_CONNECTIONS = false
     mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY
+    mutableEnv.DURABULL_SECRET_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY
     resetAuthlessStateForTests()
     await closeDb()
     gateway = new FakeGateway()
@@ -352,6 +359,28 @@ describe('Cloud billing', () => {
     })
     expect(webhook.status).toBe(403)
     expect((await json(webhook)).feature).toBe('alerts.webhook')
+
+    const createPagerDuty = () =>
+      app.request('/api/alerts/destinations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'pagerduty',
+          name: 'on-call',
+          routingKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+          config: { region: 'us' },
+        }),
+      })
+    const pagerDuty = await createPagerDuty()
+    expect(pagerDuty.status).toBe(403)
+    expect(await json(pagerDuty)).toMatchObject({
+      code: 'feature_not_entitled',
+      feature: 'alerts.pagerduty',
+      requiredPlan: 'team',
+    })
+    await subscribe(AUTHLESS_ORG_ID)
+    expect((await createPagerDuty()).status).toBe(201)
+    await subscribe(AUTHLESS_ORG_ID, { status: 'canceled', endedAt: new Date() })
 
     const serviceAccount = await app.request('/api/service-accounts', {
       method: 'POST',
@@ -714,6 +743,77 @@ describe('Cloud billing', () => {
     expect(body.planHistoryDays).toBe(PLANS.free.limits['history.redis_health_days'])
   })
 
+  it('gives queue history the same window and offers week-over-week from Team on', async () => {
+    const app = await createApp()
+    const { connection } = await json(await createConnection(app, 'primary'))
+    const read = async (path: string) => {
+      const response = await app.request(
+        `/api/c/${connection.id}/${path}?windowMinutes=10080&compare=true`
+      )
+      expect(response.status).toBe(200)
+      return json(response)
+    }
+    // An encoded slash and other odd characters belong to the queue name.
+    const paths = ['metrics/queue-history', `queues/${encodeURIComponent('a/b ünï?')}/history`]
+    for (const path of paths) {
+      const free = await read(path)
+      expect(free).toMatchObject({ rangeClamped: true, planHistoryDays: 1, retentionDays: 1 })
+      expect(Date.parse(free.range.from)).toBeGreaterThan(Date.now() - 25 * 60 * 60 * 1000)
+      expect(free.previous).toMatchObject({ available: false, reason: 'plan', requiredDays: 14 })
+    }
+    await subscribe(AUTHLESS_ORG_ID)
+    invalidateEntitlementCache()
+    for (const path of paths) {
+      const team = await read(path)
+      expect(team).toMatchObject({ rangeClamped: false, planHistoryDays: 14 })
+      expect(team.previous).toMatchObject({ available: true, offsetDays: 7 })
+    }
+  })
+
+  it('keeps queue history as long as the plan, and a week longer after a downgrade', async () => {
+    const app = await createApp()
+    const { connection } = await json(await createConnection(app, 'primary'))
+    const hoursAgo = (hours: number) =>
+      new Date(Math.floor(Date.now() / 3_600_000 - hours) * 3_600_000)
+    const db = await getDb()
+    const store = (hours: number) =>
+      db.insert(queueHistory).values({
+        connectionId: connection.id,
+        resolutionMinutes: 60,
+        capturedAt: hoursAgo(hours),
+        source: 'test',
+        queueCount: 0,
+        sampledQueues: 0,
+        waiting: 0,
+        delayed: 0,
+        active: 0,
+        failed: 0,
+        queues: {},
+      })
+    const ages = async () =>
+      (await db.select().from(queueHistory))
+        .map((row) => Math.round((hoursAgo(0).getTime() - row.capturedAt.getTime()) / 3_600_000))
+        .sort((a, b) => a - b)
+    for (const hours of [2, 72, 24 * 20]) await store(hours)
+
+    await subscribe(AUTHLESS_ORG_ID)
+    invalidateEntitlementCache()
+    await __redisHealthCleanupTestUtils.runRedisHealthCleanup()
+    expect(await ages()).toEqual([2, 72])
+
+    await subscribe(AUTHLESS_ORG_ID, { status: 'canceled', endedAt: new Date() })
+    invalidateEntitlementCache()
+    await __redisHealthCleanupTestUtils.runRedisHealthCleanup()
+    expect(await ages()).toEqual([2, 72])
+
+    await db
+      .update(organizationEntitlement)
+      .set({ historyRetentionFloorDays: null, historyRetentionFloorExpiresAt: null })
+    invalidateEntitlementCache()
+    await __redisHealthCleanupTestUtils.runRedisHealthCleanup()
+    expect(await ages()).toEqual([2])
+  })
+
   it('enforces seat reservations at the auth-plugin boundary', async () => {
     const policy = createBillingOrganizationPolicy()
     expect(policy).toBeDefined()
@@ -722,8 +822,72 @@ describe('Cloud billing', () => {
       policy?.beforeCreateInvitation?.({
         organizationId: AUTHLESS_ORG_ID,
         email: 'new@example.com',
+        role: 'member',
       })
     ).rejects.toMatchObject({ status: 'CONFLICT', body: { code: 'plan_limit_reached' } })
+  })
+
+  it('assigns the viewer role only on plans that have it', async () => {
+    const policy = createBillingOrganizationPolicy()
+    const invite = (role: string) =>
+      policy?.beforeCreateInvitation?.({
+        organizationId: AUTHLESS_ORG_ID,
+        email: 'new@example.com',
+        role,
+      })
+    const change = (previousRole: string, role: string) =>
+      policy?.beforeUpdateMemberRole?.({ organizationId: AUTHLESS_ORG_ID, previousRole, role })
+    const refusal = {
+      status: 'FORBIDDEN',
+      body: {
+        code: 'feature_not_entitled',
+        feature: 'members.viewer_role',
+        requiredPlan: 'business',
+      },
+    }
+
+    await subscribe(AUTHLESS_ORG_ID)
+    await expect(invite('viewer')).rejects.toMatchObject(refusal)
+    await expect(change('member', 'viewer')).rejects.toMatchObject(refusal)
+    await expect(invite('member')).resolves.toBeUndefined()
+
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.business.month })
+    await expect(invite('viewer')).resolves.toBeUndefined()
+    await expect(change('member', 'viewer')).resolves.toBeUndefined()
+
+    // After a downgrade an existing viewer can be given another role, not made anew.
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.team.month })
+    await expect(change('viewer', 'viewer')).resolves.toBeUndefined()
+    await expect(change('viewer', 'member')).resolves.toBeUndefined()
+    await expect(change('member', 'viewer')).rejects.toMatchObject(refusal)
+  })
+
+  it('lists a changed plan in the activity log once, as something Durabull did', async () => {
+    mutableEnv.DURABULL_AUTHLESS = false
+    await subscribe(AUTHLESS_ORG_ID)
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.business.month })
+    await reconcileOrganization(AUTHLESS_ORG_ID, { reason: 'test' })
+    await drainBackgroundTasks()
+    const entries = await (await getDb()).select().from(organizationActivity)
+    const changes = entries.filter((entry) => entry.action === 'billing.plan_changed')
+    expect(changes.at(-1)).toMatchObject({
+      source: 'system',
+      actorId: null,
+      detail: { from: 'team', to: 'business' },
+    })
+    expect(changes.filter((entry) => entry.detail?.to === 'business')).toHaveLength(1)
+  })
+
+  it('gives existing Business subscribers a feature added by a new catalog version', async () => {
+    await subscribe(AUTHLESS_ORG_ID, { priceId: PRICES.business.month })
+    const db = await getDb()
+    await db
+      .update(organizationEntitlement)
+      .set({ catalogVersion: '2026-11-12', features: ['mcp.write'] })
+      .where(eq(organizationEntitlement.organizationId, AUTHLESS_ORG_ID))
+    invalidateEntitlementCache()
+    const entitlement = await getEntitlement(AUTHLESS_ORG_ID)
+    expect(entitlement.features).toContain('members.viewer_role')
   })
 
   it('tells an invitee who to ask when the organization is above its seat limit', async () => {
@@ -818,6 +982,34 @@ describe('Cloud billing', () => {
       enabled: false,
       planCode: 'self_hosted',
     })
+  })
+
+  it('offers the free trial only while Checkout would accept it', async () => {
+    const app = await createApp()
+    const offered = async () =>
+      (await json(await app.request('/api/billing/entitlement'))).trialOfferDays
+    expect(await offered()).toBe(14)
+    expect((await json(await app.request('/api/billing'))).trialEligible).toBe(true)
+
+    // The organization has had a subscription before, so it is no longer new.
+    await subscribe(AUTHLESS_ORG_ID)
+    expect(await offered()).toBeNull()
+    await subscribe(AUTHLESS_ORG_ID, { status: 'canceled', endedAt: new Date() })
+    invalidateEntitlementCache()
+    expect(await offered()).toBeNull()
+    expect((await json(await app.request('/api/billing'))).trialEligible).toBe(false)
+  })
+
+  it('offers no trial to an unverified email or while trials or purchases are off', async () => {
+    const owner = { id: 'authless-user', emailVerified: true }
+    expect(await canStartTrial(AUTHLESS_ORG_ID, owner)).toBe(true)
+    expect(await canStartTrial(AUTHLESS_ORG_ID, { ...owner, emailVerified: false })).toBe(false)
+    const { getBillingConfig } = await import('./config')
+    const config = getBillingConfig()
+    setBillingConfigForTests({ ...config, trialsEnabled: false })
+    expect(await canStartTrial(AUTHLESS_ORG_ID, owner)).toBe(false)
+    setBillingConfigForTests({ ...config, purchasesEnabled: false })
+    expect(await canStartTrial(AUTHLESS_ORG_ID, owner)).toBe(false)
   })
 
   it('lists the organization’s invoices for the owner and survives a Stripe failure', async () => {

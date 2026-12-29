@@ -5,6 +5,7 @@ import { AlertCircle, ArrowLeft, ArrowUpRight } from 'lucide-react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import {
   ScheduledJobForm,
@@ -15,6 +16,7 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Panel, PanelHeader } from '@/components/ui/section'
 import { Skeleton } from '@/components/ui/skeleton'
+import { RoleLoadError } from '@/components/view-only'
 import { useScheduledJob, useUpdateScheduledJob } from '@/hooks/use-queues'
 import { ApiError } from '@/lib/api'
 
@@ -29,6 +31,7 @@ function ScheduledJobDetailPage() {
   const navigate = useNavigate()
   const { data, isLoading, error } = useScheduledJob(queueName, schedulerId)
   const updateScheduledJobMutation = useUpdateScheduledJob()
+  const { canOperate, error: roleError } = useConnection()
 
   const handleBack = useCallback(() => {
     navigate({
@@ -107,7 +110,8 @@ function ScheduledJobDetailPage() {
 
   useAppTopBar(topBarConfig)
 
-  if (isLoading) {
+  if (canOperate === undefined && roleError) return <RoleLoadError message={roleError.message} />
+  if (isLoading || canOperate === undefined) {
     return (
       <div className="mx-auto max-w-3xl space-y-4">
         <Skeleton className="h-[70px] w-full rounded-lg" />
@@ -177,6 +181,7 @@ function ScheduledJobDetailPage() {
       existingSchedulerIds={[schedulerId]}
       isSubmitting={updateScheduledJobMutation.isPending}
       onCancel={handleBack}
+      readOnly={canOperate === false}
       onSubmit={async (payload) => {
         try {
           const result = await updateScheduledJobMutation.mutateAsync({

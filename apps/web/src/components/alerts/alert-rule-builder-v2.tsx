@@ -50,8 +50,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type {
   AlertDestinationRecord,
   AlertRuleMutationInput,
-  AlertRuleRecord,
   AlertTestResult,
+  EditableAlertRule,
 } from '@/hooks/use-alerts'
 import { useAlertDestinations, useLinearMetadata, useTestWebhook } from '@/hooks/use-alerts'
 import { useEntitlement } from '@/hooks/use-entitlement'
@@ -68,9 +68,9 @@ interface AlertRuleBuilderProps {
   connectionName?: string | null
   availableQueues: string[]
   /** Existing rule when editing. */
-  rule?: AlertRuleRecord | null
+  rule?: EditableAlertRule | null
   /** Create mode: rule to duplicate (`?from=` search param, resolved by the route). */
-  duplicateFrom?: AlertRuleRecord | null
+  duplicateFrom?: EditableAlertRule | null
   /** Create mode: template key to preselect (`?template=` search param). */
   initialTemplateKey?: string
   onSave: (inputs: AlertRuleMutationInput[]) => Promise<void>
@@ -78,6 +78,8 @@ interface AlertRuleBuilderProps {
   isSaving?: boolean
   isTesting?: boolean
   linearIntegrationConfigured?: boolean
+  /** Shows the rule without letting it be changed, for people whose role may only look. */
+  readOnly?: boolean
 }
 
 const ADVANCED_COOLDOWN_DEFAULT = '30'
@@ -124,6 +126,12 @@ function suggestRuleName(draft: AlertRuleDraft): string {
       return `${queuePart}: ≥${draft.failureRatePercent || '?'}% failures / ${draft.failureRateWindowMinutes || '?'}m`
     case 'queue_stalled':
       return `${queuePart}: stalled ${draft.stalledMinutes || '?'}m`
+    case 'workers_missing':
+      return `${queuePart}: ${draft.workersMissingMinWorkers === '1' ? 'no workers' : `<${draft.workersMissingMinWorkers || '?'} workers`} for ${draft.workersMissingMinutes || '?'}m`
+    case 'backlog':
+      return `${queuePart}: ≥${draft.backlogMinWaiting || '?'} waiting for ${draft.backlogMinutes || '?'}m`
+    case 'schedule_missed':
+      return `${queuePart}: scheduled job ${draft.scheduleMissedGraceMinutes || '?'}m late`
     case 'job_failed':
       return `${queuePart}: Linear issue per failed job`
     case 'redis_health': {
@@ -135,6 +143,19 @@ function suggestRuleName(draft: AlertRuleDraft): string {
     default:
       return `${queuePart}: alert`
   }
+}
+
+function ConditionNote({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <p
+      className={cn(
+        'rounded-md border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground',
+        className
+      )}
+    >
+      {children}
+    </p>
+  )
 }
 
 export function AlertRuleBuilder({
@@ -151,6 +172,7 @@ export function AlertRuleBuilder({
   isSaving = false,
   isTesting = false,
   linearIntegrationConfigured = false,
+  readOnly = false,
 }: AlertRuleBuilderProps) {
   const initialTemplate = mode === 'create' ? getAlertRuleTemplate(initialTemplateKey) : null
 
@@ -183,6 +205,8 @@ export function AlertRuleBuilder({
   const [formError, setFormError] = useState<string | null>(null)
   const [lastTestResult, setLastTestResult] = useState<AlertTestResult | null>(null)
   const [advancedOpen, setAdvancedOpen] = useState(() => hasNonDefaultAdvancedValues(draft))
+  // Its toggle is disabled with the rest of the form, also when the role changes meanwhile.
+  const showAdvanced = readOnly || advancedOpen
 
   const destinationsQuery = useAlertDestinations()
   const destinations = destinationsQuery.data?.destinations ?? EMPTY_DESTINATIONS
@@ -212,12 +236,12 @@ export function AlertRuleBuilder({
       actions: (
         <Button asChild size="xs" variant="outline">
           <Link to="/$orgSlug/c/$connectionId/alerts/rules" params={{ orgSlug, connectionId }}>
-            Cancel
+            {readOnly ? 'Back to rules' : 'Cancel'}
           </Link>
         </Button>
       ),
     }),
-    [connectionId, connectionName, orgSlug, pageTitle, rulesPath]
+    [connectionId, connectionName, orgSlug, pageTitle, readOnly, rulesPath]
   )
 
   useAppTopBar(topBarConfig)
@@ -294,9 +318,16 @@ export function AlertRuleBuilder({
       const result = await onTest()
       setLastTestResult(result)
       if (result.evaluation.available === false) {
-        toast.warning('Metric is not available yet', {
-          description: 'Redis needs another valid INFO sample before this rule can be evaluated.',
-        })
+        toast.warning(
+          result.evaluation.needsSetup
+            ? ['workers_missing', 'backlog', 'schedule_missed'].includes(draft.type)
+              ? 'This rule cannot check this queue'
+              : 'This queue needs events or metrics'
+            : result.evaluation.summary
+              ? 'Not enough data yet'
+              : 'Metric is not available yet',
+          { description: result.evaluation.summary || REDIS_SAMPLE_MISSING }
+        )
       } else {
         toast.success(
           result.evaluation.triggered ? 'Rule would fire right now' : 'Rule would stay quiet',
@@ -337,35 +368,41 @@ export function AlertRuleBuilder({
             </p>
           ) : null}
         </div>
-        <div className="space-y-2 border-t px-4 py-3">
-          <Button type="button" className="w-full" onClick={handleSubmit} disabled={isSaving}>
-            {isSaving ? 'Saving...' : mode === 'create' ? 'Create rule' : 'Save changes'}
-          </Button>
-          {mode === 'edit' && onTest ? (
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={handleTest}
-              disabled={isTesting}
-            >
-              <TestTube2 className="h-4 w-4" />
-              {isTesting ? 'Running live test...' : 'Run live test'}
+        {readOnly ? (
+          <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+            Your role can view this rule but not change it.
+          </p>
+        ) : (
+          <div className="space-y-2 border-t px-4 py-3">
+            <Button type="button" className="w-full" onClick={handleSubmit} disabled={isSaving}>
+              {isSaving ? 'Saving...' : mode === 'create' ? 'Create rule' : 'Save changes'}
             </Button>
-          ) : null}
-          {mode === 'edit' && rule ? (
-            <Button asChild type="button" variant="ghost" className="w-full">
-              <Link
-                to="/$orgSlug/c/$connectionId/alerts/new"
-                params={{ orgSlug, connectionId }}
-                search={{ from: rule.id }}
+            {mode === 'edit' && onTest ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                onClick={handleTest}
+                disabled={isTesting}
               >
-                <Copy className="h-4 w-4" />
-                Duplicate
-              </Link>
-            </Button>
-          ) : null}
-        </div>
+                <TestTube2 className="h-4 w-4" />
+                {isTesting ? 'Running live test...' : 'Run live test'}
+              </Button>
+            ) : null}
+            {mode === 'edit' && rule ? (
+              <Button asChild type="button" variant="ghost" className="w-full">
+                <Link
+                  to="/$orgSlug/c/$connectionId/alerts/new"
+                  params={{ orgSlug, connectionId }}
+                  search={{ from: rule.id }}
+                >
+                  <Copy className="h-4 w-4" />
+                  Duplicate
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        )}
       </section>
       {lastTestResult ? <LiveTestResultPanel result={lastTestResult} /> : null}
     </aside>
@@ -376,7 +413,7 @@ export function AlertRuleBuilder({
       {/* On small screens the summary and save action lead; on large ones they sit beside the form. */}
       <div className="lg:order-2 lg:sticky lg:top-0">{summary}</div>
 
-      <div className="min-w-0 space-y-4 lg:order-1">
+      <fieldset disabled={readOnly} className="min-w-0 space-y-4 lg:order-1">
         {formError ? (
           <div
             className="rounded-lg border border-status-danger/30 bg-status-danger/10 px-4 py-2.5 text-[13px] text-status-danger"
@@ -441,6 +478,9 @@ export function AlertRuleBuilder({
                 'failure_threshold',
                 'failure_rate',
                 'queue_stalled',
+                'workers_missing',
+                'backlog',
+                'schedule_missed',
                 'job_failed',
                 'redis_health',
               ] as const
@@ -545,16 +585,116 @@ export function AlertRuleBuilder({
                   error={fieldError('stalledMinutes')}
                   onChange={(value) => updateDraft({ stalledMinutes: value })}
                   onBlur={() => markTouched('stalledMinutes')}
-                  helper="How long jobs can wait without completions."
+                  helper="No job finishes for this long while jobs wait or run. Choose more than your longest job takes."
                 />
               </div>
             ) : null}
 
+            {draft.type === 'workers_missing' ? (
+              <div className="grid gap-4 sm:grid-cols-3">
+                <NumberField
+                  id="alert-workers-minimum"
+                  label="Expected workers"
+                  unit="workers"
+                  value={draft.workersMissingMinWorkers}
+                  error={fieldError('workersMissingMinWorkers')}
+                  onChange={(value) => updateDraft({ workersMissingMinWorkers: value })}
+                  onBlur={() => markTouched('workersMissingMinWorkers')}
+                  helper="Alert when fewer are connected. 1 means: no worker at all."
+                />
+                <NumberField
+                  id="alert-workers-minutes"
+                  label="Missing for"
+                  unit="min"
+                  value={draft.workersMissingMinutes}
+                  error={fieldError('workersMissingMinutes')}
+                  onChange={(value) => updateDraft({ workersMissingMinutes: value })}
+                  onBlur={() => markTouched('workersMissingMinutes')}
+                  helper="Choose more than a deploy of your workers takes."
+                />
+                <div className="space-y-1.5">
+                  <Label>Alert</Label>
+                  <div className={cn(SEGMENTED_GROUP_CLASS, 'flex')}>
+                    <button
+                      type="button"
+                      aria-pressed={draft.workersMissingOnlyWhenWaiting}
+                      className={segmentedItemClass(draft.workersMissingOnlyWhenWaiting)}
+                      onClick={() => updateDraft({ workersMissingOnlyWhenWaiting: true })}
+                    >
+                      If jobs wait
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!draft.workersMissingOnlyWhenWaiting}
+                      className={segmentedItemClass(!draft.workersMissingOnlyWhenWaiting)}
+                      onClick={() => updateDraft({ workersMissingOnlyWhenWaiting: false })}
+                    >
+                      Always
+                    </button>
+                  </div>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    Keep &quot;If jobs wait&quot; when your workers scale down to zero.
+                  </p>
+                </div>
+                <ConditionNote className="sm:col-span-3">
+                  Needs a Redis user that may run <code>INFO</code> and <code>CLIENT LIST</code>,
+                  and a server with at most 2,000 clients. Otherwise this rule never fires: run a
+                  live test after saving, or use a Backlog rule instead. Queues in which nothing has
+                  happened since the rule was created are left out.
+                </ConditionNote>
+              </div>
+            ) : null}
+
+            {draft.type === 'backlog' ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NumberField
+                  id="alert-backlog-waiting"
+                  label="Waiting jobs"
+                  unit="jobs"
+                  value={draft.backlogMinWaiting}
+                  error={fieldError('backlogMinWaiting')}
+                  onChange={(value) => updateDraft({ backlogMinWaiting: value })}
+                  onBlur={() => markTouched('backlogMinWaiting')}
+                  helper="Includes prioritized jobs and delayed jobs that are overdue."
+                />
+                <NumberField
+                  id="alert-backlog-minutes"
+                  label="For at least"
+                  unit="min"
+                  value={draft.backlogMinutes}
+                  error={fieldError('backlogMinutes')}
+                  onChange={(value) => updateDraft({ backlogMinutes: value })}
+                  onBlur={() => markTouched('backlogMinutes')}
+                  helper="The backlog must stay that high for the whole time."
+                />
+              </div>
+            ) : null}
+
+            {draft.type === 'schedule_missed' ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NumberField
+                  id="alert-schedule-grace"
+                  label="Grace period"
+                  unit="min"
+                  value={draft.scheduleMissedGraceMinutes}
+                  error={fieldError('scheduleMissedGraceMinutes')}
+                  onChange={(value) => updateDraft({ scheduleMissedGraceMinutes: value })}
+                  onBlur={() => markTouched('scheduleMissedGraceMinutes')}
+                  helper="How late a run of a job scheduler may start before you hear about it."
+                />
+                <ConditionNote className="sm:col-span-2">
+                  A schedule that stopped looks like one that ended if the job of its last run was
+                  removed or came from BullMQ before 5.45. This rule does not report those.
+                </ConditionNote>
+              </div>
+            ) : null}
+
             {draft.type === 'job_failed' ? (
-              <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+              <ConditionNote>
                 Every failed job opens exactly one deduplicated Linear issue. Tune the per-poll
-                issue cap under Advanced.
-              </p>
+                issue cap under Advanced. PagerDuty pages for up to 5 jobs per check and puts the
+                rest into one incident; jobs that failed before the rule was created do not page.
+              </ConditionNote>
             ) : null}
 
             {draft.type === 'redis_health' ? (
@@ -660,6 +800,8 @@ export function AlertRuleBuilder({
             connectionId={connectionId}
             destinations={destinations}
             destinationsLoading={destinationsQuery.isLoading}
+            destinationsFailed={!destinationsQuery.data && destinationsQuery.isError}
+            canManageDestinations={destinationsQuery.data?.canManage}
             linearIntegrationConfigured={linearIntegrationConfigured}
             fieldError={fieldError}
             markTouched={markTouched}
@@ -726,7 +868,7 @@ export function AlertRuleBuilder({
           tabIndex={-1}
           className="rounded-lg border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <Collapsible open={showAdvanced} onOpenChange={setAdvancedOpen}>
             <CollapsibleTrigger
               className="flex w-full items-center justify-between gap-3 rounded-lg px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               data-testid="alert-rule-advanced-trigger"
@@ -740,7 +882,7 @@ export function AlertRuleBuilder({
               <ChevronDown
                 className={cn(
                   'h-4 w-4 shrink-0 text-muted-foreground transition-transform',
-                  advancedOpen && 'rotate-180'
+                  showAdvanced && 'rotate-180'
                 )}
               />
             </CollapsibleTrigger>
@@ -787,7 +929,7 @@ export function AlertRuleBuilder({
             </CollapsibleContent>
           </Collapsible>
         </section>
-      </div>
+      </fieldset>
     </div>
   )
 }
@@ -892,6 +1034,8 @@ function NotifyPanelBody({
   connectionId,
   destinations,
   destinationsLoading,
+  destinationsFailed,
+  canManageDestinations,
   linearIntegrationConfigured,
   fieldError,
   markTouched,
@@ -902,6 +1046,8 @@ function NotifyPanelBody({
   connectionId: string
   destinations: AlertDestinationRecord[]
   destinationsLoading: boolean
+  destinationsFailed: boolean
+  canManageDestinations: boolean | undefined
   linearIntegrationConfigured: boolean
   fieldError: (field: AlertRuleDraftField) => string | undefined
   markTouched: (field: AlertRuleDraftField) => void
@@ -945,13 +1091,16 @@ function NotifyPanelBody({
           selectedDestinationIds={selectedDestinationIds}
           onSelectedDestinationIdsChange={setSelectedDestinationIds}
           isLoading={destinationsLoading}
+          loadFailed={destinationsFailed}
+          canManage={canManageDestinations}
         />
         {fieldError('routes') ? (
           <p className="text-sm text-status-danger">{fieldError('routes')}</p>
         ) : null}
         <p className="text-xs leading-5 text-muted-foreground">
-          Destinations are shared across rules. Manage them under Alerts → Destinations; edits apply
-          to every rule that routes to them.
+          {canManageDestinations === false
+            ? 'Destinations are shared across rules. Only owners and admins can change them.'
+            : 'Destinations are shared across rules. Manage them under Alerts → Destinations; edits apply to every rule that routes to them.'}
         </p>
       </div>
 
@@ -1430,6 +1579,9 @@ function LinearOverrideFields({
   )
 }
 
+const REDIS_SAMPLE_MISSING =
+  'Redis needs another valid INFO sample before this rule can be evaluated.'
+
 function LiveTestResultPanel({ result }: { result: AlertTestResult }) {
   const metricUnavailable = result.evaluation.available === false
 
@@ -1447,7 +1599,7 @@ function LiveTestResultPanel({ result }: { result: AlertTestResult }) {
         )}
         <p className="leading-5 text-muted-foreground">
           {metricUnavailable
-            ? 'Redis needs another valid INFO sample before this rule can be evaluated.'
+            ? result.evaluation.summary || REDIS_SAMPLE_MISSING
             : result.evaluation.summary || 'The live metric snapshot did not trigger this rule.'}
         </p>
         {result.webhookTests && result.webhookTests.length > 0 ? (

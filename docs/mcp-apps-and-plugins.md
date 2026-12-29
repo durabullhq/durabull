@@ -28,7 +28,7 @@ Do not install `@openai/mcp-extensions@0.1.0` into this SDK v2 package: its publ
 
 ## Agent presentation guidance
 
-Use ordinary tools throughout an investigation and for post-operation verification. Use `render_ui` only for a user-requested interactive display or a focused view that materially helps present the answer. Prefer one view after collecting evidence; routine progress, background work and text answers need no UI. The tool description, server instructions, workflow prompts and plugin skills carry this rule. See the [MCP user guide](../apps/docs/content/documentation/integrations/mcp-server.mdx#render-a-ui-intentionally) for examples.
+Use ordinary tools throughout an investigation and for post-operation verification. Use `render_ui` only for a user-requested interactive display or a focused view that materially helps present the answer. Prefer one view after collecting evidence; routine progress, background work and text answers need no UI. The tool description, server instructions, workflow prompts and plugin skills carry this rule. See the [MCP user guide](../apps/web/content/documentation/integrations/mcp-server.mdx#render-a-ui-intentionally) for examples.
 
 Only `render_ui` advertises `ui.resourceUri`, the legacy `ui/resourceUri` alias, `openai/outputTemplate` and global/thread entrypoints. This separates [MCP Apps display metadata from tool visibility](https://apps.extensions.modelcontextprotocol.io/api/interfaces/app.McpUiToolMeta.html). Existing clients should refresh their tool catalog or reconnect after upgrading so cached descriptors stop triggering automatic rendering.
 

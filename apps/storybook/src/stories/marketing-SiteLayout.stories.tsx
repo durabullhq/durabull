@@ -1,7 +1,7 @@
-import { PageHeading } from '@docs/components/v2/page-heading'
-import { SiteLayout } from '@docs/components/v2/site-layout'
+import { PageHeading } from '@/marketing/components/v2/page-heading'
+import { SiteLayout } from '@/marketing/components/v2/site-layout'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 
 const meta = {
   title: 'Marketing/V2 / Layout/SiteLayout',

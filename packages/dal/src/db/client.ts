@@ -9,6 +9,7 @@ import { drizzle as drizzlePglite } from 'drizzle-orm/pglite'
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator'
 import pg from 'pg'
 import { shouldUseEnvConnections, syncEnvConnectionsForOrganization } from './env-redis-connections'
+import { applyLateMigrations } from './late-migrations'
 import { withMigrationLock } from './migration-lock'
 import * as schema from './schemas'
 import { organization } from './schemas/organization/schema'
@@ -16,7 +17,7 @@ import { relations } from './schemas/relations'
 
 // Get the directory of this file to resolve paths relative to the dal package
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const migrationsDir = join(__dirname, './migrations')
+const migrationsDir = process.env.DURABULL_MIGRATIONS_DIR?.trim() || join(__dirname, './migrations')
 export type Database = NodePgDatabase<typeof schema>
 
 export type DatabaseMode = 'postgres' | 'pglite'
@@ -71,6 +72,14 @@ export async function getDb(): Promise<Database> {
       pgPool = new pg.Pool({
         connectionString,
         ...(shouldDisableSslForPostgresUrl(connectionString) ? { ssl: false } : {}),
+        // Reconnecting takes several round trips, so somebody who reads a page for half a
+        // minute should not pay for them again on the next click. The default is 10 seconds.
+        idleTimeoutMillis: 60_000,
+        keepAlive: true,
+      })
+      // The pool replaces a connection the server closed; without a listener it would throw.
+      pgPool.on('error', (error) => {
+        console.warn('🐘 Lost an idle PostgreSQL connection:', error.message)
       })
       const pgDb = drizzleNodePg({ client: pgPool, schema, relations })
 
@@ -94,6 +103,7 @@ export async function getDb(): Promise<Database> {
             // Run on the lock-owning session so connection loss cannot release
             // the lock while a different pool connection continues migrating.
             const migrationDb = drizzleNodePg({ client: migrationLockClient, schema, relations })
+            await applyLateMigrations(migrationDb, migrationsDir)
             await migrateNodePg(migrationDb, { migrationsFolder: migrationsDir })
           })
         } finally {
@@ -125,6 +135,7 @@ export async function getDb(): Promise<Database> {
 
     try {
       console.log(`🪶 Using PGlite at ${dataDir}`)
+      await applyLateMigrations(pgliteDb, migrationsDir)
       await migratePglite(pgliteDb, { migrationsFolder: migrationsDir })
 
       if (shouldUseEnvConnections()) {

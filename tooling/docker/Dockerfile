@@ -5,7 +5,7 @@
 # Uses turbo prune for optimal monorepo Docker builds
 # =============================================================================
 
-FROM oven/bun:1.3.5 AS base
+FROM oven/bun:1.5.0 AS base
 WORKDIR /app
 
 # -----------------------------------------------------------------------------

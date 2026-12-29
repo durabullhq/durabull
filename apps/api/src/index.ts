@@ -1,22 +1,43 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { closeDb, getEnvRedisConnections, shouldUseEnvConnections } from '@durabull/dal'
+import {
+  backgroundLeaseRepository,
+  closeDb,
+  getEnvRedisConnections,
+  redisConnectionRepository,
+  shouldUseEnvConnections,
+  verifySecretEncryptionKeyParity,
+} from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
+import type { Server } from 'bun'
 import { serveStatic } from 'hono/bun'
-
 import { createApiApp } from './app'
 import { getBillingConfig } from './billing/config'
 import { syncStoredEnforcement } from './billing/entitlements'
 import { startBillingLifecycle, stopBillingLifecycle } from './billing/lifecycle'
+import { ConnectorGateway, startConnectorGateway } from './connector'
+import type { ConnectorSocketData } from './connector/gateway'
 import { startAlertMonitor, stopAlertMonitor } from './lib/alert-monitor'
+import { unwrittenActivity } from './activity/recorder'
+import { startActivityCleanupJob, stopActivityCleanupJob } from './activity/retention'
 import { isAuthlessMode } from './lib/authless'
+import { type BackgroundLeaseHandle, keepBackgroundLease } from './lib/background-lease'
+import {
+  drainBackgroundTasks,
+  runGracefulShutdown,
+  setBackgroundOwner,
+  startBackgroundOwnership,
+  stopBackgroundWork,
+} from './lib/background-tasks'
 import { startRedisHealthCleanupJob, stopRedisHealthCleanupJob } from './lib/redis-health-cleanup'
 import {
   getRedisHealthRetentionDays,
   isRedisHealthHistoryEnabled,
 } from './lib/redis-health-history'
 import { startTelemetryHeartbeat, stopTelemetryHeartbeat } from './lib/telemetry-heartbeat'
+import { startWeeklyEmail, stopWeeklyEmail } from './lib/weekly-email'
+import { unwrittenMcpAuditEvents } from './mcp/audit/mcp-audit'
 import { shutdownMcpAnalytics } from './mcp/observability/posthog-mcp'
 
 process.on('unhandledRejection', (reason) => {
@@ -28,6 +49,17 @@ process.on('uncaughtException', (error) => {
 })
 
 let shutdownPromise: Promise<void> | null = null
+let connectorGateway: ConnectorGateway | null = null
+let backgroundLease: BackgroundLeaseHandle | null = null
+
+function stopBackgroundLoops(): void {
+  stopAlertMonitor()
+  stopRedisHealthCleanupJob()
+  stopActivityCleanupJob()
+  stopBillingLifecycle()
+  stopTelemetryHeartbeat()
+  stopWeeklyEmail()
+}
 
 async function shutdown(reason: NodeJS.Signals): Promise<void> {
   if (shutdownPromise) return shutdownPromise
@@ -36,16 +68,29 @@ async function shutdown(reason: NodeJS.Signals): Promise<void> {
     console.log(`[shutdown] Received ${reason}, stopping alert monitor...`)
 
     try {
-      stopAlertMonitor()
-      stopRedisHealthCleanupJob()
-      stopBillingLifecycle()
-      stopTelemetryHeartbeat()
-      console.log('[shutdown] Alert monitor stopped.')
-      await shutdownMcpAnalytics()
-
-      console.log('[shutdown] Closing database...')
-      await closeDb()
-      console.log('[shutdown] Database closed cleanly.')
+      await runGracefulShutdown({
+        stopLoops: () => {
+          stopBackgroundWork()
+          connectorGateway?.beginDrain()
+          stopBackgroundLoops()
+        },
+        drain: drainBackgroundTasks,
+        unwritten: () => ({
+          'activity entries': unwrittenActivity(),
+          'MCP audit events': unwrittenMcpAuditEvents(),
+        }),
+        releaseOwnership: async (drained) => {
+          if (drained) await backgroundLease?.release()
+          else backgroundLease?.abandon()
+        },
+        shutdownAnalytics: shutdownMcpAnalytics,
+        closeDb: async () => {
+          await connectorGateway?.stop()
+          await closeDb()
+        },
+        drainTimeoutMs: env.DURABULL_SHUTDOWN_DRAIN_MS ?? 3_000,
+        analyticsTimeoutMs: 1_000,
+      })
       process.exit(0)
     } catch (error) {
       console.error('[shutdown] Failed to close database cleanly:', error)
@@ -73,14 +118,32 @@ if (!process.stdin.isTTY) {
 
 // Create the API app
 const { app } = await createApiApp()
-const relaxedEnforcement = await syncStoredEnforcement()
-if (relaxedEnforcement > 0) {
-  console.log(`[billing] Stopped enforcing plan limits for ${relaxedEnforcement} organization(s)`)
+if (env.DATABASE_URL && env.DURABULL_CLOUD) {
+  await redisConnectionRepository.verifyEncryptionKeyParity()
+  await verifySecretEncryptionKeyParity()
 }
-startAlertMonitor()
-startRedisHealthCleanupJob()
-startBillingLifecycle()
-startTelemetryHeartbeat()
+connectorGateway = await startConnectorGateway()
+const backgroundEnabled = env.DURABULL_BACKGROUND_ENABLED !== false
+const startBackgroundLoops = () =>
+  startBackgroundOwnership(backgroundEnabled, {
+    syncStoredEnforcement,
+    startAlertMonitor,
+    startRedisHealthCleanupJob,
+    startActivityCleanupJob,
+    startBillingLifecycle,
+    startTelemetryHeartbeat,
+    startWeeklyEmail,
+  })
+if (backgroundEnabled && env.DURABULL_BACKGROUND_LEASE && env.DATABASE_URL) {
+  backgroundLease = keepBackgroundLease({
+    store: backgroundLeaseRepository,
+    start: startBackgroundLoops,
+    stop: stopBackgroundLoops,
+  })
+  setBackgroundOwner(backgroundLease)
+} else {
+  await startBackgroundLoops()
+}
 
 // Serve static files from web app build (for production)
 const webDistPath = join(import.meta.dir, '../../web/dist')
@@ -141,21 +204,31 @@ const authBanner = isAuthlessMode() ? '🔐 Auth:   Authless' : '🔐 Auth:   Be
 const connectionsBanner = shouldUseEnvConnections()
   ? `🔌 Connections: Env (${envConnectionCount})`
   : '🔌 Connections: DB'
-const alertBanner =
-  env.DURABULL_ALERT_ENABLED === false
+const alertBanner = !backgroundEnabled
+  ? '🔔 Alerts: Disabled (standby mode)'
+  : env.DURABULL_ALERT_ENABLED === false
     ? '🔔 Alerts: Disabled'
     : `🔔 Alerts: Monitor active (${Math.round((env.DURABULL_ALERT_POLL_INTERVAL_MS ?? 60000) / 1000)}s)`
-const redisHealthBanner = isRedisHealthHistoryEnabled()
-  ? `📈 Redis health: History active (${getRedisHealthRetentionDays()}d retention)`
-  : '📈 Redis health: History disabled'
+const redisHealthBanner = !backgroundEnabled
+  ? '📈 Redis health: Cleanup disabled (standby mode)'
+  : isRedisHealthHistoryEnabled()
+    ? `📈 Redis health: History active (${getRedisHealthRetentionDays()}d retention)`
+    : '📈 Redis health: History disabled'
 const billingConfig = getBillingConfig()
 const billingBanner = billingConfig.enabled
   ? `💳 Billing: Stripe ${billingConfig.stripe.livemode ? 'live' : 'sandbox'}${billingConfig.purchasesEnabled ? '' : ' (purchases paused)'}`
   : '💳 Billing: Disabled (self-hosted: all local features available)'
+const connectorBanner = connectorGateway ? '\n🔒 Private Redis connectors: Enabled' : ''
 const authlessProductionWarning =
   isAuthlessMode() && env.NODE_ENV === 'production'
     ? '⚠️  WARNING: Authless mode is enabled in production. Restrict network access to trusted environments only.'
     : null
+
+const webBanner = hasWebBuild
+  ? `🌐 Web:    http://localhost:${port}`
+  : Bun.isStandaloneExecutable
+    ? '🌐 Web:    Served separately'
+    : '⚠️  Web: Run "bun run build" first'
 
 console.log(`
 🚀 Durabull API Server
@@ -169,13 +242,23 @@ ${connectionsBanner}
 ${alertBanner}
 ${redisHealthBanner}
 ${billingBanner}
-${emailBanner}
+${emailBanner}${connectorBanner}
 ${authlessProductionWarning ? `${authlessProductionWarning}` : ''}
-${hasWebBuild ? `🌐 Web:    http://localhost:${port}` : '⚠️  Web: Run "bun run build" first'}
+${webBanner}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `)
 
+/** For a server that serves more than the API and so has to do its own routing. */
+export { app, connectorGateway }
+
 export default {
   port,
-  fetch: app.fetch,
+  fetch: connectorGateway
+    ? (request: Request, server: Server<ConnectorSocketData>) =>
+        connectorGateway && ConnectorGateway.handles(request)
+          ? connectorGateway.upgrade(request, server)
+          : app.fetch(request, server)
+    : app.fetch,
+  // Bun only accepts WebSockets when this is there.
+  ...(connectorGateway ? { websocket: connectorGateway.websocket } : {}),
 }

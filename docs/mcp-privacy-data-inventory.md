@@ -1,7 +1,7 @@
 # Plugin privacy data inventory
 
-Reviewed October 9, 2026. Public policy: `https://durabull.io/privacy`, authored in
-[`apps/docs/app/privacy/page.tsx`](../apps/docs/app/privacy/page.tsx). The plugin manifest already
+Reviewed October 9, 2026; activity log added December 26, 2026. Public policy: `https://durabull.io/privacy`, authored in
+[`apps/web/src/marketing/pages/privacy.tsx`](../apps/web/src/marketing/pages/privacy.tsx). The plugin manifest already
 uses this URL. This inventory records implementation evidence and deployment checks; it is
 not a claim that the revised policy is live or that marketplace approval is guaranteed.
 
@@ -42,12 +42,14 @@ data differently: rule routing can contain targets; delivery summaries omit thei
 | Processing | Implementation evidence | Disclosure |
 | --- | --- | --- |
 | Accounts, organizations, credentials, sessions, OAuth clients/consent/tokens | `packages/auth/src/index.ts`; `packages/dal/src/db/schemas/{user,auth,organization,oauth-mcp,mcp-policy,redis-connection}/schema.ts` | Names, emails, profiles, roles, provider accounts, credentials, IP/user agent and permissions; identity and access management; Google/GitHub when chosen |
-| MCP authorization audit | `apps/api/src/mcp/audit/mcp-audit.ts`; `apps/api/src/mcp/policy/mcp-policy-middleware.ts` | Timestamp, raw principal/org/connection IDs, correlation ID, operation/scopes, decision and SHA-256 input hash; no durable raw argument/result archive |
+| MCP authorization audit | `apps/api/src/mcp/audit/mcp-audit.ts`; `apps/api/src/mcp/policy/mcp-policy-middleware.ts` | Timestamp, raw principal/org/connection IDs, correlation ID, operation/scopes, decision and SHA-256 input hash; for changing tools also the actor, client, connection and queue names and the job, event or rule ID; no durable raw argument/result archive |
+| Organization activity log | `apps/api/src/activity/`; `packages/dal/src/db/schemas/activity/schema.ts` | Actor ID and name, source, action, outcome, connection/queue/item IDs and names (an invitation's item is the invited email address), counts, changed setting names. No IP address, user agent, payload, URL, secret or error text. Visible to organization owners and admins; MCP changes are read from the MCP audit, not copied |
 | Sanitized product/MCP analytics | `packages/analytics/src/sanitizer.ts`; `packages/analytics/src/server/{capture,identifiers}.ts`; `apps/api/src/mcp/observability/` | Usage/outcomes/times/durations and permitted client metadata; anonymous telemetry uses hashed identifiers; the configured app PostHog project links authenticated MCP events to the same user and organization IDs as browser analytics, with hashed service-account identities; configured PostHog or self-hosted forwarding to Cloud (signed only when a collect secret is set); every event carries deployment, distribution, release channel and version, plus a daily `instance_active` heartbeat per install |
 | Slack app analytics | `apps/api/src/lib/slack/analytics.ts`; `packages/analytics/src/sanitizer.ts`; [`docs/slack-analytics.md`](slack-analytics.md) | Coarse Slack usage and outcomes (commands, actions, alert posts, installs, link previews) with labels and counts only, never Slack workspace, channel, user or message ids, channel names or typed text. The app PostHog project links events to the same user and organization ids as browser analytics when a Slack user matches a member by email; unmatched Slack users and organization-level events use HMAC-hashed keys with person processing off. Self-hosted installs also send the anonymous copy. Matching a click or help request reads the Slack profile (cached for 5 minutes) only when analytics is on |
-| Browser PostHog stream | `packages/analytics/src/client.ts`; `apps/web/src/routes/__root.tsx`; `apps/docs/src/components/posthog-provider.tsx` | Separate from sanitized telemetry: user name/email/ID/profile and organization identity, URLs/interactions, cookies/local storage and exception diagnostics; provider-controlled features may include replay |
-| Website Google Analytics | `apps/docs/src/components/google-analytics.tsx`; `apps/docs/app/layout.tsx` | Production only with configured measurement ID; browser analytics sent to Google |
-| Notifications and issue integrations | `apps/api/src/lib/alert-notifier.ts`; `apps/api/src/lib/alert-webhook-payload.ts`; `packages/email/` | Configured recipients, Resend, webhook operators and Linear receive email/incident/issue data |
+| Browser PostHog stream | `packages/analytics/src/client.ts`; `apps/web/src/routes/__root.tsx`; `apps/web/src/marketing/lib/site-analytics.ts` | Separate from sanitized telemetry: user name/email/ID/profile and organization identity, URLs/interactions, cookies/local storage and exception diagnostics; provider-controlled features may include replay |
+| Website Google Analytics | `apps/web/src/marketing/lib/google-analytics.ts`; `apps/web/src/marketing/lib/site-analytics.ts` | Production only with configured measurement ID; browser analytics sent to Google |
+| Notifications and issue integrations | `apps/api/src/lib/alert-notifier.ts`; `apps/api/src/lib/alert-webhook-payload.ts`; `packages/email/` | Configured recipients, Resend, webhook operators, PagerDuty (`apps/api/src/lib/pagerduty/`; no job failure reason) and Linear receive email/incident/issue data |
+| Weekly summary email | `apps/api/src/lib/weekly-email.ts`; `apps/api/src/lib/weekly-email-report.ts`; `packages/email/` | Only with `DURABULL_WEEKLY_EMAIL_ENABLED=true`. Resend receives the addresses of owners and admins, organization, connection and queue names, job and incident counts. No job data, no Redis address |
 | Infrastructure, support and backups | Deployment/provider configuration and support process | Recipient categories disclosed; provider retention and processing locations require operational verification, not inference from code |
 
 The sanitized stream's exclusions must never be presented as exclusions from browser analytics,
@@ -64,11 +66,26 @@ configuration; batches are HMAC-signed only when `DURABULL_TELEMETRY_COLLECT_SEC
 | OAuth tokens and consent | Stored token expiry; consent/client records persist until removed | OAuth schema and auth configuration |
 | Original jobs, logs, results and schedules | Customer's Redis/BullMQ retention; MCP reads do not create a separate durable result archive | MCP handlers; customer BullMQ configuration |
 | Redis health history | Default 30 days, configurable 1–30; periodic bounded cleanup | `apps/api/src/lib/redis-health-history.ts`; `redis-health-cleanup.ts` |
+| Queue history (counts and ages per queue, under a hash of its name; the name of the last recorded queue, `sampled_through`, when not all are recorded; a hash of the Redis host, database and prefix; no job data) | Same retention as Redis health history; five-minute rows for 27 hours, hourly rows after that; deleted with the connection | `apps/api/src/lib/queue-history.ts`; `redis-health-cleanup.ts` |
 | Non-firing alert events and deliveries | Eligible after 90 days from `firedAt`; pending Linear sync exceptions up to 365 days; open incidents retained; cleanup periodic | `apps/api/src/lib/alert-monitor.ts`; `packages/dal/src/repositories/alert-event.ts`; alert-delivery cascade schema |
 | Completed Linear resolution deduplication | Eligible after 365 days | Alert monitor and Linear issue resolution repository |
+| Weekly summary: opt-out (user ID, date) | Until the person turns the summary on again; deleted with the account | `packages/dal/src/db/schemas/weekly-email/schema.ts` |
+| Weekly summary: deliveries (organization ID, user ID, week, status; no address) | Deleted by the hourly cleanup 60 days after the start of the week, also while the summary is off; deleted with the account or organization | `apps/api/src/lib/weekly-email.ts`; `redis-health-cleanup.ts` |
 | MCP audit | No automatic expiry or account-deletion cascade | `packages/dal/src/db/schemas/mcp-policy/schema.ts`; MCP policy repository |
+| Organization activity log | 90 days, `DURABULL_ACTIVITY_RETENTION_DAYS` 1–730; hourly bounded cleanup; cascades with the organization; names outlive the person or connection they describe | `apps/api/src/activity/retention.ts`; `packages/dal/src/repositories/activity.ts` |
 | Analytics, hosting logs, support, backups | No maximum enforced by application; operator/provider-managed expiry or manual deletion | Provider settings and support process must be confirmed |
 | Client/provider copies | Controlled by receiving service; disconnect does not delete history | Recipient settings |
+
+Fulfilling a verified deletion request for a person: their name and email also occur in
+`organization_activity` (`actor_name`, `target_name`) and `mcp_audit_event` (`actor_name`). Clear the
+names and keep the entries, for example:
+
+```sql
+UPDATE organization_activity SET actor_name = 'Deleted user' WHERE actor_id = '<user id>';
+UPDATE organization_activity SET target_name = 'Deleted user'
+  WHERE action LIKE 'team.%' AND (target_id = '<user id>' OR target_name IN ('<name>', '<email>'));
+UPDATE mcp_audit_event SET actor_name = 'Deleted user' WHERE principal_id = '<user id>';
+```
 
 Do not replace these behaviors with invented fixed deletion deadlines. Cleanup windows are
 eligibility thresholds, not guaranteed exact erasure times. If Cloud has established provider

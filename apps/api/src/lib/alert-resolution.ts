@@ -24,6 +24,8 @@ import {
   updateLinearIssueState,
 } from './linear-client'
 import { getValidLinearAccessToken } from './linear-oauth'
+import { RESOLVED_BEFORE_DELIVERY, resolvePagerDutyIncidents } from './pagerduty/alerts'
+import type { PagerDutyApiError } from './pagerduty/client'
 
 const MAX_CONCURRENT_LINEAR_SYNCS = 3
 const LINEAR_SYNC_RETRY_BASE_MS = 30_000
@@ -104,6 +106,9 @@ interface LinearIssueRef {
  * in Durabull: move each issue to its team's "completed" workflow state and add
  * a comment explaining why. Provider failures leave the durable outbox pending
  * for retry; resolution in Durabull remains the source of truth.
+ *
+ * PagerDuty incidents of the same alerts are closed here too: they need the same outbox, and
+ * neither service's failure may end the retries of the other.
  */
 export async function syncLinearIssuesForResolvedEvents(
   events: AlertEvent[],
@@ -128,9 +133,13 @@ export async function syncLinearIssuesForResolvedEvents(
       return
     }
 
+    const exhausted = claimedEvent.linearResolutionAttempts + 1 >= LINEAR_SYNC_MAX_ATTEMPTS
+    let pagerDutyFailure: PagerDutyApiError | null = null
     try {
       const issueRefs = await collectLinearIssueRefs(claimedEvent)
+      pagerDutyFailure = await resolvePagerDutyIncidents(claimedEvent, { lastAttempt: exhausted })
       if (issueRefs.length === 0) {
+        if (pagerDutyFailure) throw pagerDutyFailure
         await alertEventRepository.clearLinearResolutionSyncPending([event.id], claimToken)
         return
       }
@@ -221,11 +230,12 @@ export async function syncLinearIssuesForResolvedEvents(
         // Keep the event retryable while any independent cleanup can recover.
         throw issueFailures.find((error) => !isPermanentLinearFailure(error)) ?? issueFailures[0]
       }
+      if (pagerDutyFailure) throw pagerDutyFailure
       await alertEventRepository.clearLinearResolutionSyncPending([event.id], claimToken)
     } catch (error) {
-      const exhausted = claimedEvent.linearResolutionAttempts + 1 >= LINEAR_SYNC_MAX_ATTEMPTS
       const permanent =
-        error instanceof LinearIntegrationUnavailableError || isPermanentLinearFailure(error)
+        !pagerDutyFailure &&
+        (error instanceof LinearIntegrationUnavailableError || isPermanentLinearFailure(error))
       if (exhausted || permanent) {
         // Persist a safe category rather than provider text, which can include
         // credentials or customer data. A late successful delivery may re-arm it.
@@ -252,11 +262,12 @@ export async function syncLinearIssuesForResolvedEvents(
         new Date(
           Math.max(
             Date.now() + retryDelayMs,
-            error instanceof LinearApiError ? (error.rateLimitResetAt?.getTime() ?? 0) : 0
+            error instanceof LinearApiError ? (error.rateLimitResetAt?.getTime() ?? 0) : 0,
+            pagerDutyFailure?.rateLimitResetAt?.getTime() ?? 0
           )
         )
       )
-      console.error('[alert-resolution] Linear sync failed for event:', {
+      console.error('[alert-resolution] Incident cleanup failed for event:', {
         alertEventId: event.id,
         error,
       })
@@ -284,10 +295,15 @@ async function collectLinearIssueRefs(event: AlertEvent): Promise<LinearIssueRef
   for (const delivery of obsoleteDeliveries) {
     if (!delivery.claimedAt) throw new Error('Alert delivery claim is missing its lease timestamp.')
     await alertDeliveryRepository.markFailed(delivery.id, {
-      error: 'Alert incident resolved before delivery.',
+      error: RESOLVED_BEFORE_DELIVERY,
       retryable: false,
       expectedClaimedAt: delivery.claimedAt,
     })
+  }
+  // Deliveries that are not due yet will never be sent either. If the message was to announce
+  // other incidents too, those must not wait for that on the channels it has missed.
+  if ((event.context as Record<string, unknown> | null)?.alsoFiredFor) {
+    await alertEventRepository.releaseAnnouncedWith(event.id)
   }
 
   const deliveries = await alertDeliveryRepository.listByEvent(event.id)
@@ -416,9 +432,13 @@ function buildResolutionComment({
         ? 'Durabull auto-resolved this incident because the alert condition is no longer met.'
         : reason.kind === 'rule_changed'
           ? 'Durabull resolved this incident because its alert rule was disabled, edited, or deleted.'
-          : reason.kind === 'legacy'
-            ? 'This incident was previously resolved in Durabull; its original resolution reason was not recorded.'
-            : 'This incident was marked resolved by an operator in Durabull.'
+          : reason.kind === 'replaced'
+            ? 'Another scheduled job missed its run. A newer incident in Durabull covers all of them.'
+            : reason.kind === 'queue_not_found'
+              ? "Durabull auto-resolved this incident because the queue is no longer found in Redis under this connection's prefix."
+              : reason.kind === 'legacy'
+                ? 'This incident was previously resolved in Durabull; its original resolution reason was not recorded.'
+                : 'This incident was marked resolved by an operator in Durabull.'
 
   const lines = [
     '✅ **Incident resolved in Durabull**',

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -191,24 +192,25 @@ function ScheduledJobsPage() {
     direction: 'asc',
   })
   const [pickerOpen, setPickerOpen] = useState(false)
+  const { canOperate } = useConnection()
 
   const topBarConfig = useMemo(
     () => ({
       left: <PageTitle title="Scheduled Jobs" />,
-      actions: (
+      actions: canOperate ? (
         <Button size="xs" onClick={() => setPickerOpen(true)}>
           <Plus className="h-3.5 w-3.5" />
           New schedule
         </Button>
-      ),
-      mobileActions: (
+      ) : undefined,
+      mobileActions: canOperate ? (
         <DropdownMenuItem onSelect={() => setPickerOpen(true)}>
           <Plus className="mr-2 h-4 w-4" />
           New schedule
         </DropdownMenuItem>
-      ),
+      ) : undefined,
     }),
-    []
+    [canOperate]
   )
 
   useAppTopBar(topBarConfig)
@@ -418,17 +420,21 @@ function ScheduledJobsPage() {
           title="No scheduled jobs"
           description={
             <>
-              A schedule adds a job to a queue on a cron pattern or a fixed interval. Create one
-              here, or define it in code with{' '}
+              A schedule adds a job to a queue on a cron pattern or a fixed interval.{' '}
+              {canOperate
+                ? 'Create one here, or define it in code with'
+                : 'Define one in code with'}{' '}
               <code className="font-mono">queue.upsertJobScheduler()</code> and it shows up
               automatically.
             </>
           }
           actions={
-            <Button size="sm" onClick={() => setPickerOpen(true)}>
-              <Plus className="h-4 w-4" />
-              New schedule
-            </Button>
+            canOperate ? (
+              <Button size="sm" onClick={() => setPickerOpen(true)}>
+                <Plus className="h-4 w-4" />
+                New schedule
+              </Button>
+            ) : undefined
           }
         />
       ) : (
@@ -656,7 +662,7 @@ function ScheduledJobsPage() {
         </Panel>
       )}
 
-      {pickerOpen ? (
+      {canOperate && pickerOpen ? (
         <NewScheduleDialog
           orgSlug={orgSlug}
           connectionId={connectionId}

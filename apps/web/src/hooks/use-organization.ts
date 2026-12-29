@@ -6,7 +6,7 @@ import {
 import { AnalyticsEvents } from '@durabull/analytics/events'
 import { isBillingErrorBody } from '@durabull/api-client/billing'
 import { organization } from '@durabull/auth/client'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ApiError, announceBillingDenial, api, handleRes, type InferResponseType } from '@/lib/api'
 import { PLAN_USAGE_META } from '@/lib/plan-usage'
@@ -41,8 +41,8 @@ function handleAuthError(error: BetterAuthError | undefined, fallback: string): 
 
 /**
  * The error to throw for a failed Better Auth organization call. Invitations
- * go through the auth plugin rather than our API client, so a plan denial
- * (the seat limit) is announced here: the global upgrade prompt explains it
+ * and role changes go through the auth plugin rather than our API client, so a
+ * plan denial (the seat limit, the viewer role) is announced here: the global upgrade prompt explains it
  * the same way as for every other limit, and the thrown ApiError lets the
  * form skip its own copy of the message.
  */
@@ -107,13 +107,14 @@ export interface Organization {
 /**
  * Member role type
  */
-export type MemberRole = 'owner' | 'admin' | 'member'
+export type MemberRole = 'owner' | 'admin' | 'member' | 'viewer'
 
 export const MEMBER_ROLES = {
   OWNER: 'owner',
   ADMIN: 'admin',
   MEMBER: 'member',
-} as const satisfies Record<'OWNER' | 'ADMIN' | 'MEMBER', MemberRole>
+  VIEWER: 'viewer',
+} as const satisfies Record<'OWNER' | 'ADMIN' | 'MEMBER' | 'VIEWER', MemberRole>
 
 /**
  * Invitation status type
@@ -307,6 +308,16 @@ export function useCreateOrganization() {
 }
 
 /**
+ * Call after every switch of the active organization. Connections, and whether
+ * the user may change them, belong to the organization: the previous one's are
+ * dropped instead of being shown until a refetch replaces them.
+ */
+export function resetActiveOrganizationData(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: organizationKeys.active })
+  void queryClient.resetQueries({ queryKey: ['connections'] })
+}
+
+/**
  * Hook to set the active organization
  */
 export function useSetActiveOrganization() {
@@ -329,9 +340,7 @@ export function useSetActiveOrganization() {
       return result.data
     },
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: organizationKeys.active })
-      // Also invalidate connections since they're scoped to organization
-      queryClient.invalidateQueries({ queryKey: ['connections'] })
+      resetActiveOrganizationData(queryClient)
 
       // Track organization switch and identify in PostHog
       if (data) {
@@ -586,7 +595,7 @@ export function useRemoveMember() {
 
   return useMutation({
     meta: PLAN_USAGE_META,
-    mutationFn: async (data: { memberIdOrEmail: string; organizationId?: string }) => {
+    mutationFn: async (data: { memberIdOrEmail: string; organizationId: string }) => {
       if (isAuthless) {
         throw new Error('Team management is disabled in authless mode.')
       }
@@ -701,7 +710,7 @@ export function useUpdateMemberRole() {
     mutationFn: async (data: {
       memberId: string
       role: MemberRole
-      organizationId?: string
+      organizationId: string
       oldRole?: string
     }) => {
       if (isAuthless) {
@@ -713,7 +722,7 @@ export function useUpdateMemberRole() {
         organizationId: data.organizationId,
       })
       if (result.error) {
-        throw new Error(handleAuthError(result.error, 'Failed to update member role'))
+        throw toAuthError(result.error, 'Failed to update member role')
       }
       return { ...result.data, ...data }
     },
@@ -725,6 +734,8 @@ export function useUpdateMemberRole() {
         success: true,
       })
       queryClient.invalidateQueries({ queryKey: organizationKeys.members })
+      // Carries what the signed-in user may do, which changes if they changed their own role.
+      queryClient.invalidateQueries({ queryKey: ['connections'] })
     },
     onError: (_, variables) => {
       trackEvent(AnalyticsEvents.MEMBER_ROLE_UPDATED, {

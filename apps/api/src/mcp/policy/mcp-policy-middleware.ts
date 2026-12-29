@@ -1,7 +1,12 @@
 import { buildWwwAuthenticateChallenge } from '@durabull/mcp/auth'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
-import { hashMcpToolInput, writeMcpAuditEventNonBlocking } from '../audit/mcp-audit'
+import { READ_ONLY_ROLE_BODY } from '../../middleware/read-only-guard'
+import {
+  describeMcpChange,
+  hashMcpToolInput,
+  writeMcpAuditEventNonBlocking,
+} from '../audit/mcp-audit'
 import { getMcpAuthConfig } from '../auth/mcp-auth-config'
 import type { McpSession } from '../auth/mcp-session-middleware'
 import { resolveConnectionForPrincipal } from '../connections/resolve-connection'
@@ -12,7 +17,7 @@ import {
   parseMcpPolicyOperation,
 } from '../json-rpc-tool-call'
 import { evaluateMcpBillingPolicy } from './mcp-billing-guard'
-import { evaluateMcpToolPolicy } from './policy-engine'
+import { evaluateMcpToolPolicy, READ_ONLY_ROLE_DENIAL } from './policy-engine'
 import { resolveMcpPrincipal } from './principal-resolver'
 import type { McpPolicyDecision, McpPrincipal } from './types'
 
@@ -62,6 +67,9 @@ function policyDenialErrorData(decision: McpPolicyDecision): Record<string, unkn
       code: 'insufficient_scope',
       requiredScopes: decision.requiredScopes,
     }
+  }
+  if (decision.denialReason === READ_ONLY_ROLE_DENIAL) {
+    return { code: READ_ONLY_ROLE_BODY.code, message: READ_ONLY_ROLE_BODY.message }
   }
   return { code: 'policy_denied' }
 }
@@ -177,6 +185,10 @@ export function createMcpPolicyMiddleware(appBaseUrl?: string) {
         denialReason: decision.denialReason,
         inputHash,
         responseClass: 'policy_denied',
+        change: describeMcpChange(toolCall.toolName, toolCall.arguments, {
+          clientId: session.clientId,
+          organizationId: null,
+        }),
       })
 
       return jsonRpcErrorResponse(
@@ -234,6 +246,10 @@ export function createMcpPolicyMiddleware(appBaseUrl?: string) {
         denialReason: billing.denialReason,
         inputHash,
         responseClass: 'policy_denied',
+        change: describeMcpChange(toolCall.toolName, toolCall.arguments, {
+          clientId: session.clientId,
+          organizationId: c.get('mcpResolvedConnection')?.organizationId ?? null,
+        }),
       })
       return jsonRpcErrorResponse(
         c,

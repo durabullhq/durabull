@@ -6,6 +6,7 @@ import {
   type PlanCode,
 } from '@durabull/api-client/billing'
 import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -15,7 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { reportUpgradePromptShown } from '@/hooks/use-billing'
+import { reportUpgradePromptShown, useStartTrial } from '@/hooks/use-billing'
 import { useEntitlement } from '@/hooks/use-entitlement'
 import { BILLING_DENIED_EVENT } from '@/lib/api'
 import { SALES_EMAIL } from '@/lib/billing'
@@ -57,7 +58,8 @@ function describe(denial: BillingErrorBody): {
  */
 export function UpgradePromptHost({ orgSlug }: { orgSlug: string }) {
   const [denial, setDenial] = useState<BillingErrorBody | null>(null)
-  const { canManageBilling } = useEntitlement()
+  const { canManageBilling, trialOfferDays } = useEntitlement()
+  const startTrial = useStartTrial()
 
   useEffect(() => {
     const listener = (event: Event) => {
@@ -78,6 +80,18 @@ export function UpgradePromptHost({ orgSlug }: { orgSlug: string }) {
   const unverified = denial.code === 'billing_state_unverified'
   // Limits above Business are arranged with us rather than bought self-serve.
   const contactSales = requiredPlan === 'enterprise'
+  // The trial is for Business, which includes everything Team has.
+  const trialDays =
+    canManageBilling && !contactSales && !unverified && requiredPlan ? trialOfferDays : null
+
+  const handleTrial = () =>
+    startTrial.mutate(undefined, {
+      onSuccess: () => setDenial(null),
+      onError: (error) =>
+        toast.error('Could not start the trial', {
+          description: error instanceof Error ? error.message : 'Please try again.',
+        }),
+    })
 
   return (
     <Dialog open onOpenChange={(open) => !open && setDenial(null)}>
@@ -97,7 +111,14 @@ export function UpgradePromptHost({ orgSlug }: { orgSlug: string }) {
                 : 'Your work so far is kept.'
               : 'Ask your organization owner to upgrade. Your work so far is kept.'}
         </p>
-        <DialogFooter>
+        {trialDays ? (
+          <p className="text-[13px] leading-5 text-muted-foreground">
+            Try everything in {PLANS.business.name} free for {trialDays} days, no card needed.
+            Without a payment method the organization returns to Free afterwards; nothing is
+            charged.
+          </p>
+        ) : null}
+        <DialogFooter className="gap-2 sm:gap-0">
           <Button type="button" variant="outline" onClick={() => setDenial(null)}>
             Not now
           </Button>
@@ -107,7 +128,11 @@ export function UpgradePromptHost({ orgSlug }: { orgSlug: string }) {
                 <a href={`mailto:${SALES_EMAIL}?subject=Durabull%20Enterprise`}>Contact us</a>
               </Button>
             ) : (
-              <Button asChild onClick={() => setDenial(null)}>
+              <Button
+                asChild
+                variant={trialDays ? 'outline' : 'default'}
+                onClick={() => setDenial(null)}
+              >
                 {/* A new tab keeps any draft form on this page intact. */}
                 <a
                   href={`/${encodeURIComponent(orgSlug)}/settings/billing`}
@@ -118,6 +143,11 @@ export function UpgradePromptHost({ orgSlug }: { orgSlug: string }) {
                 </a>
               </Button>
             )
+          ) : null}
+          {trialDays ? (
+            <Button type="button" disabled={startTrial.isPending} onClick={handleTrial}>
+              Start {trialDays}-day free trial
+            </Button>
           ) : null}
         </DialogFooter>
       </DialogContent>

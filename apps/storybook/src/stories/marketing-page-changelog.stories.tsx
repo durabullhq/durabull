@@ -1,9 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import Page from '../../../docs/app/changelog/page'
-import '@docs/styles/v2.css'
+import Page from '@/marketing/pages/changelog'
+import { releases } from '../fixtures/releases'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/Pages/Changelog',
   component: Page,
+  args: { releases },
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof Page>
 export default meta

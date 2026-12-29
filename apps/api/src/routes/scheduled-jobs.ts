@@ -1,5 +1,6 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { describeActivity } from '../activity/middleware'
 import { discoverQueues, getQueue } from '../lib/redis'
 import { getConnectionRedisOptions } from '../lib/connection-options'
 import {
@@ -218,6 +219,10 @@ const app = new Hono()
     }
 
     const scheduledJob = buildScheduledJobCreateInput(payload)
+    describeActivity(c, {
+      targetId: scheduledJob.schedulerId,
+      targetName: scheduledJob.jobName,
+    })
 
     await queue.upsertJobScheduler(scheduledJob.schedulerId, scheduledJob.repeatOptions, {
       name: scheduledJob.jobName,
@@ -275,6 +280,7 @@ const app = new Hono()
       }
 
       const scheduledJob = buildScheduledJobUpdateInput(schedulerId, payload)
+      describeActivity(c, { targetName: scheduledJob.jobName })
 
       await queue.upsertJobScheduler(scheduledJob.schedulerId, scheduledJob.repeatOptions, {
         name: scheduledJob.jobName,

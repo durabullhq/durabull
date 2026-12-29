@@ -1,0 +1,139 @@
+---
+title: Private Redis Connector
+description: Connect a Redis server in a private network to Durabull without opening an inbound port.
+---
+
+Use the connector when Durabull cannot reach your Redis directly, for example because it only has an
+address inside a VPC, a Kubernetes cluster or an office network. It is a small program that you run
+next to Redis. It opens one encrypted WebSocket to Durabull, and Durabull reads your queues through
+it. Nothing has to be opened in your firewall for incoming traffic.
+
+The connector is part of every plan and uses one connection slot, like any other connection. If the
+connect form does not ask where your Redis is, the connector is not turned on for that server.
+
+## Set it up
+
+1. Open **Settings → Connections** and click **Add connection**. Only owners and admins can do this.
+2. Choose **Redis is in a private network**, enter a name and the
+   [BullMQ prefix](/documentation/getting-started/connection-management), and create the connection.
+3. Copy the command. It contains a token that is shown only once.
+4. Replace the example `REDIS_URL` with your own and run the command where Redis is reachable:
+
+```bash
+docker run -d --name durabull-connector-0b9ff4a1 --restart unless-stopped \
+  -e DURABULL_CONNECTOR_TOKEN=dbrc_... \
+  -e REDIS_URL=redis://your-redis:6379 \
+  ghcr.io/durabullhq/redis-connector:1
+```
+
+The dialog changes to **Connector online** within seconds, asks Redis for a sign of life and then
+looks for your queues.
+
+With Bun or Node.js 20 or later you can run it without Docker:
+
+```bash
+DURABULL_CONNECTOR_TOKEN=dbrc_... \
+REDIS_URL=redis://your-redis:6379 \
+bunx @durabull/redis-connector@1
+```
+
+With Node.js only, use `npx` instead of `bunx`.
+
+## Settings of the connector
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DURABULL_CONNECTOR_TOKEN` | Required | The token of this connection. |
+| `REDIS_URL` | Required | `redis://` or `rediss://`, with user name, password and database number if needed. A user name needs a password, and options after `?` are refused. |
+| `DURABULL_URL` | `https://app.durabull.io` | Address of your Durabull. |
+| `REDIS_TLS_CA` | Unset | PEM certificate of a private certificate authority. |
+| `REDIS_TLS_INSECURE` | `false` | Accept any certificate of Redis. |
+| `HTTPS_PROXY`, `NO_PROXY` | Unset | HTTP proxy for the connection to Durabull. |
+| `DURABULL_CONNECTOR_ALLOW_INSECURE` | `false` | Allow `http://` for `DURABULL_URL` on a network you trust. |
+| `DURABULL_CONNECTOR_DEBUG` | `false` | Log more. |
+
+Add `_FILE` to `DURABULL_CONNECTOR_TOKEN`, `REDIS_URL` or `REDIS_TLS_CA` to read the value from a file,
+such as a Docker or Kubernetes secret. The option `--check` tests the connection to Redis and exits.
+
+The connector stores nothing and listens on no port. Its log never contains the token, the Redis
+address or job data.
+
+## Security
+
+- **One target.** The connector itself only connects to the Redis in its own `REDIS_URL`. Durabull
+  cannot give it another address.
+- **Your Redis password stays with you.** The connector logs in to Redis itself. Durabull does not know
+  the address, user name or password.
+- **Use a limited Redis user.** Durabull can send any command that the user in `REDIS_URL` may run. An
+  unrestricted user may also run commands such as `MIGRATE` and `REPLICAOF`, which make Redis itself
+  connect to other addresses. Only a limited user rules that out:
+
+```text
+ACL SETUSER durabull on >a-long-password ~bull:* +@all -@admin -@dangerous +info +client|list
+```
+
+  Replace `bull` with your prefix. In the KV Explorer, search for `bull:*`: this user may not read other
+  keys, so a search that finds one, such as `*`, fails.
+- **The token is a password.** Whoever has it can pose as this Redis: they see the commands Durabull
+  sends and can answer with false data. It gives no access to anything else in Durabull.
+- **The token belongs to the connection, not to a person.** It keeps working when the admin who created
+  it leaves your organization. Replace it when someone who saw it leaves.
+- Only a hash of the token is stored. **Replace token** and **Revoke token** in
+  **Settings → Connections → Connector** disconnect the old one at once. So does disabling or
+  deleting the connection.
+- **Another Redis:** create a new connection instead of changing `REDIS_URL` to a different Redis. Durabull
+  cannot see that change, so it would compare the history and alerts of the two.
+
+## If it does not work
+
+| What you see | What to do |
+| --- | --- |
+| **Waiting for the connector** | It has not connected yet. Read its log: `docker logs <name>`, with the name from your command. |
+| **Connector offline** | It was connected before. Check that it still runs and that the network allows outgoing HTTPS. |
+| "The connector is online, but cannot reach Redis" | `REDIS_URL` is wrong for the place where the connector runs. In a container, `localhost` is the container itself. |
+| "Redis authentication failed" | Check the user name and password in `REDIS_URL`. |
+| "The connector token is not valid" in its log | The token was replaced or revoked. Start the connector with the new one. With Docker, the old container has the same name. First keep a copy of its `REDIS_URL` and any TLS or proxy settings in a safe place, then remove it with `docker rm -f <name>`. |
+| "This connector version is not supported" in its log | Install the current version. |
+
+While the connector is offline, pages of this connection say so and alert rules are not checked. No
+alert fires or resolves because of missing data. Jobs and workers are not affected.
+
+After a network failure the connector reconnects by itself, usually within a few seconds. During an
+update of Durabull it is connected to the old and the new version for a moment. That is normal.
+
+## Good to know
+
+- If the connection is lost while Durabull waits for an answer, the action fails instead of being sent
+  again, because Redis may already have done it. For a single change the answer says that it may
+  have been made, but not every dialog shows it yet. When you change many jobs at once, the one that is uncertain
+  is listed like the ones that failed. So look at the queue before you repeat anything.
+- You may run up to four connectors with the same token, for example on two machines. If one stops,
+  Durabull uses another.
+- Each connection needs its own token. For several Redis servers, run one connector for each.
+- Redis Cluster and Sentinel are not supported.
+- One Redis reply can be up to 16 MB, and all jobs of one page together up to 20 MB. Above that the page
+  says so instead of loading. Choose fewer jobs per page. A search with filters reads every job in that
+  state, so it reaches the limit first, at about 13,000 jobs of 1.5 KB.
+- Pages with more than 1 MB of job data are read one at a time for all connectors of the server. Yours may
+  wait for up to 80 seconds while others load, and then says that many large pages are loading. While it
+  waits, other pages of the same connection wait as well. Alert rules are still checked, and your other
+  connections still load pages of up to 256 KB at once. Fewer jobs per page avoid the wait.
+- While others wait, a large page needs at least 2 Mbit/s from your network to Durabull. A slower one is
+  stopped with a message.
+- When Durabull has no room for more connectors, the log of the connector says so, and it tries again about
+  every minute. When too many connections to Redis are open at a time, a page says that there is no room right
+  now. Load it again after a few seconds. If your Redis or network took more than 5 seconds for an answer
+  while others needed the place, that connection is closed, and yours are refused for up to 80 seconds as
+  long as there is no free place. On a full server a page that always needs more than 5 seconds may not load at
+  all. Choose fewer jobs per page.
+- About 4 MB of changes can wait for an answer on one connection. When you add several jobs of almost 1 MB at
+  the same time, some can be refused with "The connector does not take data fast enough". Add them one after another.
+
+## Self-hosted
+
+Set `DURABULL_CONNECTOR_ENABLED=true` and restart Durabull. To offer it to some organizations only, set
+their ids instead, separated by commas. Durabull does not start with any other word. A reverse proxy in front of it has to pass
+WebSocket upgrades for `/api/connector/` and should not end connections that are quiet for less than
+60 seconds. The connection details can only be managed in the app, so the connector cannot be
+combined with `DURABULL_ENV_CONNECTIONS=true`. With `TRUST_PROXY` unset behind a proxy, all connectors
+share one limit of login attempts: 30 at once, then one every two seconds.

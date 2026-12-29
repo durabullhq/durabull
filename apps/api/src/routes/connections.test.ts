@@ -1,22 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { closeDb, redisDiscoveredQueueRepository } from '@durabull/dal'
+import { alertCheckCursorRepository, closeDb, redisDiscoveredQueueRepository } from '@durabull/dal'
 import { env } from '@durabull/env'
 import { createApiApp } from '../app'
 import { resetAuthlessStateForTests } from '../lib/authless'
+import * as redisModule from '../lib/redis'
 
 const TEST_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
 const mutableEnv = env as {
   DATABASE_URL?: string
   DURABULL_AUTHLESS?: boolean
+  DURABULL_CLOUD?: boolean
   DURABULL_ENV_CONNECTIONS?: boolean
   DURABULL_REDIS_URL_ENCRYPTION_KEY?: string
 }
 
 const originalAuthless = mutableEnv.DURABULL_AUTHLESS
+const originalCloud = mutableEnv.DURABULL_CLOUD
 const originalDatabaseUrl = mutableEnv.DATABASE_URL
 const originalEnvConnections = mutableEnv.DURABULL_ENV_CONNECTIONS
 const originalEncryptionKey = mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY
@@ -108,6 +111,7 @@ describe('connections API', () => {
     await closeDb()
     mutableEnv.DATABASE_URL = originalDatabaseUrl
     mutableEnv.DURABULL_AUTHLESS = originalAuthless
+    mutableEnv.DURABULL_CLOUD = originalCloud
     mutableEnv.DURABULL_ENV_CONNECTIONS = originalEnvConnections
     mutableEnv.DURABULL_REDIS_URL_ENCRYPTION_KEY = originalEncryptionKey
 
@@ -243,6 +247,75 @@ describe('connections API', () => {
     expect(createResponse.status).toBe(400)
   })
 
+  it('closes the cached Redis client when a connection is changed, disabled, or deleted', async () => {
+    const closed = spyOn(redisModule, 'closeRedisConnection').mockImplementation(() => {})
+    try {
+      const { app } = await createApiApp({ enableLogging: false })
+      const send = (method: string, path = '', body?: object) =>
+        app.request(`/api/connections${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: body && JSON.stringify(body),
+        })
+      const created = await send('POST', '', { name: 'Closing', url: 'redis://localhost:6379/0' })
+      const { connection } = (await created.json()) as ConnectionResponseBody
+      const path = `/${connection.id}`
+
+      // Nothing about how to connect changed, so requests in progress keep their client.
+      await send('PATCH', path, { name: 'Renamed', url: 'redis://localhost:6379/0' })
+      expect(closed).not.toHaveBeenCalled()
+
+      await send('PATCH', path, { url: 'redis://localhost:6379/1' })
+      await send('PATCH', path, { allowSelfSignedCerts: true })
+      await send('PATCH', path, { enabled: false })
+      expect((await send('DELETE', path)).status).toBe(200)
+      expect(closed.mock.calls).toEqual(Array.from({ length: 4 }, () => [connection.id]))
+    } finally {
+      closed.mockRestore()
+    }
+  })
+
+  it('refuses internal addresses in Durabull Cloud', async () => {
+    const { app } = await createApiApp({ enableLogging: false })
+    const send = (method: string, path: string, body: object) =>
+      app.request(`/api/connections${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const internal = 'redis://10.0.0.5:6379'
+
+    // Saved before Cloud refused such addresses
+    const created = await send('POST', '', { name: 'Earlier', url: internal })
+    expect(created.status).toBe(201)
+    const { connection } = (await created.json()) as ConnectionResponseBody
+
+    mutableEnv.DURABULL_CLOUD = true
+    const refused = {
+      code: 'internal_address',
+      error: expect.stringContaining('private or internal'),
+    }
+    for (const url of ['redis://127.0.0.1:6379', 'redis://localhost', internal]) {
+      const create = await send('POST', '', { name: 'New', url })
+      expect(create.status).toBe(400)
+      expect(await create.json()).toMatchObject(refused)
+
+      const test = await send('POST', '/test', { url })
+      expect(test.status).toBe(400)
+      expect(await test.json()).toMatchObject({ success: false, message: refused.error })
+    }
+
+    const moved = await send('PATCH', `/${connection.id}`, { url: 'redis://192.168.0.9:6379' })
+    expect(moved.status).toBe(400)
+    expect(await moved.json()).toMatchObject(refused)
+    const renamed = await send('PATCH', `/${connection.id}`, { name: 'Renamed', url: internal })
+    expect(renamed.status).toBe(200)
+
+    const publicUrl = 'redis://8.8.8.8:6379'
+    expect((await send('PATCH', `/${connection.id}`, { url: publicUrl })).status).toBe(200)
+    expect((await send('POST', '', { name: 'Public', url: publicUrl })).status).toBe(201)
+  })
+
   it('clears discovered queues when the connection URL changes', async () => {
     const { app } = await createApiApp({ enableLogging: false })
 
@@ -264,6 +337,13 @@ describe('connections API', () => {
       new Date()
     )
     expect(await redisDiscoveredQueueRepository.countByConnection(createBody.connection.id)).toBe(1)
+    await alertCheckCursorRepository.upsert({
+      connectionId: createBody.connection.id,
+      queueName: 'old-url-queue',
+      lastCheckedAt: new Date(),
+      lastFailedCount: 3,
+      lastCompletedCount: 4,
+    })
 
     const updateResponse = await app.request(`/api/connections/${createBody.connection.id}`, {
       method: 'PATCH',
@@ -273,5 +353,47 @@ describe('connections API', () => {
 
     expect(updateResponse.status).toBe(200)
     expect(await redisDiscoveredQueueRepository.countByConnection(createBody.connection.id)).toBe(0)
+    // Totals of the old Redis must not be compared with those of the new one.
+    expect(await alertCheckCursorRepository.findByConnection(createBody.connection.id)).toEqual([])
+  })
+
+  it.each([
+    ['the password', { url: 'redis://:new@localhost:6379/0' }, true],
+    ['the user and TLS', { url: 'rediss://reader:new@localhost:6379/0' }, true],
+    ['the port', { url: 'redis://:old@localhost:6380/0' }, false],
+    ['the database', { url: 'redis://:old@localhost:6379/0?db=1' }, false],
+    ['the port in the query', { url: 'redis://:old@localhost:6379/0?port=6380' }, false],
+    ['the host in the query', { url: 'redis://:old@localhost:6379/0?host=other' }, false],
+    ['the socket', { url: 'redis://:old@localhost:6379/0?path=/tmp/redis' }, false],
+    ['the key prefix', { url: 'redis://:old@localhost:6379/0?keyPrefix=a' }, false],
+    ['a timeout', { url: 'redis://:old@localhost:6379/0?connectTimeout=5000' }, true],
+    ['the prefix', { prefix: 'other' }, false],
+  ])('after a change of %s, alert rules continue only on the same data', async (_, change, kept) => {
+    const { app } = await createApiApp({ enableLogging: false })
+    const send = (path: string, method: string, body: unknown) =>
+      app.request(`/api/connections${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const created = await send('', 'POST', {
+      name: `Rotated ${JSON.stringify(change)}`,
+      url: 'redis://:old@localhost:6379/0',
+    })
+    const connectionId = ((await created.json()) as ConnectionResponseBody).connection.id
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(connectionId, ['q'], new Date())
+    await alertCheckCursorRepository.upsert({
+      connectionId,
+      queueName: 'q',
+      lastCheckedAt: new Date(),
+      lastFailedCount: 3,
+      lastCompletedCount: 4,
+    })
+
+    expect((await send(`/${connectionId}`, 'PATCH', change)).status).toBe(200)
+    expect(await redisDiscoveredQueueRepository.countByConnection(connectionId)).toBe(0)
+    expect(await alertCheckCursorRepository.findByConnection(connectionId)).toHaveLength(
+      kept ? 1 : 0
+    )
   })
 })

@@ -3,9 +3,10 @@ import { redisConnectionRepository, shouldUseEnvConnections } from '@durabull/da
 import type { Session } from 'better-auth/types'
 import { createMiddleware } from 'hono/factory'
 import { getBillingUrl } from '../billing/config'
-import { isMemberSuspended, isResourceSuspended } from '../billing/entitlements'
+import { isResourceSuspended } from '../billing/entitlements'
 import { getAuthlessContext, isAuthlessMode } from '../lib/authless'
-import { MEMBER_SUSPENDED_BODY } from './auth'
+import { isSuspendedAsUnreachable, UNREACHABLE_MESSAGE } from '../lib/connection-outage-state'
+import { resolveActiveOrganization } from './auth'
 
 // Extend Hono's context to include the connection info
 declare module 'hono' {
@@ -102,16 +103,18 @@ export function createConnectionMiddleware(auth?: Auth) {
 
       // Set session info in context
       const sessionWithOrg = session.session as SessionWithOrg
-      const organizationId = sessionWithOrg.activeOrganizationId ?? null
+      const active = await resolveActiveOrganization(
+        c,
+        session.user.id,
+        sessionWithOrg.activeOrganizationId ?? null
+      )
 
       c.set('user', session.user)
       c.set('session', sessionWithOrg)
-      c.set('organizationId', organizationId)
+      c.set('organizationId', active.organizationId)
       c.set('organization', null)
 
-      if (organizationId && (await isMemberSuspended(organizationId, session.user.id))) {
-        return c.json(MEMBER_SUSPENDED_BODY, 403)
-      }
+      if (active.refusal) return c.json(active.refusal, 403)
     }
 
     const organizationId = c.get('organizationId')
@@ -178,14 +181,16 @@ export function createConnectionMiddleware(auth?: Auth) {
       )
     }
 
-    // Disabled and plan-suspended connections reject operational access.
-    // Neither state touches the customer's Redis data. Listing the
+    // Disabled, unreachable and plan-suspended connections reject operational access.
+    // No such state touches the customer's Redis data. Listing the
     // connection's alert rules, turning one off and deleting one stay
     // possible: they need no Redis access, and a connection cannot be deleted
     // while it still has rules. The request body is only read in that case.
     const disabled = !connection.enabled
-    const suspended = !disabled && (await isResourceSuspended('connection', connection.id))
-    if (disabled || suspended) {
+    const unreachable = !disabled && isSuspendedAsUnreachable(connection)
+    const suspended =
+      !disabled && !unreachable && (await isResourceSuspended('connection', connection.id))
+    if (disabled || unreachable || suspended) {
       const housekeeping = isAlertRuleHousekeeping(
         c.req.method,
         c.req.path,
@@ -197,6 +202,16 @@ export function createConnectionMiddleware(auth?: Auth) {
             error: 'Connection disabled',
             code: 'connection_disabled',
             message: 'This connection is disabled. Enable it in Settings → Connections to use it.',
+          },
+          409
+        )
+      }
+      if (!housekeeping && unreachable) {
+        return c.json(
+          {
+            error: 'Connection suspended',
+            code: 'connection_unreachable',
+            message: UNREACHABLE_MESSAGE,
           },
           409
         )

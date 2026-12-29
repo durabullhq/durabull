@@ -14,10 +14,12 @@ const mutableEnv = env as {
   DATABASE_URL?: string
   DURABULL_AUTHLESS?: boolean
   DURABULL_CLOUD?: boolean
+  DURABULL_OUTBOUND_IPS?: string
   DURABULL_TELEMETRY_POSTHOG_KEY?: string
   MCP_AUTHLESS_BEARER_TOKEN?: string
   NODE_ENV?: 'development' | 'test' | 'production'
   POSTHOG_KEY?: string
+  RESEND_API_KEY?: string
 }
 
 const originalAppBaseUrl = mutableEnv.APP_BASE_URL
@@ -28,7 +30,9 @@ const originalDurabullCloud = mutableEnv.DURABULL_CLOUD
 const originalDurabullTelemetryPosthogKey = mutableEnv.DURABULL_TELEMETRY_POSTHOG_KEY
 const originalMcpAuthlessBearerToken = mutableEnv.MCP_AUTHLESS_BEARER_TOKEN
 const originalNodeEnv = mutableEnv.NODE_ENV
+const originalOutboundIps = mutableEnv.DURABULL_OUTBOUND_IPS
 const originalPosthogKey = mutableEnv.POSTHOG_KEY
+const originalResendApiKey = mutableEnv.RESEND_API_KEY
 const originalPgliteDir = process.env.DURABULL_PGLITE_DIR
 
 let tempPgliteDir = ''
@@ -62,7 +66,9 @@ describe('api app config', () => {
     mutableEnv.DURABULL_TELEMETRY_POSTHOG_KEY = originalDurabullTelemetryPosthogKey
     mutableEnv.MCP_AUTHLESS_BEARER_TOKEN = originalMcpAuthlessBearerToken
     mutableEnv.NODE_ENV = originalNodeEnv
+    mutableEnv.DURABULL_OUTBOUND_IPS = originalOutboundIps
     mutableEnv.POSTHOG_KEY = originalPosthogKey
+    mutableEnv.RESEND_API_KEY = originalResendApiKey
 
     if (originalPgliteDir) {
       process.env.DURABULL_PGLITE_DIR = originalPgliteDir
@@ -74,6 +80,19 @@ describe('api app config', () => {
       await rm(tempPgliteDir, { recursive: true, force: true })
       tempPgliteDir = ''
     }
+  })
+
+  it('lists the outbound addresses the operator configured, and none by default', async () => {
+    mutableEnv.DURABULL_OUTBOUND_IPS = undefined
+    const { app } = await createConfiguredApiApp()
+    expect(await (await app.request('/api/app/config')).json()).toMatchObject({
+      outboundAddresses: [],
+    })
+
+    mutableEnv.DURABULL_OUTBOUND_IPS = '203.0.113.7, 198.51.100.0/24, not-an-address'
+    expect(await (await app.request('/api/app/config')).json()).toMatchObject({
+      outboundAddresses: ['203.0.113.7', '198.51.100.0/24'],
+    })
   })
 
   it('exposes required telemetry status without treating POSTHOG_KEY as an opt-out', async () => {
@@ -96,6 +115,16 @@ describe('api app config', () => {
         enabled: true,
       },
     })
+  })
+
+  it('says whether alert emails can be sent, without the key', async () => {
+    const { app } = await createConfiguredApiApp()
+    for (const key of [undefined, 're_secret']) {
+      mutableEnv.RESEND_API_KEY = key
+      const body = await (await app.request('/api/app/config')).text()
+      expect(JSON.parse(body)).toMatchObject({ email: { enabled: key !== undefined } })
+      expect(body).not.toContain('re_secret')
+    }
   })
 
   it('enables telemetry dedupe when the configured PostHog project is Durabull-managed', async () => {
@@ -158,6 +187,49 @@ describe('api app config', () => {
     expect(headResponse.status).toBe(200)
     expect(headResponse.headers.get('Content-Type')).toBe('text/plain; charset=UTF-8')
     expect(await headResponse.text()).toBe('')
+  })
+
+  it('forwards analytics without session credentials or proxy headers', async () => {
+    const { app } = await createConfiguredApiApp()
+    const realFetch = globalThis.fetch
+    const sent: Array<{ url: string; headers: Headers }> = []
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      sent.push({ url: String(input), headers: new Headers(init?.headers) })
+      return new Response('ok')
+    }) as typeof fetch
+
+    try {
+      const behindCloudflare = {
+        'cf-connecting-ip': '192.0.2.10',
+        'cf-ray': 'a6e0d9bdf981b9c7',
+        'cdn-loop': 'cloudflare',
+        cookie: 'better-auth.session_token=secret',
+        authorization: 'Bearer secret',
+        'user-agent': 'test-browser',
+      }
+      await app.request('/ingest/static/array.js?v=1', { headers: behindCloudflare })
+      await app.request('/ingest/e/', {
+        method: 'POST',
+        body: '{}',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '192.0.2.20, 10.0.0.1' },
+      })
+    } finally {
+      globalThis.fetch = realFetch
+    }
+
+    expect(sent.map(({ url }) => url)).toEqual([
+      'https://us-assets.i.posthog.com/static/array.js?v=1',
+      'https://us.i.posthog.com/e/',
+    ])
+    const [asset, event] = sent.map(({ headers }) => headers)
+    for (const name of ['cf-connecting-ip', 'cf-ray', 'cdn-loop', 'cookie', 'authorization']) {
+      expect(asset.get(name)).toBeNull()
+    }
+    // PostHog derives the visitor's location from this header.
+    expect(asset.get('x-forwarded-for')).toBe('192.0.2.10')
+    expect(asset.get('user-agent')).toBe('test-browser')
+    expect(event.get('x-forwarded-for')).toBe('192.0.2.20, 10.0.0.1')
+    expect(event.get('content-type')).toBe('application/json')
   })
 
   it('exposes no-store app version checks without session state', async () => {

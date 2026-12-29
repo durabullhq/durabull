@@ -18,7 +18,9 @@ import {
   type IncidentStatusFilter,
   STATUS_FILTER_OPTIONS,
 } from '@/components/alerts/incident-status-filter'
+import { SuggestedAlerts } from '@/components/alerts/suggested-alerts'
 import { useAppTopBar } from '@/components/app-top-bar'
+import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,9 +49,11 @@ export function ConnectionIncidentsView({
   queue?: string
   onStatusChange: (status: IncidentStatusFilter) => void
 }) {
+  const { canOperate } = useConnection()
   const [resolvingEventId, setResolvingEventId] = useState<string | null>(null)
   const [acknowledgingEventId, setAcknowledgingEventId] = useState<string | null>(null)
   const [bulkResolveOpen, setBulkResolveOpen] = useState(false)
+  const [suggestionsShown, setSuggestionsShown] = useState(false)
   // Bumped only when opening (not closing) so BulkResolveDialog remounts with
   // fresh filter/selection state each time, without disrupting Radix's own
   // close animation.
@@ -101,16 +105,16 @@ export function ConnectionIncidentsView({
   const topBarConfig = useMemo(
     () => ({
       left: <PageTitle title="Alerts" />,
-      actions: (
+      actions: canOperate ? (
         <Button asChild size="xs">
           <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
             <Plus className="h-3.5 w-3.5" />
             New rule
           </Link>
         </Button>
-      ),
+      ) : undefined,
     }),
-    [connectionId, orgSlug]
+    [canOperate, connectionId, orgSlug]
   )
 
   useAppTopBar(topBarConfig)
@@ -166,6 +170,14 @@ export function ConnectionIncidentsView({
         ) : null}
       </AlertsHeader>
 
+      <SuggestedAlerts
+        key={connectionId}
+        orgSlug={orgSlug}
+        connectionId={connectionId}
+        placement="incidents"
+        onShownChange={setSuggestionsShown}
+      />
+
       {silentRuleCount > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-4 py-2.5 text-[13px]">
           <span className="flex items-center gap-2">
@@ -181,7 +193,7 @@ export function ConnectionIncidentsView({
           </span>
           <Button asChild variant="outline" size="xs">
             <Link to="/$orgSlug/c/$connectionId/alerts/rules" params={{ orgSlug, connectionId }}>
-              Add a destination
+              {canOperate ? 'Add a destination' : 'View rules'}
             </Link>
           </Button>
         </div>
@@ -234,7 +246,7 @@ export function ConnectionIncidentsView({
                 {queue}
               </Badge>
             ) : null}
-            {openCount > 0 ? (
+            {canOperate && openCount > 0 ? (
               <Button
                 type="button"
                 size="xs"
@@ -276,6 +288,8 @@ export function ConnectionIncidentsView({
             orgSlug={orgSlug}
             connectionId={connectionId}
             hasRules={rulesQuery.isLoading || rules.length > 0}
+            canOperate={canOperate}
+            suggestionsShown={suggestionsShown}
           />
         ) : (
           <AlertEventsTable
@@ -284,20 +298,23 @@ export function ConnectionIncidentsView({
             emptyTitle="No incidents match this filter"
             emptyCopy="As alert rules evaluate in the background, firing and resolved incidents will appear here with queue-level context."
             getRuleName={(event) => ruleNameById.get(event.alertRuleId)}
-            onResolve={(event) => handleResolveEvent(event.id)}
+            onResolve={canOperate ? (event) => handleResolveEvent(event.id) : undefined}
             resolvingEventId={resolvingEventId}
-            onAcknowledge={(eventId) => handleAcknowledgeEvent(eventId)}
+            onAcknowledge={canOperate ? (eventId) => handleAcknowledgeEvent(eventId) : undefined}
+            canRetryDelivery={canOperate}
             acknowledgingEventId={acknowledgingEventId}
           />
         )}
       </Panel>
 
-      <BulkResolveDialog
-        key={bulkResolveOpenCount}
-        connectionId={connectionId}
-        open={bulkResolveOpen}
-        onOpenChange={setBulkResolveOpen}
-      />
+      {canOperate ? (
+        <BulkResolveDialog
+          key={bulkResolveOpenCount}
+          connectionId={connectionId}
+          open={bulkResolveOpen}
+          onOpenChange={setBulkResolveOpen}
+        />
+      ) : null}
     </div>
   )
 }
@@ -306,10 +323,15 @@ function NoOpenIncidentsState({
   orgSlug,
   connectionId,
   hasRules,
+  canOperate,
+  suggestionsShown,
 }: {
   orgSlug: string
   connectionId: string
   hasRules: boolean
+  canOperate: boolean | undefined
+  /** The suggested alerts above are then the next step, so this offers no second one. */
+  suggestionsShown: boolean
 }) {
   return (
     <EmptyState
@@ -321,7 +343,9 @@ function NoOpenIncidentsState({
       description={
         hasRules
           ? 'Nothing is firing on this connection. Rules are evaluated in the background and new incidents appear here with queue-level context.'
-          : 'Nothing is watching this connection yet. Create a rule to open an incident when failures spike, a queue stalls, or Redis runs hot.'
+          : suggestionsShown
+            ? 'Nothing is watching this connection yet. Turn on alerts above to open an incident when failures spike, a queue stalls, or Redis runs hot.'
+            : 'Nothing is watching this connection yet. Create a rule to open an incident when failures spike, a queue stalls, or Redis runs hot.'
       }
       actions={
         <>
@@ -330,11 +354,13 @@ function NoOpenIncidentsState({
               View rules
             </Link>
           </Button>
-          <Button asChild size="sm">
-            <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
-              Create rule
-            </Link>
-          </Button>
+          {canOperate && !suggestionsShown ? (
+            <Button asChild size="sm">
+              <Link to="/$orgSlug/c/$connectionId/alerts/new" params={{ orgSlug, connectionId }}>
+                Create rule
+              </Link>
+            </Button>
+          ) : null}
         </>
       }
     />

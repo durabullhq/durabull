@@ -1,6 +1,7 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { describeActivity } from '../activity/middleware'
 import { getConnectionRedisOptions } from '../lib/connection-options'
 import { getRedis } from '../lib/redis'
 import { isBullKey, scanKeysMatching } from '../lib/redis-key-scan'
@@ -275,6 +276,7 @@ const app = new Hono()
 
       const redis = await getRedis(connectionId, connectionUrl, undefined, redisOptions)
       const deleted = await redis.del(decodedKey)
+      describeActivity(c, { targetId: decodedKey, count: deleted })
 
       return c.json({ success: deleted > 0, deleted })
     }

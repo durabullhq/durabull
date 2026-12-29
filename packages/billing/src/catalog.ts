@@ -7,11 +7,19 @@
  * reads its prices so published copy cannot drift from enforcement.
  *
  * Changing a plan's privileges is a commercial change: bump
- * `BILLING_CATALOG_VERSION`, create new Stripe Price versions for any price
- * change, and keep existing Price IDs mapped for current subscribers.
+ * `BILLING_CATALOG_VERSION` so stored entitlements are recomputed. For a price
+ * change also bump `STRIPE_CATALOG_VERSION`, and keep existing Price IDs mapped
+ * for current subscribers.
  */
 
-export const BILLING_CATALOG_VERSION = '2026-11-12'
+export const BILLING_CATALOG_VERSION = '2026-12-28'
+
+/**
+ * Version in the lookup keys and names of the objects created in Stripe. Bump
+ * it only for a price change: another value makes the setup command create a
+ * second set of Prices, which a change of features alone does not need.
+ */
+export const STRIPE_CATALOG_VERSION = '2026-11-12'
 
 /** Public Durabull Cloud pricing page, linked from the product, emails and docs. */
 export const CLOUD_PRICING_URL = 'https://durabull.io/pricing'
@@ -36,7 +44,10 @@ export const FEATURE_KEYS = [
   'automation.service_accounts',
   'alerts.webhook',
   'alerts.linear',
+  'alerts.pagerduty',
   'integrations.slack',
+  'members.viewer_role',
+  'activity.audit_log',
 ] as const
 export type FeatureKey = (typeof FEATURE_KEYS)[number]
 
@@ -78,7 +89,20 @@ export interface PlanDefinition {
   support: string
 }
 
-const ALL_FEATURES = FEATURE_KEYS
+const TEAM_FEATURES = [
+  'jobs.bulk_recovery',
+  'mcp.write',
+  'automation.service_accounts',
+  'alerts.webhook',
+  'alerts.linear',
+  'alerts.pagerduty',
+  'integrations.slack',
+] as const satisfies readonly FeatureKey[]
+const BUSINESS_FEATURES = [
+  ...TEAM_FEATURES,
+  'members.viewer_role',
+  'activity.audit_log',
+] as const satisfies readonly FeatureKey[]
 
 export const PLANS: Record<PlanCode, PlanDefinition> = {
   free: {
@@ -108,7 +132,7 @@ export const PLANS: Record<PlanCode, PlanDefinition> = {
     monthlyPriceUsd: 9,
     annualPriceUsd: 90,
     selfServe: true,
-    features: ALL_FEATURES,
+    features: TEAM_FEATURES,
     limits: {
       'connections.enabled': 5,
       'members.reserved': 10,
@@ -127,7 +151,7 @@ export const PLANS: Record<PlanCode, PlanDefinition> = {
     monthlyPriceUsd: 29,
     annualPriceUsd: 290,
     selfServe: true,
-    features: ALL_FEATURES,
+    features: BUSINESS_FEATURES,
     limits: {
       'connections.enabled': 15,
       'members.reserved': 50,
@@ -146,7 +170,7 @@ export const PLANS: Record<PlanCode, PlanDefinition> = {
     monthlyPriceUsd: null,
     annualPriceUsd: null,
     selfServe: false,
-    features: ALL_FEATURES,
+    features: FEATURE_KEYS,
     // Starting scope; each agreement can raise these through contract limits.
     limits: {
       'connections.enabled': 30,
@@ -191,10 +215,24 @@ export const FEATURE_LABELS: Record<FeatureKey, { name: string; outcome: string 
     name: 'Linear alerts',
     outcome: 'Open and resolve Linear issues from alert incidents.',
   },
+  'alerts.pagerduty': {
+    name: 'PagerDuty alerts',
+    outcome: 'Page your on-call engineer and close the incident when the alert resolves.',
+  },
   'integrations.slack': {
     name: 'Slack app',
     outcome:
       'Send incidents to Slack channels and acknowledge, resolve, snooze or retry them without leaving Slack.',
+  },
+  'members.viewer_role': {
+    name: 'Viewer role',
+    outcome:
+      'Give support staff and stakeholders a look at queues, jobs and alerts without letting them change anything.',
+  },
+  'activity.audit_log': {
+    name: 'Activity log',
+    outcome:
+      'See who purged a queue, deleted a connection or changed a role, and export the list as CSV.',
   },
 }
 
@@ -221,7 +259,13 @@ export const LIMIT_LABELS: Record<LimitKey, { name: string; unit: string; singul
     unit: 'service accounts',
     singular: 'service account',
   },
-  'history.redis_health_days': { name: 'Redis health history', unit: 'days', singular: 'day' },
+  // Covers everything Durabull records over time. The key keeps its first name because stored
+  // entitlements use it.
+  'history.redis_health_days': {
+    name: 'Queue and Redis health history',
+    unit: 'days',
+    singular: 'day',
+  },
 }
 
 /** "1 connection", "5 connections": a quantity of a limited resource in words. */
@@ -235,6 +279,7 @@ export const DELIVERY_TYPE_FEATURES = {
   webhook: 'alerts.webhook',
   linear: 'alerts.linear',
   slack: 'integrations.slack',
+  pagerduty: 'alerts.pagerduty',
 } as const satisfies Record<string, FeatureKey>
 
 export type PaidDeliveryType = keyof typeof DELIVERY_TYPE_FEATURES

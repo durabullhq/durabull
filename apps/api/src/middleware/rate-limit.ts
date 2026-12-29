@@ -68,15 +68,22 @@ function isTrustedProxyEnvironment(): boolean {
  * Ignores spoofable headers on direct or untrusted ingress so they cannot mint fresh rate-limit keys.
  */
 function getTrustedClientIp(c: Parameters<ReturnType<typeof createMiddleware>>[0]): string | null {
+  return trustedClientIp((name) => c.req.header(name))
+}
+
+/** The same for requests that never reach Hono, such as WebSocket upgrades. */
+export function trustedClientIp(
+  header: (name: string) => string | null | undefined
+): string | null {
   if (!isTrustedProxyEnvironment()) return null
 
-  const cfIp = c.req.header('cf-connecting-ip')?.trim()
+  const cfIp = header('cf-connecting-ip')?.trim()
   if (cfIp) return cfIp
 
-  const realIp = c.req.header('x-real-ip')?.trim()
+  const realIp = header('x-real-ip')?.trim()
   if (realIp) return realIp
 
-  const forwarded = c.req.header('x-forwarded-for')
+  const forwarded = header('x-forwarded-for')
   if (forwarded) {
     const ips = forwarded
       .split(',')
@@ -256,6 +263,13 @@ export const connectionTestRateLimiter = rateLimiter({
   windowMs: 60 * 1000, // 1 minute
   limit: 10, // 10 connection tests per minute
   keyPrefix: 'rl:conn-test',
+})
+
+/** Creating, replacing and revoking connector tokens. */
+export const connectorChangeRateLimiter = rateLimiter({
+  windowMs: 60 * 1000,
+  limit: 20,
+  keyPrefix: 'rl:connector-change',
 })
 
 /**

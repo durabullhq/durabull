@@ -1,6 +1,6 @@
-import { McpConnect } from '@docs/components/mcp/mcp-connect'
+import { McpConnect } from '@/marketing/components/mcp/mcp-connect'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import '@docs/styles/v2.css'
+import '@/marketing/styles/v2.css'
 const meta = {
   title: 'Marketing/MCP / Connect/McpConnect',
   component: McpConnect,

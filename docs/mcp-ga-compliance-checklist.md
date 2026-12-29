@@ -45,7 +45,7 @@ Auth negative scenarios: [security closure — Negative test coverage](./mcp-ga-
 
 ## Tool catalog
 
-Tool names and scopes: [ADR-0001 §3](./adr/0001-mcp-security-architecture.md) and [MCP Server user doc](../apps/docs/content/documentation/integrations/mcp-server.mdx).
+Tool names and scopes: [ADR-0001 §3](./adr/0001-mcp-security-architecture.md) and [MCP Server user doc](../apps/web/content/documentation/integrations/mcp-server.mdx).
 
 | Check | Status | Evidence |
 | --- | --- | --- |

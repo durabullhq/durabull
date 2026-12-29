@@ -1,6 +1,7 @@
-import { mcpPolicyRepository, redisConnectionRepository } from '@durabull/dal'
+import { mcpPolicyRepository, type RedisConnection, redisConnectionRepository } from '@durabull/dal'
 import type { ListConnectionsHandlerInput, McpResolvedConnection } from '@durabull/mcp'
 import { getMcpRequestContext } from '@durabull/mcp'
+import { isSuspendedAsUnreachable } from '../../lib/connection-outage-state'
 
 export type ToolPrincipal = ListConnectionsHandlerInput['principal']
 
@@ -24,6 +25,11 @@ function toResolvedConnection(connection: {
   }
 }
 
+/** Disabled and suspended connections reject operational access over MCP as well. */
+function isUsable(connection: RedisConnection | null): connection is RedisConnection {
+  return connection?.enabled === true && !isSuspendedAsUnreachable(connection)
+}
+
 export async function resolveConnectionForPrincipal(
   principal: ToolPrincipal,
   connectionId: string,
@@ -39,8 +45,7 @@ export async function resolveConnectionForPrincipal(
       connectionId,
       principal.organizationId
     )
-    // Disabled connections reject operational access over MCP as well.
-    return connection?.enabled ? toResolvedConnection(connection) : null
+    return isUsable(connection) ? toResolvedConnection(connection) : null
   }
 
   if (!options.skipDelegatedAccessCheck) {
@@ -54,5 +59,5 @@ export async function resolveConnectionForPrincipal(
   }
 
   const connection = await redisConnectionRepository.findByIdUnsafe(connectionId)
-  return connection?.enabled ? toResolvedConnection(connection) : null
+  return isUsable(connection) ? toResolvedConnection(connection) : null
 }

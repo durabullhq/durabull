@@ -1,5 +1,6 @@
 import { delay, HttpResponse, http } from 'msw'
 import { setupWorker } from 'msw/browser'
+import { activity } from './activity'
 import { metrics, redisHealth } from './analytics'
 import { billingInvoices, billingOverview, freeLimits, serviceAccounts } from './billing'
 import {
@@ -14,14 +15,31 @@ import {
   organizationFixture,
   queues,
   rule,
+  rules,
   scheduler,
   user,
   workers,
 } from './data'
+import { failedJobGroupsFixture } from './failed-job-groups'
 import { jobDependenciesFixture } from './job-dependencies'
+import { queueHistoryFixture } from './queue-history'
+import { releases } from './releases'
 
-export type FixtureState = 'ready' | 'empty' | 'empty-connections' | 'loading' | 'error'
+export type FixtureState =
+  | 'ready'
+  | 'empty'
+  | 'empty-connections'
+  | 'no-alerts'
+  | 'no-alerts-no-recipient'
+  | 'no-alerts-late'
+  | 'no-alerts-equal'
+  | 'loading'
+  | 'error'
 let state: FixtureState = 'ready'
+const queueIsVisible = async () => {
+  while (!document.querySelector('main tbody a[href*="/queues/"]')) await delay(50)
+}
+let queuesAnswered = Promise.withResolvers<void>()
 let updateAvailable = false
 const flowControlLimits = {
   globalConcurrency: 8,
@@ -42,12 +60,34 @@ export function setUpdateAvailable(value: boolean) {
 }
 /**
  * Plan states for billing UI previews: paused resources on Free, a failed
- * renewal still in its grace period, and Free with its limits reached.
+ * renewal still in its grace period, and Free with its limits reached or not.
  */
-export type BillingScenarioFixture = 'team' | 'paused' | 'payment-failed' | 'free-at-limit'
+export type BillingScenarioFixture =
+  | 'team'
+  | 'business'
+  | 'paused'
+  | 'payment-failed'
+  | 'free-at-limit'
+  | 'disabled'
+  | 'free-with-room'
+/** Whether the Redis of the staging connection is gone. */
+let outageFixture: 'off' | 'soon' | 'suspended' = 'off'
+export function setOutageFixture(value: typeof outageFixture) {
+  outageFixture = value
+}
 let billingScenario: BillingScenarioFixture = 'team'
 export function setBillingScenario(value: BillingScenarioFixture) {
   billingScenario = value
+}
+let canManageOrganization = true
+/** False previews the page as a member who is neither owner nor admin. */
+export function setCanManageOrganization(value: boolean) {
+  canManageOrganization = value
+}
+let isViewer = false
+/** True previews the page as someone with the read-only viewer role. */
+export function setViewer(value: boolean) {
+  isViewer = value
 }
 function inDays(days: number): string {
   return new Date(Date.now() + days * 86_400_000).toISOString()
@@ -63,8 +103,12 @@ function scenarioOverview() {
     limits: freeLimits,
     subscription: null,
     hasBillingAccount: false,
+    trialEligible: true,
+    trialOfferDays: 14,
   }
   switch (billingScenario) {
+    case 'disabled':
+      return { enabled: false, planCode: 'self_hosted' }
     case 'paused':
       return {
         ...free,
@@ -102,6 +146,15 @@ function scenarioOverview() {
         graceExpiresAt: inDays(5),
         subscription: { ...billingOverview.subscription, status: 'past_due', interval: 'month' },
       }
+    case 'business':
+      return {
+        ...billingOverview,
+        planCode: 'business',
+        planName: 'Business',
+        subscribedPlanCode: 'business',
+        features: [...billingOverview.features, 'members.viewer_role', 'activity.audit_log'],
+        subscription: { ...billingOverview.subscription, planCode: 'business' },
+      }
     case 'free-at-limit':
       return {
         ...free,
@@ -113,8 +166,43 @@ function scenarioOverview() {
           'service_accounts.enabled': 0,
         },
       }
+    case 'free-with-room':
+      return {
+        ...free,
+        usage: {
+          'connections.enabled': 1,
+          'members.reserved': 1,
+          'alerts.enabled': 1,
+          'alerts.destinations': 0,
+          'service_accounts.enabled': 0,
+        },
+      }
     default:
       return billingOverview
+  }
+}
+export type ConnectorFixture = 'off' | 'waiting' | 'online' | 'failing' | 'offline' | 'revoked'
+let connectorFixture: ConnectorFixture = 'off'
+export function setConnectorFixture(value: ConnectorFixture) {
+  connectorFixture = value
+}
+export const connectorTokenFixture =
+  'dbrc_00000000-0000-7000-8000-000000000000_example-token-shown-once-0123456789abcdef'
+function connectorStatus() {
+  const seen = connectorFixture !== 'waiting'
+  return {
+    connectionId: 'demo-staging',
+    state:
+      connectorFixture === 'off'
+        ? 'waiting'
+        : connectorFixture === 'failing'
+          ? 'online'
+          : connectorFixture,
+    enabled: true,
+    suspended: false,
+    lastSeenAt: seen ? new Date(Date.now() - 12 * 60_000).toISOString() : null,
+    version: seen ? '1.0.0' : null,
+    tokenCreatedAt: '2026-11-01T00:00:00Z',
   }
 }
 /** Slack integration preview: which state Settings → Integrations shows. */
@@ -182,6 +270,9 @@ function slackFixtureResponse(path: string) {
   }
 }
 export function setFixtureState(next: FixtureState) {
+  // Storybook can load a story twice; a request that waits for the first must not hang.
+  queuesAnswered.resolve()
+  queuesAnswered = Promise.withResolvers<void>()
   state = next
 }
 export const appConfig = {
@@ -200,6 +291,9 @@ export const appConfig = {
     distribution: 'unknown',
   },
   billing: { enabled: true },
+  weeklyEmail: { enabled: true },
+  email: { enabled: true },
+  outboundAddresses: ['203.0.113.7', '198.51.100.0/24'],
   version: {
     version: 'storybook',
     buildId: 'public-preview',
@@ -219,7 +313,11 @@ function readFixture(path: string, url: URL): unknown {
             reason: updateAvailable ? 'build_mismatch' : 'up_to_date',
           },
         }
-      : appConfig
+      : {
+          ...appConfig,
+          connectors: connectorFixture !== 'off',
+          email: { enabled: state !== 'no-alerts-no-recipient' },
+        }
   if (path.startsWith('/mcp/oauth-consent/'))
     return {
       clientId: 'demo-assistant',
@@ -228,6 +326,8 @@ function readFixture(path: string, url: URL): unknown {
       disabled: false,
       scopes: ['openid', 'mcp:jobs:read', 'mcp:jobs:retry'],
     }
+  if (path === '/user-settings/weekly-email')
+    return { enabled: true, subscribed: true, emailVerified: true }
   if (path === '/session')
     return {
       user,
@@ -236,22 +336,42 @@ function readFixture(path: string, url: URL): unknown {
     }
   if (path === '/connections')
     return {
+      canManage: canManageOrganization && !isViewer,
+      canOperate: !isViewer,
       connections:
         state === 'empty-connections'
           ? []
           : connections.map((connection) => ({
               ...connection,
               enabled: true,
+              kind:
+                connectorFixture !== 'off' && connection.id === 'demo-staging'
+                  ? 'connector'
+                  : undefined,
               suspended: billingScenario === 'paused' && connection.id === 'demo-staging',
+              unreachable:
+                outageFixture !== 'off' && connection.id === 'demo-staging'
+                  ? {
+                      since: '2026-12-01T12:00:00Z',
+                      suspendsAt: outageFixture === 'soon' ? '2026-12-09T12:00:00Z' : null,
+                      suspendedAt: outageFixture === 'suspended' ? '2026-12-09T12:00:00Z' : null,
+                    }
+                  : null,
             })),
     }
+  if (path.startsWith('/connectors/')) return { connector: connectorStatus() }
   if (path.startsWith('/connections/')) return { connection: connections[0], ...connections[0] }
-  if (path === '/team/members') return { members: list(members) }
+  if (path === '/team/members') {
+    // The person looking is always a member, also of an otherwise empty organization.
+    const [self, ...others] = members
+    return { members: [isViewer ? { ...self, role: 'viewer' } : self, ...list(others)] }
+  }
   // The entitlement lookup is a subset of the overview, so one fixture serves both.
   if (path === '/billing' || path === '/billing/entitlement') return scenarioOverview()
   if (path === '/billing/invoices') return state === 'empty' ? { invoices: [] } : billingInvoices
   if (path === '/service-accounts')
     return state === 'empty' ? { ...serviceAccounts, serviceAccounts: [] } : serviceAccounts
+  if (path === '/activity') return state === 'empty' ? { ...activity, entries: [] } : activity
   if (path.startsWith('/invitations/'))
     return {
       invitation: {
@@ -282,17 +402,40 @@ function readFixture(path: string, url: URL): unknown {
       firingCount: 2,
       acknowledgedCount: 0,
     }
-  if (path.endsWith('/alerts/destinations')) return { destinations: list(destinations) }
+  if (path.endsWith('/alerts/destinations'))
+    return {
+      destinations: state === 'no-alerts-no-recipient' ? [] : list(destinations),
+      canManage: canManageOrganization && !isViewer,
+    }
   if (path.startsWith('/integrations/slack')) return slackFixtureResponse(path)
   if (path.includes('/integrations/linear'))
-    return { integration: null, teams: [], projects: [], states: [], priorities: [] }
+    return {
+      integration: null,
+      canManage: canManageOrganization,
+      teams: [],
+      projects: [],
+      states: [],
+      priorities: [],
+    }
   if (path.endsWith('/alerts/events'))
     return { events: list([event]), total: state === 'empty' ? 0 : 1, hasMore: false }
-  if (path.endsWith('/alerts/rules')) return { rules: list([rule]) }
+  if (path.endsWith('/alerts/suggestions'))
+    return {
+      hasSchedules: true,
+      mostWaiting: 4200,
+      mostFailuresLastHour: 7,
+      mostFailuresTenMinutes: 3,
+      failuresEstimated: false,
+      failuresUnclear: false,
+      problem: null,
+    }
+  if (path.endsWith('/alerts/rules'))
+    return { rules: state.startsWith('no-alerts') ? [] : list(rules) }
   if (path.includes('/alerts/rules/')) return { rule }
   if (path.endsWith('/discovery')) return discovery
   if (path.endsWith('/can-delete'))
     return { canDelete: true, reason: null, jobCounts: counts, workers: [], totalJobs: 0 }
+  if (path.endsWith('/failed-groups')) return failedJobGroupsFixture(state === 'empty')
   if (/\/jobs\/[^/]+\/dependencies$/.test(path))
     return jobDependenciesFixture(url, state === 'empty')
   if (path.endsWith('/stacktraces'))
@@ -358,6 +501,12 @@ function readFixture(path: string, url: URL): unknown {
           range: { ...redisHealth.range, sampledBuckets: 0, coveragePercent: 0 },
         }
       : redisHealth
+  if (path.endsWith('/metrics/queue-history') || /\/queues\/[^/]+\/history$/.test(path))
+    return queueHistoryFixture({
+      windowMinutes: Number(url.searchParams.get('windowMinutes') ?? 1_440),
+      compare: url.searchParams.get('compare') === 'true',
+      empty: state === 'empty',
+    })
   if (path.endsWith('/metrics') && path.includes('/queues/')) return metrics
   if (path.endsWith('/metrics'))
     return {
@@ -396,6 +545,16 @@ export const worker = setupWorker(
   http.get('https://api.github.com/repos/:owner/:repo', () =>
     HttpResponse.json({ stargazers_count: githubStargazers })
   ),
+  http.get('https://api.github.com/repos/:owner/:repo/releases', () =>
+    HttpResponse.json(
+      releases.map(({ tag, publishedAt, notes, url }) => ({
+        tag_name: tag,
+        published_at: publishedAt,
+        body: notes,
+        html_url: url,
+      }))
+    )
+  ),
   http.all('*/api/*', async ({ request }) => {
     const url = new URL(request.url)
     const path = decodeURIComponent(url.pathname.slice(4))
@@ -412,9 +571,51 @@ export const worker = setupWorker(
         { error: 'Demo connection unavailable. Try again.' },
         { status: 503 }
       )
+    // After the queues page stopped waiting for the offer, or while it still waits.
+    if (state === 'no-alerts-late' || state === 'no-alerts-equal') {
+      if (path.endsWith('/queues')) queuesAnswered.resolve()
+      if (path.endsWith('/alerts/rules')) {
+        await queuesAnswered.promise
+        // By the clock it could still be in time on a slow machine. The page shows no queue before it
+        // stopped waiting.
+        if (state === 'no-alerts-late') await queueIsVisible()
+        await delay(50)
+      }
+    }
     // Flow-controls writes return the queue's state, which the dialog writes into its cache.
     if (request.method !== 'GET' && path.includes('/flow-controls'))
       return HttpResponse.json(flowControlsFixture(!path.endsWith('/clear-rate-limit')))
+    if (request.method === 'PUT' && path === '/user-settings/weekly-email')
+      return HttpResponse.json(await request.json())
+    if (request.method !== 'GET' && path.startsWith('/connectors')) {
+      if (path.endsWith('/rotate')) setConnectorFixture('waiting')
+      if (path.endsWith('/revoke')) setConnectorFixture('revoked')
+      return HttpResponse.json(
+        path.endsWith('/check')
+          ? connectorFixture === 'failing'
+            ? {
+                ok: false,
+                message:
+                  'The connector is online, but cannot reach Redis. Check its REDIS_URL and log.',
+              }
+            : { ok: true, latencyMs: 14 }
+          : { success: true, connection: connections[1], token: connectorTokenFixture }
+      )
+    }
+    // The result accounts for every job of the group that was confirmed.
+    if (request.method === 'POST' && path.endsWith('/failed-groups/retry')) {
+      const { failures } = (await request.json()) as { failures: string[] }
+      const skipped = failures.length > 3 ? 3 : 0
+      return HttpResponse.json({
+        requested: failures.length,
+        retried: failures.length - skipped,
+        skipped,
+        failed: 0,
+        unconfirmed: 0,
+        remaining: 0,
+        errors: [],
+      })
+    }
     if (request.method !== 'GET')
       return HttpResponse.json({
         success: true,
@@ -430,6 +631,10 @@ export const worker = setupWorker(
         removed: 1,
         totalRemoved: 1,
         failed: 0,
+      })
+    if (path === '/activity/export')
+      return new HttpResponse('Time (UTC),Who,Action\r\n', {
+        headers: { 'Content-Type': 'text/csv; charset=utf-8' },
       })
     try {
       return HttpResponse.json(readFixture(path, url) as Record<string, unknown>)

@@ -36,6 +36,10 @@ const {
   trackEventMock: vi.fn(),
 }))
 
+const access = vi.hoisted(() => ({ canOperate: true as boolean | undefined }))
+
+vi.mock('@/components/connection-provider', () => ({ useConnection: () => access }))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a href="/">{children}</a>,
   Outlet: () => null,
@@ -63,6 +67,10 @@ vi.mock('@durabull/analytics/events', () => ({
 
 vi.mock('@/components/app-top-bar', () => ({
   useAppTopBar: () => {},
+}))
+
+vi.mock('@/components/analytics/queue-history', () => ({
+  QueueHistory: () => null,
 }))
 
 vi.mock('@/components/add-job-dialog', () => ({
@@ -238,6 +246,22 @@ describe('queue detail scheduled removal', () => {
     retryMutateMock.mockReset()
     invokeMutateMock.mockReset()
     trackEventMock.mockReset()
+  })
+
+  it.each([
+    [false],
+    [undefined],
+  ])('lists jobs without selection when canOperate is %s', (canOperate) => {
+    access.canOperate = canOperate
+    try {
+      const Component = Route.options.component as () => React.ReactNode
+      render(<Component />)
+      expect(screen.getAllByText('send-email').length).toBeGreaterThan(0)
+      expect(screen.queryByRole('checkbox', { name: /select/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument()
+    } finally {
+      access.canOperate = true
+    }
   })
 
   it('requires confirmation before bulk-removing a scheduled job and stopping the scheduler', async () => {

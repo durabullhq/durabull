@@ -1,15 +1,26 @@
-import { BellRing, GaugeCircle, Moon, ServerCog, Siren, TriangleAlert } from 'lucide-react'
+import {
+  BellRing,
+  CalendarX2,
+  CircleHelp,
+  GaugeCircle,
+  Layers,
+  Moon,
+  ServerCog,
+  Siren,
+  TriangleAlert,
+  Unplug,
+} from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import type {
   AlertEventRecord,
   AlertEventStatus,
   AlertRuleState,
-  AlertRuleType,
+  StoredAlertRuleType,
 } from '@/hooks/use-alerts'
 import { cn, formatDateWithTimezone } from '@/lib/utils'
 
 const ALERT_TYPE_META: Record<
-  AlertRuleType,
+  StoredAlertRuleType,
   {
     label: string
     shortLabel: string
@@ -41,15 +52,51 @@ const ALERT_TYPE_META: Record<
     icon: BellRing,
     description: 'Creates a deduplicated incident for each failed job id.',
   },
+  workers_missing: {
+    label: 'Workers Missing',
+    shortLabel: 'Workers',
+    icon: Unplug,
+    description: 'Fires when a queue has no connected workers, or too few, for a while.',
+  },
+  backlog: {
+    label: 'Backlog',
+    shortLabel: 'Backlog',
+    icon: Layers,
+    description: 'Fires when too many jobs have been waiting for a while.',
+  },
+  schedule_missed: {
+    label: 'Schedule Missed',
+    shortLabel: 'Schedule',
+    icon: CalendarX2,
+    description: 'Fires when a scheduled job does not start within a grace period.',
+  },
   redis_health: {
     label: 'Redis Health',
     shortLabel: 'Redis',
     icon: ServerCog,
     description: 'Fires when Redis memory, CPU, client, or resource pressure crosses a limit.',
   },
+  unknown: {
+    label: 'Unknown Type',
+    shortLabel: 'Unknown',
+    icon: CircleHelp,
+    description: 'This version of Durabull does not know this type of rule and does not check it.',
+  },
 }
 
-export function getAlertTypeMeta(type: AlertRuleType) {
+export function UnknownRuleTypeNotice() {
+  return (
+    <div className="rounded-lg border border-border/70 bg-background px-6 py-8">
+      <h2 className="text-xl font-semibold">This rule cannot be edited here</h2>
+      <p className="mt-2 text-sm text-muted-foreground">
+        It was created by a newer version of Durabull. This version does not know its type and does
+        not check it. You can still mute or delete it in the list of rules.
+      </p>
+    </div>
+  )
+}
+
+export function getAlertTypeMeta(type: StoredAlertRuleType) {
   return ALERT_TYPE_META[type]
 }
 
@@ -57,7 +104,7 @@ export function AlertTypeBadge({
   type,
   compact = false,
 }: {
-  type: AlertRuleType
+  type: StoredAlertRuleType
   compact?: boolean
 }) {
   const meta = getAlertTypeMeta(type)

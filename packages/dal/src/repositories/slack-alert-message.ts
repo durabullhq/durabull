@@ -53,6 +53,17 @@ const desiredStateSql = sql`CASE
   ELSE 'firing'
 END`
 
+/** Slack shows an older state of the incident. */
+export const outOfSyncSql = sql`(
+  ${desiredStateSql} <> message.rendered_state
+  OR (
+    event.status = 'firing'
+    AND event.acknowledged_at IS NOT NULL
+    AND event.acknowledged_by IS DISTINCT FROM message.rendered_acknowledged_by
+  )
+  OR message.refresh_requested_at IS NOT NULL
+)`
+
 export interface CreateSlackAlertMessageInput {
   organizationId: string
   alertEventId: string
@@ -156,15 +167,7 @@ export const slackAlertMessageRepository = {
         SELECT message.id
         FROM ${slackAlertMessage} AS message
         INNER JOIN ${alertEvent} AS event ON event.id = message.alert_event_id
-        WHERE (
-            ${desiredStateSql} <> message.rendered_state
-            OR (
-              event.status = 'firing'
-              AND event.acknowledged_at IS NOT NULL
-              AND event.acknowledged_by IS DISTINCT FROM message.rendered_acknowledged_by
-            )
-            OR message.refresh_requested_at IS NOT NULL
-          )
+        WHERE ${outOfSyncSql}
           AND (message.next_sync_at IS NULL OR message.next_sync_at <= ${claimedAt})
           AND message.sync_attempts < ${maxAttempts}
           ${eventFilter}

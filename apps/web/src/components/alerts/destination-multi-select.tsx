@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Link2, Mail, Search, Webhook, X } from 'lucide-react'
+import { BellRing, Check, ChevronDown, Link2, Mail, Search, Webhook, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SlackLogo } from '@/components/brand/slack-logo'
 import { Badge } from '@/components/ui/badge'
@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import type { AlertDestinationType, AlertRuleDestinationSummary } from '@/hooks/use-alerts'
 import { cn } from '@/lib/utils'
 
-const TYPE_ORDER: AlertDestinationType[] = ['slack', 'webhook', 'email', 'linear']
+const TYPE_ORDER: AlertDestinationType[] = ['slack', 'pagerduty', 'webhook', 'email', 'linear']
 
 const TYPE_META: Record<
   AlertDestinationType,
@@ -16,6 +16,7 @@ const TYPE_META: Record<
   email: { label: 'Email', icon: Mail },
   linear: { label: 'Linear', icon: Link2 },
   slack: { label: 'Slack', icon: SlackLogo },
+  pagerduty: { label: 'PagerDuty', icon: BellRing },
 }
 
 interface DestinationMultiSelectProps {
@@ -23,6 +24,9 @@ interface DestinationMultiSelectProps {
   selectedDestinationIds: string[]
   onSelectedDestinationIdsChange: (destinationIds: string[]) => void
   isLoading?: boolean
+  loadFailed?: boolean
+  /** Whether the user may create destinations. Undefined while that is not known. */
+  canManage?: boolean
 }
 
 /** Checkbox-list popover of saved org destinations, grouped by type. */
@@ -31,6 +35,8 @@ export function DestinationMultiSelect({
   selectedDestinationIds,
   onSelectedDestinationIdsChange,
   isLoading = false,
+  loadFailed = false,
+  canManage,
 }: DestinationMultiSelectProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -181,7 +187,11 @@ export function DestinationMultiSelect({
                 </div>
               ) : (
                 <div className="px-3 py-8 text-center text-[13px] text-muted-foreground">
-                  No saved destinations yet. Create them under Settings → Alert destinations.
+                  {loadFailed
+                    ? 'Destinations could not be loaded. Reload the page to try again.'
+                    : canManage === false
+                      ? 'No saved destinations yet. Ask an organization owner or admin to add one.'
+                      : 'No saved destinations yet. Create them under Settings → Alert destinations.'}
                 </div>
               )}
             </div>

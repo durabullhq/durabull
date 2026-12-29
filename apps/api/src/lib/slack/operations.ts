@@ -6,6 +6,7 @@ import {
 import type { Job, Queue } from 'bullmq'
 import { isResourceSuspended } from '../../billing/entitlements'
 import { toRedisConnectionOptions } from '../connection-options'
+import { isSuspendedAsUnreachable } from '../connection-outage-state'
 import { getQueue } from '../redis'
 
 /** Bounds a Slack lookup to a predictable Redis cost. */
@@ -20,6 +21,9 @@ export class SlackOperationError extends Error {
   }
 }
 
+/** Redis may still carry the command out later, so it is unknown whether it happened. */
+export class SlackRedisTimeoutError extends SlackOperationError {}
+
 export async function withRedisTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -27,7 +31,7 @@ export async function withRedisTimeout<T>(promise: Promise<T>, label: string): P
       promise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new SlackOperationError(`Redis did not answer in time (${label}).`)),
+          () => reject(new SlackRedisTimeoutError(`Redis did not answer in time (${label}).`)),
           SLACK_REDIS_TIMEOUT_MS
         )
       }),
@@ -46,6 +50,11 @@ export async function requireUsableConnection(
   if (!connection) throw new SlackOperationError('That Redis connection no longer exists.')
   if (!connection.enabled) {
     throw new SlackOperationError(`Connection "${connection.name}" is disabled in Durabull.`)
+  }
+  if (isSuspendedAsUnreachable(connection)) {
+    throw new SlackOperationError(
+      `Connection "${connection.name}" is suspended because its Redis could not be reached. An owner or admin can reconnect it in Durabull.`
+    )
   }
   if (await isResourceSuspended('connection', connection.id)) {
     throw new SlackOperationError(
@@ -69,7 +78,7 @@ export async function listUsableConnections(organizationId: string): Promise<Red
   const connections = await redisConnectionRepository.findAll(organizationId)
   const usable: RedisConnection[] = []
   for (const connection of connections) {
-    if (!connection.enabled) continue
+    if (!connection.enabled || isSuspendedAsUnreachable(connection)) continue
     if (await isResourceSuspended('connection', connection.id)) continue
     usable.push(connection)
   }

@@ -16,12 +16,14 @@ import {
   linearJobIssueRepository,
   organization,
   type RedisConnection,
+  STALE_CLAIM_MS,
 } from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { env } from '@durabull/env'
 import { hasFeature, isResourceSuspended } from '../billing/entitlements'
 import { buildAlertAppUrls } from './alert-app-urls'
 import {
+  getSavedWebhookDeliveryTarget,
   findWebhookSecretFromChannels,
   sanitizeDeliveryProviderMetadata,
   toWebhookDeliveryMetadata,
@@ -37,9 +39,12 @@ import {
   serializeAlertWebhookPayload,
 } from './alert-webhook-payload'
 import { getWebhookDeliveryTarget } from './alert-webhook-url'
+import { backgroundFence, mayContinueBackgroundWork } from './background-tasks'
 import { createLinearIssue, LinearApiError } from './linear-client'
 import { resolveLinearIssueFields } from './linear-field-resolver'
 import { getValidLinearAccessToken } from './linear-oauth'
+import { RESOLVED_BEFORE_DELIVERY, sendPagerDutyDestinationAlert } from './pagerduty/alerts'
+import { PagerDutyApiError } from './pagerduty/client'
 import { sendSlackDestinationAlert } from './slack/alerts'
 import { SlackApiError } from './slack/client'
 
@@ -50,7 +55,12 @@ class NonRetryableDeliveryError extends Error {
   }
 }
 
-const DELIVERY_LABELS = { webhook: 'Webhook', linear: 'Linear', slack: 'Slack' } as const
+const DELIVERY_LABELS = {
+  webhook: 'Webhook',
+  linear: 'Linear',
+  slack: 'Slack',
+  pagerduty: 'PagerDuty',
+} as const
 
 /**
  * Delivery-time entitlement check. A delivery queued while the organization
@@ -58,7 +68,7 @@ const DELIVERY_LABELS = { webhook: 'Webhook', linear: 'Linear', slack: 'Slack' }
  */
 async function assertDeliveryEntitled(
   organizationId: string,
-  channel: 'email' | 'webhook' | 'linear' | 'slack'
+  channel: 'email' | 'webhook' | 'linear' | 'slack' | 'pagerduty'
 ): Promise<void> {
   const feature = featureForDeliveryType(channel)
   if (!feature) return
@@ -102,7 +112,7 @@ export type NotificationChannel =
       destinationId: string
     }
   | {
-      // Generalized saved-destination reference (webhook, email, or linear).
+      // Generalized saved-destination reference (any destination type).
       // Resolved at dispatch time so destination edits apply to queued work.
       type: 'destination'
       destinationId: string
@@ -112,14 +122,29 @@ export async function dispatchAlertNotification(
   event: AlertEvent,
   channels: NotificationChannel[],
   connection: AlertNotificationConnection,
-  ruleName: string
+  ruleName: string,
+  options?: Pick<ProcessAlertDeliveriesOptions, 'background'>
 ): Promise<void> {
-  const deliveries = await Promise.all(
+  await alertDeliveryRepository.enqueueMany(await buildDeliveryInputs(channels, event))
+  await processAlertDeliveries(event, connection, ruleName, options)
+}
+
+export function buildDeliveryInputs(
+  channels: NotificationChannel[],
+  event: Pick<AlertEvent, 'id' | 'organizationId'>
+) {
+  return Promise.all(
     channels.map((channel) => buildDeliveryInput(channel, event.id, event.organizationId))
   )
+}
 
-  await alertDeliveryRepository.enqueueMany(deliveries)
-  await processAlertDeliveries(event, connection, ruleName)
+/** What tells the deliveries of an incident apart, as in `findActiveFiringScopes`. */
+export function deliveryKey(channel: NotificationChannel): string {
+  return `${channel.type}:${
+    'destinationId' in channel
+      ? getSavedWebhookDeliveryTarget(channel.destinationId)
+      : getDeliveryTarget(channel)
+  }`
 }
 
 async function buildDeliveryInput(
@@ -163,15 +188,20 @@ async function buildDeliveryInput(
   }
 }
 
+/** Well before the claim goes stale: the slowest request still has to fit in between. */
+const MAX_CLAIM_AGE_TO_SEND_MS = STALE_CLAIM_MS / 2
+
 export type ProcessAlertDeliveriesOptions = {
   /** When set, claim and dispatch only this delivery (manual retry). */
   deliveryId?: string
   /** Used by the monitor sweep after it has already claimed delivery rows. */
   claimedDeliveries?: AlertDelivery[]
+  /** Background work: claim and send only while this process owns the jobs. */
+  background?: boolean
 }
 
 export async function processAlertDeliveries(
-  event: AlertEvent,
+  requested: AlertEvent,
   connection: AlertNotificationConnection,
   ruleName: string,
   options?: ProcessAlertDeliveriesOptions
@@ -179,16 +209,21 @@ export async function processAlertDeliveries(
   const dueDeliveries =
     options?.claimedDeliveries ??
     (options?.deliveryId
-      ? await alertDeliveryRepository.claimById(options.deliveryId, event.id)
-      : await alertDeliveryRepository.claimDueForEvent(event.id))
+      ? await alertDeliveryRepository.claimById(options.deliveryId, requested.id)
+      : await alertDeliveryRepository.claimDueForEvent(
+          requested.id,
+          undefined,
+          options?.background ? backgroundFence() : null
+        ))
   if (dueDeliveries.length === 0) return
 
-  const currentEvent = await alertEventRepository.findById(event.id, event.organizationId)
-  if (!currentEvent || currentEvent.status !== 'firing') {
+  // Read after the claim: a summary changes the incident's text together with its deliveries.
+  const event = await alertEventRepository.findById(requested.id, requested.organizationId)
+  if (!event || event.status !== 'firing') {
     await Promise.all(
       dueDeliveries.map((delivery) =>
         alertDeliveryRepository.markFailed(delivery.id, {
-          error: 'Alert incident resolved before delivery.',
+          error: RESOLVED_BEFORE_DELIVERY,
           retryable: false,
           expectedClaimedAt: requireClaimedAt(delivery),
         })
@@ -200,6 +235,16 @@ export async function processAlertDeliveries(
   const organizationSlug = await getOrganizationSlug(event.organizationId)
 
   for (const delivery of dueDeliveries) {
+    // Sending cannot be undone, so look at the claim right before. After a pause (or a long queue
+    // in front of this delivery) it may be about to go to another process, or be there already.
+    if (
+      Date.now() - requireClaimedAt(delivery).getTime() > MAX_CLAIM_AGE_TO_SEND_MS ||
+      (options?.background && !mayContinueBackgroundWork())
+    ) {
+      await alertDeliveryRepository.releaseClaim(delivery.id, requireClaimedAt(delivery))
+      continue
+    }
+
     if (delivery.channelType === 'webhook' && isWebhookDeliveryExpired(delivery.createdAt)) {
       await alertDeliveryRepository.markFailed(delivery.id, {
         error: WEBHOOK_DELIVERY_ABANDONED_MESSAGE,
@@ -288,10 +333,6 @@ function getDeliveryTarget(
     channel.priority ?? '',
     ...(channel.labelIds ?? []),
   ].join(':')
-}
-
-function getSavedWebhookDeliveryTarget(destinationId: string): string {
-  return `destination:${destinationId}`
 }
 
 function resolveSavedWebhookDeliveryMetadata(
@@ -643,6 +684,18 @@ async function sendDestinationAlert(
       })
       break
     }
+    case 'pagerduty': {
+      await sendPagerDutyDestinationAlert({
+        delivery,
+        event,
+        destination,
+        ruleName,
+        connectionName: connection.name,
+        organizationSlug,
+        requireClaimedAt,
+      })
+      break
+    }
     case 'webhook': {
       // Webhook-type destination deliveries share the webhook expiry window.
       if (isWebhookDeliveryExpired(delivery.createdAt)) {
@@ -937,7 +990,9 @@ function classifyDeliveryFailure(
     error instanceof SlackApiError && (error.isAuthError || error.code === 'not_connected')
   const retryable =
     slackDisconnected ||
-    (error instanceof LinearApiError || error instanceof SlackApiError
+    (error instanceof LinearApiError ||
+    error instanceof SlackApiError ||
+    error instanceof PagerDutyApiError
       ? error.retryable
       : error instanceof WebhookDeliveryError
         ? error.retryable
@@ -945,7 +1000,9 @@ function classifyDeliveryFailure(
   if (!retryable) return { error: message, retryable: false }
 
   const resetAt =
-    error instanceof LinearApiError || error instanceof SlackApiError
+    error instanceof LinearApiError ||
+    error instanceof SlackApiError ||
+    error instanceof PagerDutyApiError
       ? error.rateLimitResetAt
       : null
   const backoffMs = Math.min(60 * 60 * 1000, 2 ** Math.max(0, attemptCount - 1) * 30_000)

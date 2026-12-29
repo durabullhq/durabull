@@ -3,6 +3,7 @@ import {
   captureAnonymousServerEvent,
   tryGetServerAnalyticsOptions,
 } from '@durabull/analytics/server'
+import { trackBackgroundTask } from './background-tasks'
 
 /**
  * Fixed session id for the heartbeat, so its anonymous distinct_id is stable per install.
@@ -34,7 +35,7 @@ export async function sendInstanceHeartbeatIfDue(nowMs: number = Date.now()): Pr
   if (lastSentUtcDay === day) return
   if (inFlight) return inFlight
 
-  inFlight = (async () => {
+  inFlight = trackBackgroundTask(async () => {
     try {
       const anonymousInstanceId = await options.resolveAnonymousInstanceId()
       await captureAnonymousServerEvent({
@@ -52,7 +53,7 @@ export async function sendInstanceHeartbeatIfDue(nowMs: number = Date.now()): Pr
     } finally {
       inFlight = null
     }
-  })()
+  })
 
   return inFlight
 }

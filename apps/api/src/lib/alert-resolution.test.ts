@@ -22,10 +22,6 @@ import { env } from '@durabull/env'
 import * as linearClientModule from './linear-client'
 import * as linearOauthModule from './linear-oauth'
 
-// `mock.module` is process-global, so restore the real linear client after each
-// test to avoid leaking mocks into other test files.
-const realLinearClientModule = { ...linearClientModule }
-
 const mutableEnv = env as { APP_BASE_URL?: string }
 const originalAppBaseUrl = mutableEnv.APP_BASE_URL
 
@@ -97,7 +93,6 @@ describe('alert resolution', () => {
 
   afterEach(() => {
     mock.restore()
-    mock.module('./linear-client', () => realLinearClientModule)
     mutableEnv.APP_BASE_URL = originalAppBaseUrl
   })
 
@@ -140,21 +135,20 @@ describe('alert resolution', () => {
     const createLinearCommentMock = mock(
       async (_accessToken: string, _issueId: string, _body: string) => {}
     )
-    mock.module('./linear-client', () => ({
-      ...realLinearClientModule,
-      fetchLinearIssueStatus: mock(async () => ({
-        id: 'issue-1',
-        identifier: 'ENG-42',
-        state: { id: 'state-started', name: 'In Progress', type: 'started' },
-        teamStates: [
-          { id: 'state-done-2', name: 'Shipped', type: 'completed', position: 5 },
-          { id: 'state-done-1', name: 'Done', type: 'completed', position: 4 },
-          { id: 'state-todo', name: 'Todo', type: 'unstarted', position: 1 },
-        ],
-      })),
-      updateLinearIssueState: updateLinearIssueStateMock,
-      createLinearComment: createLinearCommentMock,
-    }))
+    spyOn(linearClientModule, 'fetchLinearIssueStatus').mockResolvedValue({
+      id: 'issue-1',
+      identifier: 'ENG-42',
+      state: { id: 'state-started', name: 'In Progress', type: 'started' },
+      teamStates: [
+        { id: 'state-done-2', name: 'Shipped', type: 'completed', position: 5 },
+        { id: 'state-done-1', name: 'Done', type: 'completed', position: 4 },
+        { id: 'state-todo', name: 'Todo', type: 'unstarted', position: 1 },
+      ],
+    })
+    spyOn(linearClientModule, 'updateLinearIssueState').mockImplementation(
+      updateLinearIssueStateMock
+    )
+    spyOn(linearClientModule, 'createLinearComment').mockImplementation(createLinearCommentMock)
     mutableEnv.APP_BASE_URL = 'https://app.durabull.io'
 
     const { __alertResolutionTestUtils } = await loadResolutionModule()
@@ -175,17 +169,16 @@ describe('alert resolution', () => {
   it('leaves issues alone when they are already completed or canceled', async () => {
     const updateLinearIssueStateMock = mock(async () => {})
     const createLinearCommentMock = mock(async () => {})
-    mock.module('./linear-client', () => ({
-      ...realLinearClientModule,
-      fetchLinearIssueStatus: mock(async () => ({
-        id: 'issue-1',
-        identifier: 'ENG-42',
-        state: { id: 'state-done', name: 'Done', type: 'completed' },
-        teamStates: [{ id: 'state-done', name: 'Done', type: 'completed', position: 4 }],
-      })),
-      updateLinearIssueState: updateLinearIssueStateMock,
-      createLinearComment: createLinearCommentMock,
-    }))
+    spyOn(linearClientModule, 'fetchLinearIssueStatus').mockResolvedValue({
+      id: 'issue-1',
+      identifier: 'ENG-42',
+      state: { id: 'state-done', name: 'Done', type: 'completed' },
+      teamStates: [{ id: 'state-done', name: 'Done', type: 'completed', position: 4 }],
+    })
+    spyOn(linearClientModule, 'updateLinearIssueState').mockImplementation(
+      updateLinearIssueStateMock
+    )
+    spyOn(linearClientModule, 'createLinearComment').mockImplementation(createLinearCommentMock)
     mutableEnv.APP_BASE_URL = 'https://app.durabull.io'
 
     const { __alertResolutionTestUtils } = await loadResolutionModule()
@@ -204,16 +197,13 @@ describe('alert resolution', () => {
 
   it('keeps synchronization retryable when the Linear team has no completed state', async () => {
     const updateState = mock(async () => {})
-    mock.module('./linear-client', () => ({
-      ...realLinearClientModule,
-      fetchLinearIssueStatus: mock(async () => ({
-        id: 'issue-1',
-        identifier: 'ENG-42',
-        state: { id: 'started', name: 'In Progress', type: 'started' },
-        teamStates: [{ id: 'started', name: 'In Progress', type: 'started', position: 1 }],
-      })),
-      updateLinearIssueState: updateState,
-    }))
+    spyOn(linearClientModule, 'fetchLinearIssueStatus').mockResolvedValue({
+      id: 'issue-1',
+      identifier: 'ENG-42',
+      state: { id: 'started', name: 'In Progress', type: 'started' },
+      teamStates: [{ id: 'started', name: 'In Progress', type: 'started', position: 1 }],
+    })
+    spyOn(linearClientModule, 'updateLinearIssueState').mockImplementation(updateState)
 
     const { __alertResolutionTestUtils } = await loadResolutionModule()
     await expect(

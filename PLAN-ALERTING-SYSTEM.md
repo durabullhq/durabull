@@ -1,9 +1,9 @@
 # Alerting System — Complete Implementation Plan
 
 > Historical design plan. Background monitoring and alert integrations are now implemented.
-> For current behavior, see [Redis Health and Alerts](apps/docs/content/documentation/workflows/redis-health-alerts.mdx),
-> [Webhooks](apps/docs/content/documentation/integrations/webhooks.mdx), and
-> [Linear](apps/docs/content/documentation/integrations/linear.mdx).
+> For current behavior, see [Redis Health and Alerts](apps/web/content/documentation/workflows/redis-health-alerts.mdx),
+> [Webhooks](apps/web/content/documentation/integrations/webhooks.mdx), and
+> [Linear](apps/web/content/documentation/integrations/linear.mdx).
 
 ## Problem Statement
 

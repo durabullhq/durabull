@@ -1,3 +1,5 @@
+import { isConnectorRedisUrl } from '@durabull/utils/connector-url'
+
 /**
  * Shared Redis URL validation.
  * This validator is used for both API-submitted URLs and env-driven URLs.
@@ -46,8 +48,9 @@ export function validateRedisUrl(url: string): RedisUrlValidationResult {
 }
 
 /**
- * Connections are allowed for every resolvable host, including private/internal addresses.
- * Network reachability is verified by the live Redis connect test flow.
+ * The URL alone may name any host, including private/internal addresses: a self-hosted Durabull is
+ * often in the same network as its Redis. Durabull Cloud refuses those where it knows what a host
+ * resolves to, see `redis-target.ts` in the API.
  */
 export function allowsInternalConnections(): boolean {
   return true
@@ -58,6 +61,10 @@ export function allowsInternalConnections(): boolean {
  * - all environments: protocol + URL format validation
  */
 export function validateRedisUrlForEnvironment(url: string): RedisUrlValidationResult {
+  // Reserved for connections that go through the private-network connector.
+  if (isConnectorRedisUrl(url.trim())) {
+    return { valid: false, error: 'This address is reserved. Create a private connection instead.' }
+  }
   if (allowsInternalConnections()) {
     try {
       const parsed = new URL(url)

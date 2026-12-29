@@ -1,0 +1,10 @@
+{
+  // Also what `bun compile` checks the executable with.
+  "extends": "../../apps/api/tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun", "node"],
+    "paths": {},
+    "noEmit": true
+  },
+  "include": ["server/**/*.ts", "scripts/**/*.ts", "demo/**/*.ts"]
+}

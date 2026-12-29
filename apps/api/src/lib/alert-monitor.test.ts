@@ -1,28 +1,38 @@
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime, spyOn } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  type AlertEvent,
   type AlertRule,
   alertCheckCursorRepository,
   alertDeliveryRepository,
   alertEventRepository,
+  alertEvent as alertEventTable,
   alertRuleRepository,
   closeDb,
   getDb,
+  NO_OUTAGE,
   organization,
+  queueHistoryRepository,
+  queueHistorySource,
   type RedisConnection,
   redisConnectionRepository,
   redisDiscoveredQueue,
+  redisDiscoveredQueueRepository,
   redisHealthSampleRepository,
 } from '@durabull/dal'
 import { env } from '@durabull/env'
+import { inArray } from 'drizzle-orm'
 import type { CursorState, QueueSnapshot } from './alert-evaluator'
+import type { NotificationChannel } from './alert-notifier'
 import * as alertNotifierModule from './alert-notifier'
+import { __queueHistorySamplerTestUtils } from './queue-history-sampler'
 import * as redisModule from './redis'
 import { buildRedisHealthSnapshot } from './redis-health'
 import { __redisHealthCleanupTestUtils } from './redis-health-cleanup'
 import { getRedisHealthHistory, recordRedisHealthSnapshot } from './redis-health-history'
+import { __settledFailedJobsTestUtils, forgetOldScans } from './settled-failed-jobs'
 
 // `mock.module` is process-global and is NOT reverted by `mock.restore()`, so the
 // notifier/redis mocks below would leak into other test files (e.g. the alerts
@@ -95,6 +105,7 @@ function createConnection(): RedisConnection {
     prefix: 'bull',
     allowSelfSignedCerts: false,
     enabled: true,
+    ...NO_OUTAGE,
     createdAt: now,
     updatedAt: now,
   }
@@ -515,7 +526,8 @@ describe('alert monitor', () => {
     expect(processAlertDeliveriesMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: activeEvent.id }),
       expect.anything(),
-      expect.anything()
+      expect.anything(),
+      { background: true }
     )
     expect(await listRuleEvents(rule.id)).toHaveLength(1)
   })
@@ -578,6 +590,7 @@ describe('alert monitor', () => {
             status: 'claimed',
           }),
         ],
+        background: true,
       }
     )
   })
@@ -819,8 +832,13 @@ describe('alert monitor', () => {
         completed: queueName === 'email-send' ? 100 : 25,
       })),
       getMetrics: mock(async (metric: string) => ({
-        meta: { count: metric === 'failed' ? (queueName === 'email-send' ? 8 : 0) : 100 },
-        data: metric === 'failed' ? [8] : [100],
+        meta: {
+          count: metric === 'failed' ? (queueName === 'email-send' ? 8 : 0) : 100,
+          prevTS: Date.now(),
+          prevCount: metric === 'failed' ? (queueName === 'email-send' ? 8 : 0) : 100,
+        },
+        // The oldest point may hold older jobs, so there is one before it.
+        data: metric === 'failed' ? [8, 0] : [100, 0],
       })),
     }))
     mock.module('./redis', () => ({
@@ -1239,6 +1257,97 @@ describe('alert monitor', () => {
     expect(history.range.sampledBuckets).toBe(1)
   })
 
+  it('samples queues with the client of the health probe, after which it is closed', async () => {
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(
+      testConnectionId,
+      ['email-send'],
+      new Date()
+    )
+    const order: string[] = []
+    const getRedis = mock(async () => ({
+      info: mock(async () => {
+        order.push('info')
+        return ['used_memory:1', 'maxmemory:100'].join('\r\n')
+      }),
+      pipeline: () => ({
+        evalsha: () => {},
+        exec: async () => {
+          order.push('queues')
+          return [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 0 0 0 60']]]
+        },
+      }),
+      disconnect: () => order.push('closed'),
+    }))
+    mock.module('./redis', () => ({ ...realRedisModule, getRedis }))
+    __queueHistorySamplerTestUtils.reset()
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual(['info', 'queues', 'closed'])
+    expect(getRedis).toHaveBeenCalledTimes(1)
+    const stored = await queueHistoryRepository.findLatest(
+      testConnectionId,
+      queueHistorySource('redis://localhost:6379/0', 'bull')
+    )
+    expect(stored).toMatchObject({ waiting: 3, active: 1, oldestWaitingSeconds: 60 })
+
+    // The next poll belongs to the same five minutes.
+    order.length = 0
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual(['info', 'closed'])
+
+    // A disabled connection is not even contacted.
+    __queueHistorySamplerTestUtils.reset()
+    await redisConnectionRepository.update(testConnectionId, TEST_ORG_ID, { enabled: false })
+    order.length = 0
+    await __alertMonitorTestUtils.runPollCycle()
+    expect(order).toEqual([])
+  })
+
+  it('samples queues when INFO is refused, but not when Redis does not answer', async () => {
+    await redisDiscoveredQueueRepository.upsertConfirmedQueues(
+      testConnectionId,
+      ['email-send'],
+      new Date()
+    )
+    const exec = mock(async () => [[null, [Date.now(), '3 0 0 0 1 0 0 9 -1 -1 0 0 1 0 0 0 60']]])
+    let failure = new Error("NOPERM this user has no permissions to run the 'info' command")
+    let connects = true
+    const getRedis = mock(async () => {
+      if (!connects) throw new Error('connect ECONNREFUSED')
+      return {
+        info: async () => {
+          throw failure
+        },
+        pipeline: () => ({ evalsha: () => {}, exec }),
+        disconnect: () => {},
+      }
+    })
+    mock.module('./redis', () => ({ ...realRedisModule, getRedis }))
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const errors = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(1)
+
+      // Another failure of the check, for instance of the database, does not matter either.
+      failure = new Error('cursor write failed')
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(2)
+
+      connects = false
+      getRedis.mockClear()
+      __queueHistorySamplerTestUtils.reset()
+      await __alertMonitorTestUtils.runPollCycle()
+      expect(exec).toHaveBeenCalledTimes(2)
+      expect(getRedis).toHaveBeenCalledTimes(1)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   it('continues pruning expired history when collection is disabled', async () => {
     const oldSnapshot = buildRedisHealthSnapshot(
       ['used_memory:1', 'maxmemory:100', 'used_cpu_sys:1', 'used_cpu_user:1'].join('\r\n'),
@@ -1313,7 +1422,8 @@ describe('alert monitor', () => {
       notificationChannels: [],
     })
     const queue = {
-      getJobs: mock(async () => {
+      getRanges: mock(async () => ['job-racing-update']),
+      getJob: mock(async () => {
         await alertRuleRepository.updateIfCurrent(
           rule.id,
           TEST_ORG_ID,
@@ -1325,7 +1435,7 @@ describe('alert monitor', () => {
           rule,
           { resolveActive: true }
         )
-        return [{ id: 'job-racing-update', failedReason: 'Failed', finishedOn: Date.now() }]
+        return { id: 'job-racing-update', failedReason: 'Failed', finishedOn: Date.now() }
       }),
     }
     await __alertMonitorTestUtils.scanFailedJobsAndMaybeAlert(
@@ -1335,6 +1445,51 @@ describe('alert monitor', () => {
       'email-send'
     )
     expect(await listRuleEvents(rule.id)).toHaveLength(0)
+  })
+
+  it('stores failed jobs with texts that Postgres would refuse', async () => {
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const rule = await alertRuleRepository.create({
+      organizationId: TEST_ORG_ID,
+      connectionId: testConnectionId,
+      queueName: 'email-send',
+      name: 'Failed jobs',
+      type: 'job_failed',
+      config: {},
+      notificationChannels: [],
+    })
+    const jobs = new Map([
+      ['nul', { id: 'nul', name: 'a\0b', failedReason: 'bad\0input' }],
+      ['emoji', { id: 'emoji', name: 'mail', failedReason: `${'x'.repeat(499)}😀` }],
+    ])
+    await __alertMonitorTestUtils.scanFailedJobsAndMaybeAlert(
+      rule,
+      { getRanges: async () => [...jobs.keys()], getJob: async (id) => jobs.get(id) },
+      createConnection(),
+      'email-send'
+    )
+    const events = await listRuleEvents(rule.id)
+    expect(events).toHaveLength(2)
+    expect(events.map((event) => event.context)).toContainEqual(
+      expect.objectContaining({ jobName: 'ab', failedReason: 'badinput' })
+    )
+  })
+
+  it('gives up on the rest only if everything fails', async () => {
+    const { __alertMonitorTestUtils } = await loadMonitorModule()
+    const items = Array.from({ length: 100 }, (_, index) => index + 1)
+    const attempt = async (isBad: (item: number) => boolean) => {
+      const tried: number[] = []
+      const result = __alertMonitorTestUtils.processWithConcurrency(items, 5, async (item) => {
+        tried.push(item)
+        await Promise.resolve()
+        if (isBad(item)) throw new Error(`Item ${item} failed`)
+      })
+      await expect(result).rejects.toThrow('failed')
+      return tried.length
+    }
+    expect(await attempt((item) => item % 3 === 0)).toBe(100)
+    expect(await attempt(() => true)).toBeLessThan(20)
   })
 
   it('creates at most one job_failed event per failed job id', async () => {
@@ -1365,7 +1520,8 @@ describe('alert monitor', () => {
       opts: { attempts: 3 },
     }
     const queue = {
-      getJobs: mock(async () => [failedJob]),
+      getRanges: mock(async () => ['job-1']),
+      getJob: mock(async () => failedJob),
     }
     const connection = createConnection()
 
@@ -1383,6 +1539,302 @@ describe('alert monitor', () => {
       attempts: 3,
     })
     expect(dispatchAlertNotificationMock).toHaveBeenCalledTimes(1)
+    // A job that has its alert is recognized by its id; its data is not transferred again.
+    expect(queue.getJob).toHaveBeenCalledTimes(1)
+  })
+
+  describe('failed jobs that stay in Redis', () => {
+    const queueName = 'email-send'
+    const email = (target: string): NotificationChannel => ({ type: 'email', target })
+
+    /** One queue in a fake Redis, polled through the whole monitor. */
+    async function setUp(channels: NotificationChannel[]) {
+      const dispatch = mock(
+        async (event: AlertEvent, targets: NotificationChannel[], ..._rest: unknown[]) => {
+          await alertDeliveryRepository.enqueueMany(
+            targets.map((target) => ({
+              alertEventId: event.id,
+              organizationId: event.organizationId,
+              channelType: 'email' as const,
+              target: (target as { target: string }).target,
+            }))
+          )
+        }
+      )
+      mock.module('./alert-notifier', () => ({
+        ...realAlertNotifierModule,
+        dispatchAlertNotification: dispatch,
+        processAlertDeliveries: mock(async () => {}),
+      }))
+      const failed: string[] = ['job-1']
+      const queue = {
+        getRanges: mock(async (_types: string[], start: number, end: number) =>
+          failed.slice(start, end + 1)
+        ),
+        getJob: mock(async (id: string) => ({ id, finishedOn: Date.now() })),
+        getJobCounts: mock(async () => ({
+          failed: failed.length,
+          waiting: 0,
+          active: 0,
+          completed: 0,
+        })),
+        getMetrics: mock(async () => ({ meta: { count: 0 }, data: [], count: 0 })),
+      }
+      mock.module('./redis', () => ({ ...realRedisModule, getQueue: mock(async () => queue) }))
+      const { __alertMonitorTestUtils } = await loadMonitorModule()
+      const rule = await alertRuleRepository.create({
+        organizationId: TEST_ORG_ID,
+        connectionId: testConnectionId,
+        queueName,
+        name: 'Failed jobs',
+        type: 'job_failed',
+        config: {},
+        notificationChannels: channels,
+      })
+      return {
+        dispatch,
+        failed,
+        queue,
+        rule,
+        poll: (current = rule) =>
+          __alertMonitorTestUtils.processConnection(testConnectionId, [current]),
+        events: () => listRuleEvents(rule.id),
+        loaded: () => queue.getJob.mock.calls.map(([id]) => id),
+      }
+    }
+
+    const deleteEvents = async (ids: string[]) => {
+      const db = await getDb()
+      await db.delete(alertEventTable).where(inArray(alertEventTable.id, ids))
+    }
+    /** What a new process knows: nothing. */
+    const restart = () => __settledFailedJobsTestUtils.scans.clear()
+
+    const rules: Array<{ name: string; channels: NotificationChannel[] }> = [
+      { name: 'without channels', channels: [] },
+      { name: 'with a channel', channels: [email('a@example.test')] },
+    ]
+    describe.each(rules)('$name', ({ channels }) => {
+      const perIncident = channels.length
+
+      it('stops loading a job once nothing is left to do for it', async () => {
+        const { poll, loaded, events, dispatch } = await setUp(channels)
+        for (let i = 0; i < 3; i += 1) await poll()
+        const before = loaded().length
+        for (let i = 0; i < 3; i += 1) await poll()
+        expect(loaded()).toHaveLength(before)
+        expect(await events()).toHaveLength(1)
+        expect(dispatch).toHaveBeenCalledTimes(perIncident)
+      })
+
+      it('alerts for a new failure among known jobs at the very next poll', async () => {
+        const { poll, failed, events, dispatch } = await setUp(channels)
+        for (let i = 0; i < 4; i += 1) await poll()
+        failed.unshift('job-2')
+        await poll()
+        expect((await events()).map((event) => event.dedupeKey?.split(':').at(-1)).sort()).toEqual([
+          'job-1',
+          'job-2',
+        ])
+        expect(dispatch).toHaveBeenCalledTimes(2 * perIncident)
+      })
+
+      it('alerts again at the very next poll after the incident was deleted', async () => {
+        const { poll, events, dispatch } = await setUp(channels)
+        for (let i = 0; i < 4; i += 1) await poll()
+        const [first] = await events()
+        await deleteEvents([first?.id ?? ''])
+        await poll()
+        const after = await events()
+        expect(after).toHaveLength(1)
+        expect(after[0]?.id).not.toBe(first?.id)
+        expect(dispatch).toHaveBeenCalledTimes(2 * perIncident)
+      })
+
+      it('notices a deletion hidden by a new incident in the same minute', async () => {
+        const { poll, failed, events, rule } = await setUp(channels)
+        failed.push('job-2')
+        for (let i = 0; i < 4; i += 1) await poll()
+        const gone = (await events()).find((event) => event.dedupeKey?.endsWith(':job-1'))
+        await deleteEvents([gone?.id ?? ''])
+        // The number of incidents is the same again before the next poll.
+        await alertEventRepository.create({
+          alertRuleId: rule.id,
+          organizationId: TEST_ORG_ID,
+          connectionId: testConnectionId,
+          queueName,
+          type: 'job_failed',
+          status: 'firing',
+          summary: 'From another replica',
+          context: {},
+          firedAt: new Date(),
+          dedupeKey: `job:${testConnectionId}:${queueName}:job-9`,
+        })
+        await poll()
+        expect((await events()).some((event) => event.dedupeKey?.endsWith(':job-1'))).toBe(true)
+      })
+
+      it('keeps one incident when a job is retried and fails again under the same id', async () => {
+        const { poll, failed, events } = await setUp(channels)
+        for (let i = 0; i < 4; i += 1) await poll()
+        // Both between two polls and across one that sees the queue without the job.
+        failed.splice(0, 1)
+        failed.unshift('job-1')
+        await poll()
+        failed.splice(0, 1)
+        await poll()
+        failed.unshift('job-1')
+        await poll()
+        const after = await events()
+        expect(after).toHaveLength(1)
+        // Queuing again is harmless; what counts is that there is nothing more to send.
+        expect(await alertDeliveryRepository.listByEvent(after[0]?.id ?? '')).toHaveLength(
+          perIncident
+        )
+      })
+
+      it('does not reopen a resolved incident', async () => {
+        const { poll, events, dispatch } = await setUp(channels)
+        await poll()
+        const [event] = await events()
+        await alertEventRepository.resolve(event?.id ?? '', TEST_ORG_ID)
+        for (let i = 0; i < 3; i += 1) await poll()
+        expect((await events()).map((row) => row.status)).toEqual(['resolved'])
+        expect(dispatch).toHaveBeenCalledTimes(perIncident)
+      })
+    })
+
+    it('queues the notification if the process ended before it could', async () => {
+      const { dispatch, poll, events } = await setUp([email('a@example.test')])
+      dispatch.mockImplementationOnce(async () => {
+        throw new Error('Process ended')
+      })
+      await poll()
+      const [event] = await events()
+      expect(await alertDeliveryRepository.listByEvent(event?.id ?? '')).toHaveLength(0)
+
+      restart()
+      await poll()
+      expect(await alertDeliveryRepository.listByEvent(event?.id ?? '')).toHaveLength(1)
+      await poll()
+      expect(dispatch).toHaveBeenCalledTimes(2)
+    })
+
+    it('still brings an unannounced incident to channels added later', async () => {
+      const { poll, rule, events } = await setUp([email('a@example.test')])
+      for (let i = 0; i < 3; i += 1) await poll()
+      const { rule: edited } = await alertRuleRepository.updateIfCurrent(
+        rule.id,
+        TEST_ORG_ID,
+        { notificationChannels: [email('a@example.test'), email('b@example.test')] },
+        rule,
+        { resolveActive: false }
+      )
+      if (!edited) throw new Error('The rule was not updated')
+      await poll(edited)
+      const [event] = await events()
+      const deliveries = await alertDeliveryRepository.listByEvent(event?.id ?? '')
+      expect(deliveries.map((delivery) => delivery.target).sort()).toEqual([
+        'a@example.test',
+        'b@example.test',
+      ])
+    })
+
+    it('forgets rules that are no longer scanned', async () => {
+      const { poll } = await setUp([])
+      restart()
+      await poll()
+      const { scans, FORGET_AFTER_MS } = __settledFailedJobsTestUtils
+      forgetOldScans(Date.now() + FORGET_AFTER_MS / 2)
+      expect(scans.size).toBe(1)
+      forgetOldScans(Date.now() + FORGET_AFTER_MS + 1_000)
+      expect(scans.size).toBe(0)
+    })
+  })
+
+  describe('checkpoints of quiet queues', () => {
+    async function setUp(count = 5) {
+      const failed = new Map([
+        ['email-send', 0],
+        ['reports', 0],
+      ])
+      const getQueue = mock(async (_id: string, _url: string, name: string) => {
+        if (failed.get(name) === -1) throw new Error('This queue cannot be read')
+        return {
+          getJobCounts: async () => ({ failed: failed.get(name), waiting: 0, completed: 0 }),
+          getMetrics: async () => ({ meta: { count: 0 }, data: [], count: 0 }),
+        }
+      })
+      mock.module('./redis', () => ({ ...realRedisModule, getQueue }))
+      const { __alertMonitorTestUtils } = await loadMonitorModule()
+      const db = await getDb()
+      await db
+        .insert(redisDiscoveredQueue)
+        .values([...failed.keys()].map((name) => ({ connectionId: testConnectionId, name })))
+      const rule = await alertRuleRepository.create({
+        organizationId: TEST_ORG_ID,
+        connectionId: testConnectionId,
+        queueName: null,
+        name: 'Many failures',
+        type: 'failure_threshold',
+        config: { count, windowMinutes: 5 },
+      })
+      const cursor = (queueName: string) =>
+        alertCheckCursorRepository.findByConnectionQueue(testConnectionId, queueName)
+      return {
+        failed,
+        rule,
+        cursor,
+        poll: () => __alertMonitorTestUtils.processConnection(testConnectionId, [rule]),
+      }
+    }
+
+    it('are what the next poll measures from, also after trouble and recovery', async () => {
+      const { failed, rule, cursor, poll } = await setUp()
+      failed.set('email-send', 2)
+      await poll()
+      expect(await cursor('email-send')).toMatchObject({ lastFailedCount: 2 })
+      expect(await listRuleEvents(rule.id)).toHaveLength(0)
+
+      failed.set('email-send', 6)
+      await poll()
+      expect(await listRuleEvents(rule.id)).toHaveLength(0)
+
+      failed.set('email-send', 11)
+      await poll()
+      expect((await listRuleEvents(rule.id)).map((event) => event.status)).toEqual(['firing'])
+      expect(await cursor('email-send')).toMatchObject({
+        lastFailedCount: 11,
+        lastMetricsSnapshot: { evaluationApplied: true },
+      })
+
+      // The failures stay in the window, so the incident does too, until they are too old.
+      await poll()
+      expect((await listRuleEvents(rule.id)).map((event) => event.status)).toEqual(['firing'])
+      try {
+        for (let minute = 1; minute <= 7; minute += 1) {
+          setSystemTime(Date.now() + 60_000)
+          await poll()
+        }
+        expect((await listRuleEvents(rule.id)).map((event) => event.status)).toEqual(['resolved'])
+        await poll()
+      } finally {
+        setSystemTime()
+      }
+      expect((await cursor('email-send'))?.lastMetricsSnapshot).toEqual({
+        kind: 'queue',
+        evaluationApplied: true,
+        history: { v: 2, f: expect.any(Number), h: expect.any(String) },
+      })
+    })
+
+    it('are kept for the other queues when one cannot be read', async () => {
+      const { failed, cursor, poll } = await setUp()
+      failed.set('email-send', -1).set('reports', 3)
+      await poll()
+      expect(await cursor('email-send')).toBeNull()
+      expect(await cursor('reports')).toMatchObject({ lastFailedCount: 3 })
+    })
   })
 
   it('auto-resolves firing job events whose job has completed', async () => {
@@ -1391,6 +1843,7 @@ describe('alert monitor', () => {
     )
     mock.module('./redis', () => ({
       ...realRedisModule,
+      getRedis: async () => ({ exists: async () => 1 }),
       getQueue: mock(async () => ({ getJobState: getJobStateMock })),
     }))
 
@@ -1447,6 +1900,7 @@ describe('alert monitor', () => {
   it('job auto-resolve cycle only touches firing events that carry a job id', async () => {
     mock.module('./redis', () => ({
       ...realRedisModule,
+      getRedis: async () => ({ exists: async () => 1 }),
       getQueue: mock(async () => ({ getJobState: mock(async () => 'completed') })),
     }))
 

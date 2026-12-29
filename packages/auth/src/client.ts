@@ -1,5 +1,6 @@
 import { organizationClient } from 'better-auth/client/plugins'
 import { createAuthClient } from 'better-auth/react'
+import { organizationAccess } from './organization-access'
 
 export { submitOAuthConsent } from './submit-oauth-consent'
 export type { SubmitOAuthConsentInput, SubmitOAuthConsentResult } from './submit-oauth-consent'
@@ -65,7 +66,10 @@ function getBaseURL(): string {
  */
 export const authClient = createAuthClient({
   baseURL: getBaseURL(),
-  plugins: [organizationClient()],
+  // By default the client keeps the fetch it finds here, before the demo has
+  // replaced it, and would then ask the server who is signed in.
+  fetchOptions: { customFetchImpl: (input, init) => fetch(input, init) },
+  plugins: [organizationClient(organizationAccess)],
 })
 
 // Export commonly used hooks and utilities

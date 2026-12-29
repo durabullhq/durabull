@@ -8,12 +8,14 @@ import {
   getDb,
   linearIntegrationRepository,
   organization,
+  pagerDutyRegions,
   slackInstallationRepository,
 } from '@durabull/dal'
 import { isEmailConfigured } from '@durabull/email'
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { changedFields, describeActivity } from '../activity/middleware'
 import {
   assertCapacity,
   isResourceSuspended,
@@ -26,6 +28,8 @@ import { validateWebhookUrls } from '../lib/alert-webhook-channels'
 import { sendRateLimitedTestWebhook } from '../lib/alert-webhook-rate-limit'
 import { LinearApiError, validateLinearAccessToken } from '../lib/linear-client'
 import { getValidLinearAccessToken } from '../lib/linear-oauth'
+import { sendPagerDutyTest } from '../lib/pagerduty/alerts'
+import { PagerDutyApiError } from '../lib/pagerduty/client'
 import { buildTestMessage } from '../lib/slack/alert-message'
 import {
   findActiveSlackInstallation,
@@ -43,6 +47,7 @@ import { getSlackChannel, postSlackMessage, SlackApiError } from '../lib/slack/c
 import { appBaseUrl } from '../lib/slack/config'
 import { withSlackToken } from '../lib/slack/token'
 import { requireOrganization } from '../middleware/auth'
+import { isOrgAdmin, requireOrgAdmin } from '../middleware/org-role'
 
 const nameSchema = z.string().trim().min(1).max(120)
 
@@ -75,6 +80,13 @@ const slackConfigSchema = z
     slackTeamId: z.string().optional(),
   })
   .strict()
+
+const pagerDutyConfigSchema = z.object({ region: z.enum(pagerDutyRegions) }).strict()
+
+const pagerDutyKeySchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9]{32}$/, 'A PagerDuty integration key has 32 letters and digits.')
 
 const createDestinationSchema = z.discriminatedUnion('type', [
   z
@@ -110,6 +122,15 @@ const createDestinationSchema = z.discriminatedUnion('type', [
       enabled: z.boolean().optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('pagerduty'),
+      name: nameSchema,
+      routingKey: pagerDutyKeySchema,
+      config: pagerDutyConfigSchema,
+      enabled: z.boolean().optional(),
+    })
+    .strict(),
 ])
 
 const updateDestinationSchema = z
@@ -117,13 +138,14 @@ const updateDestinationSchema = z
     name: nameSchema.optional(),
     url: z.string().trim().url().max(2048).optional(),
     signingSecret: z.string().min(16).max(256).nullable().optional(),
+    routingKey: pagerDutyKeySchema.optional(),
     config: z.record(z.unknown()).optional(),
     enabled: z.boolean().optional(),
   })
   .strict()
 
 const listQuerySchema = z.object({
-  type: z.enum(['webhook', 'email', 'linear', 'slack']).optional(),
+  type: z.enum(['webhook', 'email', 'linear', 'slack', 'pagerduty']).optional(),
 })
 
 async function validateLinearDestinationConfig(
@@ -213,19 +235,26 @@ async function findOrganizationLabels(
   return { name: rows[0]?.name ?? 'your organization', slug: rows[0]?.slug ?? null }
 }
 
-const SLACK_TEST_INTERVAL_MS = 10_000
-const lastSlackTestAt = new Map<string, number>()
+const TEST_INTERVAL_MS = 10_000
+const lastTestAt = new Map<string, number>()
 
-/** One Slack test message per destination every few seconds; old entries are pruned. */
-function takeSlackTestSlot(destinationId: string): boolean {
+/** One Slack or PagerDuty test per destination every few seconds; old entries are pruned. */
+function takeTestSlot(destinationId: string): boolean {
   const now = Date.now()
-  for (const [id, sentAt] of lastSlackTestAt) {
-    if (now - sentAt >= SLACK_TEST_INTERVAL_MS) lastSlackTestAt.delete(id)
+  for (const [id, sentAt] of lastTestAt) {
+    if (now - sentAt >= TEST_INTERVAL_MS) lastTestAt.delete(id)
   }
-  if (lastSlackTestAt.has(destinationId)) return false
-  lastSlackTestAt.set(destinationId, now)
+  if (lastTestAt.has(destinationId)) return false
+  lastTestAt.set(destinationId, now)
   return true
 }
+
+// A destination is shared by every rule in the organization: changing one
+// redirects all of their alerts, and its secret signs them. Choosing one on a
+// rule and sending it a test stay open to every member.
+const adminOnly = requireOrgAdmin(
+  'Only organization owners and admins can manage alert destinations. Ask one of them to make this change.'
+)
 
 const app = new Hono()
   .use('*', requireOrganization)
@@ -236,9 +265,10 @@ const app = new Hono()
       return c.json({ error: 'Organization is required' }, 403)
     }
 
-    const [destinations, suspended] = await Promise.all([
+    const [destinations, suspended, canManage] = await Promise.all([
       alertDestinationRepository.listByOrganization(organizationId, { type }),
       suspendedResourceIds(organizationId, 'alert_destination'),
+      isOrgAdmin(c),
     ])
     const withUsage = await Promise.all(
       destinations.map(async (destination) => ({
@@ -251,9 +281,9 @@ const app = new Hono()
         ),
       }))
     )
-    return c.json({ destinations: withUsage })
+    return c.json({ destinations: withUsage, canManage })
   })
-  .post('/', zValidator('json', createDestinationSchema), async (c) => {
+  .post('/', adminOnly, zValidator('json', createDestinationSchema), async (c) => {
     const body = c.req.valid('json')
     const organizationId = c.get('organizationId')
     if (!organizationId) {
@@ -290,10 +320,16 @@ const app = new Hono()
         name: body.name,
         type: body.type,
         url: body.type === 'webhook' ? body.url : null,
-        signingSecret: body.type === 'webhook' ? body.signingSecret : undefined,
+        signingSecret:
+          body.type === 'webhook'
+            ? body.signingSecret
+            : body.type === 'pagerduty'
+              ? body.routingKey
+              : undefined,
         config: body.type === 'webhook' ? {} : (slackConfig ?? body.config ?? {}),
         enabled: body.enabled,
       })
+      describeActivity(c, { targetId: destination.id, targetName: destination.name })
 
       if (destination.type === 'slack') {
         recordSlackEvent(
@@ -311,7 +347,7 @@ const app = new Hono()
       return c.json({ error: normalizeDestinationWriteError(error) }, 400)
     }
   })
-  .patch('/:destinationId', zValidator('json', updateDestinationSchema), async (c) => {
+  .patch('/:destinationId', adminOnly, zValidator('json', updateDestinationSchema), async (c) => {
     const { destinationId } = c.req.param()
     const body = c.req.valid('json')
     const organizationId = c.get('organizationId')
@@ -323,6 +359,11 @@ const app = new Hono()
     if (!existing) {
       return c.json({ error: 'Destination not found' }, 404)
     }
+
+    describeActivity(c, {
+      targetName: existing.name,
+      detail: { changed: changedFields(body, existing) },
+    })
 
     // Turning a paid destination back on needs the plan that delivers to it.
     // Editing or disabling one stays possible so a downgraded organization can
@@ -342,6 +383,9 @@ const app = new Hono()
     }
     if (body.signingSecret !== undefined && existing.type !== 'webhook') {
       return c.json({ error: 'Only webhook destinations have a signing secret.' }, 400)
+    }
+    if (body.routingKey !== undefined && existing.type !== 'pagerduty') {
+      return c.json({ error: 'Only PagerDuty destinations have an integration key.' }, 400)
     }
     let updatedSlackConfig: AlertSlackDestinationConfig | null = null
     if (body.config !== undefined) {
@@ -363,6 +407,9 @@ const app = new Hono()
         if (linearError) {
           return c.json({ error: linearError }, 400)
         }
+      }
+      if (existing.type === 'pagerduty' && !pagerDutyConfigSchema.safeParse(body.config).success) {
+        return c.json({ error: 'PagerDuty destinations require a service region.' }, 400)
       }
       if (existing.type === 'slack') {
         const parsed = slackConfigSchema.safeParse(body.config)
@@ -402,7 +449,7 @@ const app = new Hono()
       const destination = await alertDestinationRepository.update(destinationId, organizationId, {
         name: body.name,
         url: body.url,
-        signingSecret: body.signingSecret,
+        signingSecret: body.routingKey ?? body.signingSecret,
         config: (updatedSlackConfig ?? body.config) as AlertDestination['config'] | undefined,
         enabled: body.enabled,
       })
@@ -433,7 +480,7 @@ const app = new Hono()
       return c.json({ error: normalizeDestinationWriteError(error) }, 400)
     }
   })
-  .delete('/:destinationId', async (c) => {
+  .delete('/:destinationId', adminOnly, async (c) => {
     const { destinationId } = c.req.param()
     const organizationId = c.get('organizationId')
     if (!organizationId) {
@@ -452,6 +499,7 @@ const app = new Hono()
     }
 
     const existing = await alertDestinationRepository.findById(destinationId, organizationId)
+    describeActivity(c, { targetName: existing?.name })
     const deleted = await alertDestinationRepository.delete(destinationId, organizationId)
     if (!deleted) {
       return c.json({ error: 'Destination not found' }, 404)
@@ -562,7 +610,7 @@ const app = new Hono()
             [AnalyticsProperties.SUCCESS]: success,
             [AnalyticsProperties.SLACK_ERROR_CODE]: errorCode,
           })
-        if (!takeSlackTestSlot(destination.id)) {
+        if (!takeTestSlot(destination.id)) {
           return c.json({ error: 'Wait a few seconds before sending another test message.' }, 429)
         }
         const installation = await findActiveSlackInstallation(organizationId)
@@ -605,6 +653,26 @@ const app = new Hono()
         } catch (error) {
           recordTest(false, slackErrorCode(error))
           if (error instanceof SlackApiError) {
+            return c.json({ success: false, error: error.message }, error.retryable ? 503 : 400)
+          }
+          throw error
+        }
+      }
+      case 'pagerduty': {
+        if (!takeTestSlot(destination.id)) {
+          return c.json({ error: 'Wait a few seconds before sending another test.' }, 429)
+        }
+        const { slug } = await findOrganizationLabels(organizationId)
+        try {
+          const result = await sendPagerDutyTest(
+            destination,
+            slug
+              ? `${appBaseUrl()}/${encodeURIComponent(slug)}/settings/destinations`
+              : appBaseUrl()
+          )
+          return c.json({ success: true, ...result })
+        } catch (error) {
+          if (error instanceof PagerDutyApiError) {
             return c.json({ success: false, error: error.message }, error.retryable ? 503 : 400)
           }
           throw error

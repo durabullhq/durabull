@@ -1,0 +1,69 @@
+---
+title: Self Hosting Setup
+description: Choose your deployment shape, runtime mode, and connection strategy before installation.
+---
+
+Self hosting gives you full control over where Durabull runs, how it connects to Redis, and how your team authenticates.
+
+This page helps you choose the right setup before you install.
+
+Production and self-hosted Durabull collects anonymous/pseudonymous usage telemetry to understand
+feature usage and improve the product. Configuring your own `POSTHOG_KEY` does not disable Durabull
+telemetry, and Durabull does not provide a product-level telemetry opt-out. Your PostHog project
+still receives the full PostHog browser analytics stream.
+
+## Prerequisites
+
+- Redis instance(s) you want to manage
+- Bun `1.5.0` (for source-based install and local development)
+- Optional: Docker (recommended for fastest first run)
+- Optional: PostgreSQL (recommended for team deployments)
+
+## Choose Your Runtime Mode
+
+Durabull behavior is controlled by two toggles:
+
+- `DURABULL_AUTHLESS`
+- `DURABULL_ENV_CONNECTIONS`
+
+And the persistence settings:
+
+- `DATABASE_URL` (set = PostgreSQL, empty/unset = file-backed PGlite)
+- `DATABASE_MIGRATION_URL` (optional): a direct, non-pooled PostgreSQL URL for startup migrations. Set it when `DATABASE_URL` goes through a transaction-mode pooler such as PgBouncer; defaults to `DATABASE_URL`
+
+Both modes store Durabull state. Preserve the PGlite data directory for embedded deployments;
+use PostgreSQL for multiple API replicas sharing state. BullMQ jobs and queue data stay in Redis.
+
+### Recommended Defaults
+
+| Scenario | Auth | Connections | Persistence |
+| --- | --- | --- | --- |
+| Local admin in trusted network | Authless | Env-driven | PGlite |
+| Team deployment | Authenticated | DB-managed or Env-driven | PostgreSQL |
+| Internet-facing production | Authenticated | DB-managed or Env-driven | PostgreSQL |
+
+## Choose Your Installation Path
+
+### Path A: Docker Image (fastest)
+
+Use this if you want a quick, reproducible self-hosted setup.
+
+Continue to:
+
+- [Installation](/documentation/self-hosting/installation)
+- [Docker Image and Compose](/documentation/deployment/docker)
+
+### Path B: Source-based setup
+
+Use this if you need contributor workflows, custom builds, or advanced integration.
+
+Continue to:
+
+- [Installation](/documentation/self-hosting/installation)
+- [Local Development](/documentation/getting-started/local-development)
+
+## Before You Go Live
+
+- Review [Environment Variables](/documentation/getting-started/environment-variables)
+- Apply [Security and Hardening](/documentation/operations/security-and-hardening)
+- Keep [Troubleshooting](/documentation/operations/troubleshooting) bookmarked

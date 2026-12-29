@@ -10,6 +10,7 @@ import type { AlertRule } from '../db/schemas/alert-rule/types'
 import { organization } from '../db/schemas/organization/schema'
 import { user } from '../db/schemas/user/schema'
 import { alertCheckCursorRepository } from './alert-check-cursor'
+import { ALSO_FIRED_FOR, alertDeliveryRepository } from './alert-delivery'
 import { alertEventRepository } from './alert-event'
 import { alertRuleRepository } from './alert-rule'
 import { linearIssueResolutionRepository } from './linear-issue-resolution'
@@ -87,6 +88,248 @@ async function createFiringEvent(rule: AlertRule, connectionId: string, queueNam
 }
 
 describe('alertEventRepository', () => {
+  it('does not announce others with an incident whose message is already out', async () => {
+    const { connectionId, rule } = await seedBase()
+    const [carrier, other] = await Promise.all(
+      ['a', 'b'].map((queueName) => createFiringEvent(rule, connectionId, queueName))
+    )
+    if (!carrier || !other) throw new Error('No events')
+    const delivery = {
+      alertEventId: carrier.id,
+      organizationId: TEST_ORG_ID,
+      channelType: 'email' as const,
+      target: 'ops@example.com',
+    }
+    const together = (deliveries: (typeof delivery)[]) =>
+      alertEventRepository.announceTogether(
+        carrier,
+        [other.id],
+        { summary: '', context: {} },
+        deliveries
+      )
+    expect(await together([])).toBeNull()
+    await alertDeliveryRepository.enqueueMany([delivery])
+    // A new channel of the carrier would not reach those who read the old one.
+    expect(await together([delivery, { ...delivery, target: 'new@example.com' }])).toBeNull()
+    expect(await alertEventRepository.findById(carrier.id, TEST_ORG_ID)).toEqual(carrier)
+    expect(await alertEventRepository.findById(other.id, TEST_ORG_ID)).toEqual(other)
+    expect(await alertDeliveryRepository.listByEvent(carrier.id)).toHaveLength(1)
+  })
+
+  describe('a shared message that reached only some channels', () => {
+    async function announce() {
+      const { connectionId, rule } = await seedBase()
+      const [carrier, other] = await Promise.all(
+        ['a', 'b'].map((queueName) => createFiringEvent(rule, connectionId, queueName))
+      )
+      if (!carrier || !other) throw new Error('No events')
+      const delivery = (target: string) => ({
+        alertEventId: carrier.id,
+        organizationId: TEST_ORG_ID,
+        channelType: 'webhook' as const,
+        target,
+        providerMetadata: { type: 'webhook', url: `https://${target}`, secret: 'whsec' },
+      })
+      await alertEventRepository.announceTogether(
+        carrier,
+        [other.id],
+        {
+          summary: `a is stalled${ALSO_FIRED_FOR}1 other queue: b.`,
+          context: { alsoFiredFor: 1, alsoFiredQueues: ['b'], waiting: 1 },
+        },
+        [delivery('works'), delivery('down')]
+      )
+      const claims = await alertDeliveryRepository.claimDueForEvent(carrier.id)
+      const claim = (target: string) => {
+        const found = claims.find((item) => item.target === target)
+        if (!found?.claimedAt) throw new Error('Not claimed')
+        return { id: found.id, claimedAt: found.claimedAt }
+      }
+      const deliver = (target: string) => {
+        const { id, claimedAt } = claim(target)
+        return alertDeliveryRepository.markDelivered(
+          id,
+          {
+            externalId: 'issue-1',
+            providerMetadata: { secret: 'whsec', issue: { id: 'issue-1' }, destinationName: 'Ops' },
+          },
+          claimedAt
+        )
+      }
+      const fail = (target: string, retryable: boolean) => {
+        const { id, claimedAt } = claim(target)
+        return alertDeliveryRepository.markFailed(id, {
+          error: 'x',
+          retryable,
+          expectedClaimedAt: claimedAt,
+        })
+      }
+      const resolve = () => alertEventRepository.resolve(carrier.id, TEST_ORG_ID)
+      const state = async () => {
+        const event = await alertEventRepository.findById(other.id, TEST_ORG_ID)
+        return {
+          announced: event?.notificationSentAt !== null,
+          context: event?.context,
+          deliveries: (await alertDeliveryRepository.listByEvent(other.id)).map(
+            ({ target, status, externalId, providerMetadata }) => ({
+              target,
+              status,
+              externalId,
+              providerMetadata,
+            })
+          ),
+        }
+      }
+      const waits = { announced: true, context: { announcedWith: carrier.id }, deliveries: [] }
+      const released = {
+        announced: false,
+        context: {},
+        deliveries: [
+          {
+            target: 'works',
+            status: 'delivered' as const,
+            externalId: null,
+            // Neither the other incident's issue nor a secret.
+            providerMetadata: { destinationName: 'Ops', announcedWith: carrier.id },
+          },
+        ],
+      }
+      const text = async () => {
+        const event = await alertEventRepository.findById(carrier.id, TEST_ORG_ID)
+        return { summary: event?.summary, context: event?.context }
+      }
+      return { deliver, fail, resolve, state, text, waits, released }
+    }
+
+    it('does not wait for a channel that is retried, which then hears of each once', async () => {
+      const { fail, state, text } = await announce()
+      await fail('works', true)
+      expect((await text()).context).toMatchObject({ alsoFiredFor: 1 })
+      await fail('down', false)
+      expect(await state()).toEqual({ announced: false, context: {}, deliveries: [] })
+      expect(await text()).toEqual({ summary: 'a is stalled', context: { waiting: 1 } })
+    })
+
+    it('keeps the text of a resolved incident, which is not sent any more', async () => {
+      const { fail, resolve, state, text } = await announce()
+      const before = await text()
+      await fail('works', true)
+      await resolve()
+      await fail('down', false)
+      expect((await state()).announced).toBe(false)
+      expect(await text()).toEqual(before)
+    })
+
+    it('speaks for itself again although a channel got the text, for channels to come', async () => {
+      const { deliver, fail, text } = await announce()
+      await deliver('works')
+      await fail('down', false)
+      expect(await text()).toEqual({ summary: 'a is stalled', context: { waiting: 1 } })
+    })
+
+    it('waits for a delivery that is on its way when the incident is resolved', async () => {
+      const { deliver, fail, resolve, state, waits, released } = await announce()
+      await fail('down', true)
+      await resolve()
+      expect(await state()).toEqual(waits)
+      await deliver('works')
+      expect(await state()).toEqual(released)
+    })
+
+    it('releases the others while the incident is open if a channel failed for good', async () => {
+      const { deliver, fail, state, waits, released } = await announce()
+      await deliver('works')
+      expect(await state()).toEqual(waits)
+      await fail('down', false)
+      expect(await state()).toEqual(released)
+    })
+
+    it('keeps them while a channel is tried again', async () => {
+      const { deliver, fail, state, waits } = await announce()
+      await deliver('works')
+      await fail('down', true)
+      expect(await state()).toEqual(waits)
+    })
+
+    it('keeps them if every channel got it', async () => {
+      const { deliver, resolve, state, waits } = await announce()
+      await deliver('works')
+      await resolve()
+      await deliver('down')
+      expect(await state()).toEqual(waits)
+    })
+  })
+
+  it('announces incidents together, but only open ones of the same organization', async () => {
+    const { connectionId, rule } = await seedBase()
+    const [carrier, open, announced] = await Promise.all(
+      ['a', 'b', 'c'].map((queueName) => createFiringEvent(rule, connectionId, queueName))
+    )
+    if (!carrier || !open || !announced) throw new Error('No events')
+    await alertEventRepository.markNotificationSent(announced.id)
+    const content = { summary: 'Two queues', context: { alsoFiredFor: 1 } }
+    const deliveries = [
+      {
+        alertEventId: carrier.id,
+        organizationId: TEST_ORG_ID,
+        channelType: 'email' as const,
+        target: 'ops@example.com',
+      },
+    ]
+    const together = (organizationId: string) =>
+      alertEventRepository.announceTogether(
+        { id: carrier.id, organizationId },
+        [open.id, announced.id],
+        content,
+        deliveries
+      )
+
+    expect(await together('other-org')).toBeNull()
+    const scopes = (...channels: string[]) =>
+      alertEventRepository.findActiveFiringScopes(new Map([[rule.id, channels]]))
+    const email = 'email:ops@example.com'
+    expect(await scopes(email)).toEqual(
+      new Map([
+        [`${rule.id}:a`, false],
+        [`${rule.id}:b`, false],
+        [`${rule.id}:c`, true],
+      ])
+    )
+
+    const sent = await together(TEST_ORG_ID)
+    expect(sent).toMatchObject(content)
+    expect([...(await scopes(email)).values()]).toEqual([true, true, true])
+    // Only the carrier can still learn about a channel that was added since.
+    expect((await scopes(email, 'email:new@example.com')).get(`${rule.id}:a`)).toBe(false)
+
+    // The covered incident says who announced it; that is all there is to go by later.
+    expect(await alertEventRepository.findById(open.id, TEST_ORG_ID)).toMatchObject({
+      context: { announcedWith: carrier.id },
+    })
+
+    // While the message can still go out, nobody else announces them.
+    const failDelivery = async (retryable: boolean) => {
+      const [claim] = await alertDeliveryRepository.claimDueForEvent(carrier.id)
+      if (!claim?.claimedAt) throw new Error('Nothing was claimed')
+      await alertDeliveryRepository.markFailed(claim.id, {
+        error: 'x',
+        retryable,
+        expectedClaimedAt: claim.claimedAt,
+      })
+    }
+    await alertEventRepository.releaseAnnouncedWith(carrier.id)
+    await failDelivery(true)
+    expect([...(await scopes(email)).values()]).toEqual([true, true, true])
+    await failDelivery(false)
+    expect(await scopes(email)).toEqual(
+      new Map([
+        [`${rule.id}:a`, true],
+        [`${rule.id}:b`, false],
+        [`${rule.id}:c`, true],
+      ])
+    )
+  })
+
   beforeEach(async () => {
     tempPgliteDir = await mkdtemp(join(tmpdir(), 'durabull-alert-event-'))
     process.env.DURABULL_PGLITE_DIR = tempPgliteDir

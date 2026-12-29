@@ -12,6 +12,15 @@ import { organization } from '../db/schemas/organization/schema'
 import type { ConnectionEnvironment } from '../db/schemas/redis-connection/schema'
 import { redisConnection } from '../db/schemas/redis-connection/schema'
 import type { NewRedisConnection, RedisConnection } from '../db/schemas/redis-connection/types'
+import type { NO_OUTAGE } from './connection-outage'
+
+type ConnectionUpdate = Partial<
+  Pick<
+    RedisConnection,
+    'name' | 'url' | 'isDefault' | 'environment' | 'prefix' | 'allowSelfSignedCerts' | 'enabled'
+  > &
+    typeof NO_OUTAGE
+>
 
 async function getDbForOrganization(organizationId: string) {
   const db = await getDb()
@@ -39,13 +48,14 @@ function withDecryptedUrl(connection: RedisConnection): RedisConnection {
 export const redisConnectionRepository = {
   /**
    * Create a new Redis connection for an organization.
-   * Requires organizationId.
+   * Requires organizationId. `transaction` is for a caller that writes more than this row.
    */
   async create(
-    data: Omit<NewRedisConnection, 'id' | 'createdAt' | 'updatedAt'>
+    data: Omit<NewRedisConnection, 'id' | 'createdAt' | 'updatedAt'>,
+    transaction?: Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>
   ): Promise<RedisConnection> {
     assertConnectionWritesEnabled()
-    const db = await getDbForOrganization(data.organizationId)
+    const db = transaction ?? (await getDbForOrganization(data.organizationId))
     const id = uuidv7()
     const now = new Date()
 
@@ -201,22 +211,12 @@ export const redisConnectionRepository = {
   async update(
     id: string,
     organizationId: string,
-    data: Partial<
-      Pick<
-        RedisConnection,
-        'name' | 'url' | 'isDefault' | 'environment' | 'prefix' | 'allowSelfSignedCerts' | 'enabled'
-      >
-    >
+    data: ConnectionUpdate
   ): Promise<RedisConnection | null> {
     assertConnectionWritesEnabled()
     const db = await getDbForOrganization(organizationId)
 
-    const updateData: Partial<
-      Pick<
-        RedisConnection,
-        'name' | 'url' | 'isDefault' | 'environment' | 'prefix' | 'allowSelfSignedCerts' | 'enabled'
-      >
-    > = { ...data }
+    const updateData: ConnectionUpdate = { ...data }
     if (updateData.url !== undefined) {
       updateData.url = encryptRedisUrl(updateData.url)
     }
@@ -336,5 +336,18 @@ export const redisConnectionRepository = {
         )
       )
     return result.length
+  },
+
+  /**
+   * Verify that the configured DURABULL_REDIS_URL_ENCRYPTION_KEY can decrypt an
+   * existing connection row. Fails fast on startup when a secondary/beta deployment
+   * connects to a shared PostgreSQL database with a mismatched encryption key.
+   */
+  async verifyEncryptionKeyParity(): Promise<void> {
+    if (shouldUseEnvConnections()) return
+    const db = await getDb()
+    const [sample] = await db.select({ url: redisConnection.url }).from(redisConnection).limit(1)
+    if (!sample) return
+    decryptRedisUrl(sample.url)
   },
 }

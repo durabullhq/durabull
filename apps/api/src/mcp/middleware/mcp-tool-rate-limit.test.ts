@@ -11,18 +11,7 @@ import {
 describe('createMcpToolRateLimitMiddleware', () => {
   beforeEach(() => {
     // Rate limiting must not need a database or inherit another suite's repository mocks.
-    spyOn(mcpPolicyRepository, 'createAuditEvent').mockImplementation(async (input) => ({
-      ...input,
-      id: 'audit-test',
-      createdAt: new Date(0),
-      updatedAt: new Date(0),
-      organizationId: input.organizationId ?? null,
-      connectionId: input.connectionId ?? null,
-      denialReason: input.denialReason ?? null,
-      inputHash: input.inputHash ?? null,
-      responseClass: input.responseClass ?? null,
-      requiredScopes: input.requiredScopes.join(' '),
-    }))
+    spyOn(mcpPolicyRepository, 'createAuditEvents').mockResolvedValue(undefined)
     resetMcpToolRateLimitStoreForTests()
     setMcpToolRateLimitBypassForTests(true)
   })
@@ -96,9 +85,9 @@ describe('createMcpToolRateLimitMiddleware', () => {
       id: 42,
       error: { code: -32029, data: { retryAfter: 1, bucket: 'heavy' } },
     })
-    expect(mcpPolicyRepository.createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ responseClass: 'rate_limited', toolName: 'get_job_logs' })
-    )
+    expect(mcpPolicyRepository.createAuditEvents).toHaveBeenCalledWith([
+      expect.objectContaining({ responseClass: 'rate_limited', toolName: 'get_job_logs' }),
+    ])
     now += 1000
     expect((await call(app, 'get_job_logs')).status).toBe(200)
   })

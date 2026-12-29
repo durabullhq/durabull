@@ -366,6 +366,48 @@ describe('MCP lifecycle analytics coverage', () => {
     ).toBe(408)
   })
 
+  // Bun 1.3 kept every analytics context, and through it each request with its MCP server: about
+  // 1 MB per call, until production ran out of memory.
+  it('lets go of the server of every answered request', async () => {
+    const requests = 60
+    const servers: WeakRef<object>[] = []
+    const allowedHosts = new Set<string>()
+    const routes = createMcpRoutes({
+      version: 'test',
+      allowedHosts,
+      corsOrigins: [],
+      configureServer: (server) => servers.push(new WeakRef(server)),
+      observabilityMiddleware: createMcpRequestAnalyticsMiddleware(),
+      middleware: [createMcpRequestBodyAnalyticsMiddleware()],
+    })
+    const web = Bun.serve({ port: 0, hostname: 'localhost', fetch: routes.fetch })
+    allowedHosts.add(web.url.host)
+    const remaining = () => {
+      Bun.gc(true)
+      return servers.filter((server) => server.deref()).length
+    }
+    try {
+      for (let index = 0; index < requests; index++) {
+        const response = await fetch(web.url, {
+          ...rpcRequest('tools/list', {}),
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+          },
+        })
+        expect(await response.text()).toContain('"result"')
+      }
+      expect(servers).toHaveLength(requests)
+      // Collection takes a moment, but what remains must not follow the number of requests.
+      for (let attempt = 0; attempt < 20 && remaining() > requests / 10; attempt++) {
+        await Bun.sleep(50)
+      }
+      expect(remaining()).toBeLessThanOrEqual(requests / 10)
+    } finally {
+      await web.stop(true)
+    }
+  }, 30_000)
+
   it('preserves malformed input for the downstream SDK syntax-error path', async () => {
     const app = new Hono()
     app.use('*', createMcpRequestBodyAnalyticsMiddleware())

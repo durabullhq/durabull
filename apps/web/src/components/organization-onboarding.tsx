@@ -7,6 +7,14 @@ import { ArrowUpRight, Check, CircleAlert, Eye, EyeOff, Github, Loader2 } from '
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { GoogleIcon } from '@/components/auth-layout'
+import { useConnection } from '@/components/connection-provider'
+import { ConnectorSetup } from '@/components/connections/connector-setup'
+import {
+  type RedisNetwork,
+  RedisNetworkChoice,
+} from '@/components/connections/redis-network-choice'
+import { DemoLink } from '@/components/demo-link'
+import { OutboundAddresses } from '@/components/outbound-addresses'
 import { PageTitle } from '@/components/page-title'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,6 +30,8 @@ import {
   useRunConnectionQueueDiscovery,
   useTestConnection,
 } from '@/hooks/use-connections'
+import { useCreatePrivateConnection, useRefreshConnections } from '@/hooks/use-connector'
+import { useEntitlement } from '@/hooks/use-entitlement'
 import {
   type MemberRole,
   useActiveOrganization,
@@ -29,12 +39,18 @@ import {
   useOrganizationInvitations,
   useOrganizationMembers,
 } from '@/hooks/use-organization'
+import { ASSIGNABLE_ROLES, memberRoleInfo } from '@/lib/member-roles'
 import { cn } from '@/lib/utils'
 
 interface OrganizationOnboardingProps {
   orgSlug: string
   organizationName: string
   onSkip: () => void
+  /**
+   * True while a connector is being set up. The connection exists by then, but leaving the page
+   * would lose the token, which is shown once.
+   */
+  onConnectorSetup?: (active: boolean) => void
 }
 
 interface LinkedAccount {
@@ -60,6 +76,11 @@ const socialProviders: Array<{
   { id: 'github', name: 'GitHub', icon: Github },
 ]
 
+/** The role most teammates need comes first. */
+const ONBOARDING_ROLES = [...ASSIGNABLE_ROLES].sort(
+  (a, b) => Number(b.value === 'member') - Number(a.value === 'member')
+)
+
 /**
  * First-run flow for a workspace with no Redis connection. Connecting Redis is
  * the one required step and leads the page; on a hosted workspace two optional
@@ -70,13 +91,21 @@ export function OrganizationOnboarding({
   orgSlug,
   organizationName,
   onSkip,
+  onConnectorSetup,
 }: OrganizationOnboardingProps) {
   const { envConnections, isAuthless } = useAppMode()
+  const { canManage: canManageConnections } = useConnection()
   const { user } = useAuth()
   const { data: activeOrg } = useActiveOrganization()
-  const { data: members = [], isLoading: membersLoading } = useOrganizationMembers()
+  const {
+    data: members = [],
+    isLoading: membersLoading,
+    isError: membersFailed,
+  } = useOrganizationMembers()
   const { data: invitations = [], isLoading: invitationsLoading } = useOrganizationInvitations()
   const inviteMember = useInviteMember()
+  const entitlement = useEntitlement()
+  const canInviteViewers = entitlement.isKnown && entitlement.can('members.viewer_role')
 
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<MemberRole>('member')
@@ -173,6 +202,7 @@ export function OrganizationOnboarding({
     }
   }
 
+  const askAdmin = !envConnections && canManageConnections === false
   // Steps are numbered only when there is more than one of them.
   const numbered = !isAuthless
 
@@ -181,7 +211,8 @@ export function OrganizationOnboarding({
       {isAuthless ? null : (
         <p className="text-[13px] leading-5 text-muted-foreground">
           <span className="font-medium text-foreground">{organizationName}</span> needs one thing
-          before it can show queues: a Redis connection. The other steps can wait.
+          before it can show queues: a Redis connection.
+          {askAdmin ? null : ' The other steps can wait.'}
         </p>
       )}
 
@@ -189,10 +220,14 @@ export function OrganizationOnboarding({
         <StepHeader number={numbered ? 1 : undefined} title="Connect a Redis instance" />
         {envConnections ? (
           <EnvConnectionGuide orgSlug={orgSlug} />
+        ) : askAdmin ? (
+          <AskAdminToConnect orgSlug={orgSlug} />
         ) : (
-          <ConnectRedisForm local={isAuthless} />
+          <ConnectRedisForm local={isAuthless} onConnectorSetup={onConnectorSetup} />
         )}
       </Panel>
+
+      <DemoLink orgSlug={orgSlug} surface="onboarding" />
 
       {isAuthless ? null : (
         <>
@@ -232,8 +267,14 @@ export function OrganizationOnboarding({
                           value={inviteRole}
                           onChange={(event) => setInviteRole(event.target.value as MemberRole)}
                         >
-                          <option value="member">Member</option>
-                          <option value="admin">Admin</option>
+                          {/* The team page explains the plan when it does not include viewers. */}
+                          {ONBOARDING_ROLES.filter(
+                            (role) => role.value !== 'viewer' || canInviteViewers
+                          ).map((role) => (
+                            <option key={role.value} value={role.value} title={role.description}>
+                              {role.label}
+                            </option>
+                          ))}
                         </Select>
                       </div>
                       <Button
@@ -249,6 +290,10 @@ export function OrganizationOnboarding({
                       </Button>
                     </div>
                   </div>
+
+                  <p className="text-xs text-muted-foreground">
+                    {memberRoleInfo(inviteRole).description}.
+                  </p>
 
                   {inviteSuccess ? (
                     <p className="flex items-center gap-1.5 text-[13px] leading-5 text-status-success">
@@ -267,7 +312,9 @@ export function OrganizationOnboarding({
                 <p className="text-[13px] leading-5 text-muted-foreground">
                   {membersLoading
                     ? 'Loading team permissions…'
-                    : 'Only owners and admins can invite members to this organization.'}{' '}
+                    : membersFailed
+                      ? 'Team permissions could not be loaded.'
+                      : 'Only owners and admins can invite members to this organization.'}{' '}
                   <Link
                     to="/$orgSlug/team"
                     params={{ orgSlug }}
@@ -366,8 +413,17 @@ function StepHeader({
  * statement of what Durabull will read. Saving the connection makes the
  * workspace route move on to the queues page by itself.
  */
-function ConnectRedisForm({ local }: { local: boolean }) {
+function ConnectRedisForm({
+  local,
+  onConnectorSetup,
+}: {
+  local: boolean
+  onConnectorSetup?: (active: boolean) => void
+}) {
   const formId = useId()
+  const { connectors } = useAppMode()
+  const [network, setNetwork] = useState<RedisNetwork>('public')
+  const isPrivate = connectors && network === 'private'
   // A local install usually has one Redis: start with a name so the URL is all that is left.
   const [name, setName] = useState(local ? 'Local Redis' : '')
   const [url, setUrl] = useState('')
@@ -378,10 +434,14 @@ function ConnectRedisForm({ local }: { local: boolean }) {
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null)
 
   const createConnection = useCreateConnection()
+  const createPrivate = useCreatePrivateConnection()
+  const refreshConnections = useRefreshConnections()
   const testConnection = useTestConnection()
   const runQueueDiscovery = useRunConnectionQueueDiscovery()
 
-  const isSaving = createConnection.isPending || createConnection.isSuccess
+  const isSaving =
+    createConnection.isPending || createConnection.isSuccess || createPrivate.isPending
+  const saveError = isPrivate ? createPrivate.error : createConnection.error
   const isTesting = testConnection.isPending
   const effectivePrefix = prefix.trim() || 'bull'
 
@@ -401,6 +461,15 @@ function ConnectRedisForm({ local }: { local: boolean }) {
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
+    if (isPrivate) {
+      onConnectorSetup?.(true)
+      createPrivate.mutate(
+        { name: name.trim(), environment, isDefault: true, prefix: effectivePrefix },
+        { onError: () => onConnectorSetup?.(false) }
+      )
+      return
+    }
+
     try {
       const created = await createConnection.mutateAsync({
         name: name.trim(),
@@ -417,15 +486,41 @@ function ConnectRedisForm({ local }: { local: boolean }) {
     }
   }
 
+  if (createPrivate.data) {
+    const { connection, token } = createPrivate.data
+    const openQueues = async () => {
+      await refreshConnections()
+      onConnectorSetup?.(false)
+    }
+    return (
+      <div className="space-y-4 p-4">
+        <ConnectorSetup
+          connectionId={connection.id}
+          token={token}
+          onReady={() => {
+            runQueueDiscovery.mutate(connection.id)
+            void openQueues()
+          }}
+        />
+        <Button variant="outline" onClick={() => void openQueues()}>
+          Finish later
+        </Button>
+      </div>
+    )
+  }
+
   return (
     <form onSubmit={handleSubmit} className="space-y-4 p-4">
+      {connectors ? (
+        <RedisNetworkChoice value={network} onChange={setNetwork} disabled={isSaving} />
+      ) : null}
       <p className="text-[13px] leading-5 text-muted-foreground">
         Use the Redis your BullMQ workers connect to. Durabull scans{' '}
         <code className="rounded-[4px] border bg-muted px-1 py-px font-mono text-xs text-foreground">
           {effectivePrefix}:*:meta
         </code>{' '}
-        to find your queues, then reads jobs, workers, and schedules as you browse. The URL is
-        stored encrypted.
+        to find your queues, then reads jobs, workers, and schedules as you browse.
+        {isPrivate ? null : ' The URL is stored encrypted.'}
       </p>
 
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_176px]">
@@ -460,78 +555,83 @@ function ConnectRedisForm({ local }: { local: boolean }) {
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor={`${formId}-url`} className="text-[13px]">
-          Redis URL
-        </Label>
-        <div className="flex gap-2">
-          <div className="relative min-w-0 flex-1">
-            <Input
-              id={`${formId}-url`}
-              type={showUrl ? 'text' : 'password'}
-              value={url}
-              onChange={(event) => {
-                setUrl(event.target.value)
-                setTestResult(null)
-              }}
-              placeholder={local ? 'redis://localhost:6379' : 'redis://default:password@host:6379'}
-              autoComplete="off"
-              spellCheck={false}
-              required
-              disabled={isSaving}
-              className={cn('pr-9', (showUrl || !url) && 'font-mono')}
-            />
-            <button
+      {isPrivate ? null : (
+        <div className="space-y-1.5">
+          <Label htmlFor={`${formId}-url`} className="text-[13px]">
+            Redis URL
+          </Label>
+          <div className="flex gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Input
+                id={`${formId}-url`}
+                type={showUrl ? 'text' : 'password'}
+                value={url}
+                onChange={(event) => {
+                  setUrl(event.target.value)
+                  setTestResult(null)
+                }}
+                placeholder={
+                  local ? 'redis://localhost:6379' : 'redis://default:password@host:6379'
+                }
+                autoComplete="off"
+                spellCheck={false}
+                required
+                disabled={isSaving}
+                className={cn('pr-9', (showUrl || !url) && 'font-mono')}
+              />
+              <button
+                type="button"
+                onClick={() => setShowUrl((value) => !value)}
+                className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-faint transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                aria-label={showUrl ? 'Hide connection string' : 'Show connection string'}
+                aria-pressed={showUrl}
+              >
+                {showUrl ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+            <Button
               type="button"
-              onClick={() => setShowUrl((value) => !value)}
-              className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-faint transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-              aria-label={showUrl ? 'Hide connection string' : 'Show connection string'}
-              aria-pressed={showUrl}
+              variant="outline"
+              onClick={handleTest}
+              disabled={!url || isTesting || isSaving}
+              className="shrink-0"
             >
-              {showUrl ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
+              {isTesting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+              Test
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={handleTest}
-            disabled={!url || isTesting || isSaving}
-            className="shrink-0"
-          >
-            {isTesting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
-            Test
-          </Button>
+          <div aria-live="polite">
+            {testResult ? (
+              <p
+                className={cn(
+                  'flex items-start gap-1.5 text-[13px] leading-5',
+                  testResult.success ? 'text-status-success' : 'text-status-danger'
+                )}
+              >
+                {testResult.success ? (
+                  <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                ) : (
+                  <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                )}
+                <span className="min-w-0 break-words">{testResult.message}</span>
+              </p>
+            ) : (
+              <p className="text-xs leading-4 text-muted-foreground">
+                <span className="font-mono">redis://</span> or{' '}
+                <span className="font-mono">rediss://</span> for TLS. Test it before you connect.
+              </p>
+            )}
+          </div>
+          <OutboundAddresses />
         </div>
-        <div aria-live="polite">
-          {testResult ? (
-            <p
-              className={cn(
-                'flex items-start gap-1.5 text-[13px] leading-5',
-                testResult.success ? 'text-status-success' : 'text-status-danger'
-              )}
-            >
-              {testResult.success ? (
-                <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-              ) : (
-                <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-              )}
-              <span className="min-w-0 break-words">{testResult.message}</span>
-            </p>
-          ) : (
-            <p className="text-xs leading-4 text-muted-foreground">
-              <span className="font-mono">redis://</span> or{' '}
-              <span className="font-mono">rediss://</span> for TLS. Test it before you connect.
-            </p>
-          )}
-        </div>
-      </div>
+      )}
 
       <details className="group rounded-md border">
         <summary className="flex h-8 cursor-pointer list-none items-center gap-2 rounded-md px-3 text-[13px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
           <span className="font-medium">Advanced</span>
           <span className="truncate font-mono text-xs text-faint">
             prefix {effectivePrefix}
-            {allowSelfSignedCerts ? ' · self-signed TLS' : ''}
+            {allowSelfSignedCerts && !isPrivate ? ' · self-signed TLS' : ''}
           </span>
           <span className="ml-auto text-xs text-faint group-open:hidden">Show</span>
           <span className="ml-auto hidden text-xs text-faint group-open:inline">Hide</span>
@@ -555,39 +655,41 @@ function ConnectRedisForm({ local }: { local: boolean }) {
               Must match the prefix your producers and workers use.
             </p>
           </div>
-          <label className="flex items-start gap-2.5 text-[13px] leading-5">
-            <input
-              type="checkbox"
-              checked={allowSelfSignedCerts}
-              onChange={(event) => {
-                setAllowSelfSignedCerts(event.target.checked)
-                setTestResult(null)
-              }}
-              disabled={isSaving}
-              className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-foreground"
-            />
-            <span>
-              Allow self-signed TLS certificates
-              <span className="block text-xs leading-4 text-muted-foreground">
-                For providers that issue their own certificates, such as Heroku Key-Value Store.
+          {isPrivate ? null : (
+            <label className="flex items-start gap-2.5 text-[13px] leading-5">
+              <input
+                type="checkbox"
+                checked={allowSelfSignedCerts}
+                onChange={(event) => {
+                  setAllowSelfSignedCerts(event.target.checked)
+                  setTestResult(null)
+                }}
+                disabled={isSaving}
+                className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-foreground"
+              />
+              <span>
+                Allow self-signed TLS certificates
+                <span className="block text-xs leading-4 text-muted-foreground">
+                  For providers that issue their own certificates, such as Heroku Key-Value Store.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          )}
         </div>
       </details>
 
-      {createConnection.error ? (
+      {saveError ? (
         <p
           role="alert"
           className="flex items-start gap-1.5 text-[13px] leading-5 text-status-danger"
         >
           <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-          <span className="min-w-0 break-words">{createConnection.error.message}</span>
+          <span className="min-w-0 break-words">{saveError.message}</span>
         </p>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Button type="submit" disabled={isSaving || !name.trim() || !url}>
+        <Button type="submit" disabled={isSaving || !name.trim() || (!isPrivate && !url)}>
           {isSaving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
           {createConnection.isSuccess ? 'Opening queues…' : isSaving ? 'Connecting…' : 'Connect'}
         </Button>
@@ -602,6 +704,23 @@ function ConnectRedisForm({ local }: { local: boolean }) {
         </a>
       </div>
     </form>
+  )
+}
+
+/** Members cannot add connections, so they get the next step instead of a form that would fail. */
+function AskAdminToConnect({ orgSlug }: { orgSlug: string }) {
+  return (
+    <div className="space-y-4 p-4" data-testid="onboarding-ask-admin">
+      <p className="text-[13px] leading-5 text-muted-foreground">
+        Only owners and admins can add a Redis connection. Ask one of them to connect the Redis your
+        BullMQ workers use, and your queues will show up here.
+      </p>
+      <Button asChild variant="outline">
+        <Link to="/$orgSlug/team" params={{ orgSlug }}>
+          View team
+        </Link>
+      </Button>
+    </div>
   )
 }
 

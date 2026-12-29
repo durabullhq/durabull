@@ -47,7 +47,15 @@ const {
   },
 }))
 
+const access = vi.hoisted(() => ({
+  canOperate: true as boolean | undefined,
+  error: null as Error | null,
+}))
+
+vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ resetQueries: vi.fn() }) }))
+
 vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children }: { children: React.ReactNode }) => <a href="/">{children}</a>,
   createFileRoute: () => (config: Record<string, unknown>) => ({
     ...config,
     useParams: () => routeState.params,
@@ -83,7 +91,9 @@ vi.mock('@/components/alerts/alert-rule-builder-v2', () => ({
 }))
 
 vi.mock('@/components/connection-provider', () => ({
+  connectionsQueryKey: ['connections'],
   useConnection: () => ({
+    ...access,
     currentConnection: {
       id: 'conn-1',
       name: 'Primary Redis',
@@ -129,6 +139,33 @@ describe('CreateAlertRuleRoute', () => {
     toastSuccessMock.mockReset()
     createRuleMutateAsyncMock.mockReset().mockResolvedValue(undefined)
     builderPropsSpy.mockReset()
+  })
+
+  it('explains the role instead of opening a form a viewer could not save', () => {
+    access.canOperate = false
+    try {
+      render(<CreateAlertRuleRoute />)
+      expect(screen.getByText(/Your role is Viewer/)).toBeInTheDocument()
+      expect(screen.queryByText('builder-mode:create')).not.toBeInTheDocument()
+    } finally {
+      access.canOperate = true
+    }
+  })
+
+  it('opens no form while the role is unknown, and offers a retry when it failed', () => {
+    access.canOperate = undefined
+    try {
+      const { rerender } = render(<CreateAlertRuleRoute />)
+      expect(screen.getByText('builder-skeleton')).toBeInTheDocument()
+      access.error = new Error('Boom')
+      rerender(<CreateAlertRuleRoute key="failed" />)
+      expect(screen.getByText('Boom')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+      expect(screen.queryByText('builder-mode:create')).not.toBeInTheDocument()
+    } finally {
+      access.canOperate = true
+      access.error = null
+    }
   })
 
   it('wires builder saves into create mutations, toast copy, and navigation', async () => {
