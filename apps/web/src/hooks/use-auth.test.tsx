@@ -248,6 +248,45 @@ describe('useAuth app config sync', () => {
     expect(await view.findByText('not offered')).toBeInTheDocument()
   })
 
+  it.each([
+    ['signs out', SIGNED_OUT],
+    ['is replaced by another one', signedIn('user-2')],
+  ])('forgets what was loaded for a user who %s', async (_, next) => {
+    const queryClient = createQueryClient()
+    render(<App queryClient={queryClient} consumers={CONSUMER_COUNT} />)
+    await setSession(signedIn('user-1', 'org-1'))
+    await settle(queryClient)
+    queryClient.setQueryData(['organizations', 'list'], [{ slug: 'first' }])
+    await queryClient.fetchQuery({
+      queryKey: ['invitation', 'one'],
+      queryFn: () => 'for everyone',
+      meta: { sameForEveryUser: true },
+    })
+    let answer: (value: string) => void = () => {}
+    const pending = queryClient
+      .fetchQuery({
+        queryKey: ['late'],
+        queryFn: () =>
+          new Promise<string>((resolve) => {
+            answer = resolve
+          }),
+      })
+      .catch(() => {})
+
+    // Another organization of the same user: nothing to forget here.
+    await setSession(signedIn('user-1', 'org-2'))
+    expect(queryClient.getQueryData(['organizations', 'list'])).toBeDefined()
+
+    await setSession(next)
+    answer('of the first user')
+    await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, 20))])
+
+    expect(queryClient.getQueryData(['organizations', 'list'])).toBeUndefined()
+    expect(queryClient.getQueryData(['late'])).toBeUndefined()
+    expect(queryClient.getQueryData(appConfigQueryKey)).toBeDefined()
+    expect(queryClient.getQueryData(['invitation', 'one'])).toBe('for everyone')
+  })
+
   it('syncs each query client on its own', async () => {
     const first = createQueryClient()
     const second = createQueryClient()
