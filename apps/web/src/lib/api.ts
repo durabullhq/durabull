@@ -86,9 +86,9 @@ export function isRoleDenial(error: unknown): boolean {
   return error instanceof ApiError && error.code !== undefined && ROLE_ERROR_CODES.has(error.code)
 }
 
-/** What a route about a queue answers when there is no such queue. The demo has a code of its own. */
+/** Not any 404: the routes of a queue also answer that when the connection is gone. */
 export function isQueueNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404
+  return error instanceof ApiError && error.code === 'queue_not_found'
 }
 
 /** The connection was suspended after the list of connections was loaded. */

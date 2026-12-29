@@ -39,7 +39,9 @@ export function createFindJobHandler(
       indexedQueues,
       FIND_JOB_CONCURRENCY,
       async (indexed) => {
-        const queue = await deps.getQueueForConnection(connection, indexed.name)
+        const queue = await deps.getQueueForConnection(connection, indexed.name, {
+          allowMissing: true,
+        })
         const job = await queue.getJob(input.jobId)
         if (!job) return null
         const state = await job.getState()

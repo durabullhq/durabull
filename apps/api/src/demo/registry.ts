@@ -68,7 +68,7 @@ export function assertDemoQueue(connectionUrl: string, queueName: string): void 
   const message = 'The demo has no such queue.'
   throw new HTTPException(404, {
     message,
-    res: Response.json({ error: message, code: 'demo_restricted', message }, { status: 404 }),
+    res: Response.json({ error: message, code: 'queue_not_found', message }, { status: 404 }),
   })
 }
 
