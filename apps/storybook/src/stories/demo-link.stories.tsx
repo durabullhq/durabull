@@ -4,7 +4,7 @@ import { DemoLink } from '@/components/demo-link'
 const meta = {
   title: 'Web Components/Demo Link',
   component: DemoLink,
-  args: { orgSlug: 'acme', surface: 'no_connection' },
+  args: { orgSlug: 'acme', placement: 'no_connection' },
 } satisfies Meta<typeof DemoLink>
 export default meta
 type Story = StoryObj<typeof meta>

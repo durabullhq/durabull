@@ -460,8 +460,11 @@ describe.skipIf(!hasKvStore)('lending demo accounts', () => {
     } finally {
       pressure.mockRestore()
     }
-    expect((await ann.call('POST', '/api/demo/restart')).body.url).toStartWith(`${DEMO}/demo-`)
-    await ann.call('POST', '/api/auth/sign-out')
+    const restarted = await ann.call('POST', '/api/demo/restart')
+    expect(restarted.body.url).toStartWith(`${DEMO}/demo-`)
+    const cookie = restarted.headers.get('set-cookie')?.split(';')[0] ?? ''
+    await ann.call('POST', '/api/auth/sign-out', undefined, { Cookie: cookie })
+    expect(await demoOrganizations()).toBe(0)
   })
 
   it('leads to the demo in the browser when every account is taken', async () => {
