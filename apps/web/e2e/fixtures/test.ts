@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { type APIResponse, test as base, expect, type Page } from '@playwright/test'
 
 export const test = base
@@ -146,6 +147,32 @@ export async function runQueueDiscovery(page: Page, connectionId: string): Promi
     `/api/c/${connectionId}/queues/discovery?wait=1&scanCount=2000`
   )
   await apiJson(response, `POST /api/c/${connectionId}/queues/discovery`)
+}
+
+/** Creates an empty queue the way an application does. Durabull itself never creates one. */
+export async function createQueue(queueName: string): Promise<void> {
+  // BullMQ is a dependency of the API and not of the web app.
+  const requireFromApi = createRequire(new URL('../../../api/package.json', import.meta.url))
+  const { Queue } = requireFromApi('bullmq') as {
+    Queue: new (
+      name: string,
+      options: { connection: { url: string } }
+    ) => {
+      waitUntilReady(): Promise<unknown>
+      getVersion(): Promise<string | null>
+      close(): Promise<void>
+    }
+  }
+  const url =
+    process.env.REDIS_URL || `redis://localhost:${process.env.DURABULL_REDIS_PORT || '56379'}`
+  const queue = new Queue(queueName, { connection: { url } })
+  try {
+    await queue.waitUntilReady()
+    // BullMQ writes the queue in the background once it is ready.
+    await expect.poll(() => queue.getVersion()).toBeTruthy()
+  } finally {
+    await queue.close()
+  }
 }
 
 /**
