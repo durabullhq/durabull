@@ -740,8 +740,12 @@ async function assertQueueExists(redis: Redis, prefix: string, name: string): Pr
   const key = `${prefix}:${name}:meta`
   const exists = await redis.exists(key).then(
     (count) => count > 0,
-    // A Redis user may lack EXISTS, but none can use BullMQ without HGETALL.
-    async () => Object.keys(await redis.hgetall(key)).length > 0
+    async (error) => {
+      // A Redis user may lack EXISTS, but none can use BullMQ without HGETALL. Anything else, such as
+      // a lost connection, has to be reported as what it is.
+      if (!/NOPERM|unknown command|can't run this command/i.test(String(error))) throw error
+      return Object.keys(await redis.hgetall(key)).length > 0
+    }
   )
   if (!exists) throw new QueueNotFoundError(name)
 }

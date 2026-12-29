@@ -36,6 +36,10 @@ let connectErrors: string[] = []
 let connectHangs = false
 // When set, BullMQ fails to start on the shared client (it rejects queue.client).
 let queueStartError: string | null = null
+// What EXISTS and HGETALL answer.
+let existsReply: number | Error = 1
+let metaReply: Record<string, string> = {}
+const metaReads: string[] = []
 let importId = 0
 
 async function importFreshRedis(): Promise<typeof import('./redis')> {
@@ -124,7 +128,13 @@ mock.module('ioredis', () => ({
     }
 
     async exists() {
-      return 1
+      if (existsReply instanceof Error) throw existsReply
+      return existsReply
+    }
+
+    async hgetall(key: string) {
+      metaReads.push(key)
+      return metaReply
     }
 
     async scan(...args: Array<string | number>): Promise<[string, string[]]> {
@@ -828,5 +838,57 @@ describe('redis client reuse and release', () => {
     // A deliberate close is not an outage, so the connection can be used again at once.
     await getQueue('conn-deleted', url, 'email')
     expect(redisInstances).toHaveLength(3)
+  })
+})
+
+describe('opening a queue by name', () => {
+  const url = 'redis://localhost:6379/0'
+
+  beforeEach(() => {
+    queueInstances.length = 0
+    metaReads.length = 0
+  })
+  afterEach(() => {
+    existsReply = 1
+    metaReply = {}
+  })
+
+  it('refuses a missing queue, also when it was opened before', async () => {
+    const { getQueue } = await importFreshRedis()
+    existsReply = 0
+    await expect(getQueue('conn-1', url, 'ghost')).rejects.toMatchObject({
+      name: 'QueueNotFoundError',
+      status: 404,
+      code: 'not_found',
+    })
+    expect(queueInstances).toHaveLength(0)
+
+    existsReply = 1
+    await getQueue('conn-1', url, 'emails')
+    existsReply = 0
+    await expect(getQueue('conn-1', url, 'emails')).rejects.toThrow('does not exist')
+  })
+
+  it('never lets BullMQ write when it opens one', async () => {
+    const { getQueue } = await importFreshRedis()
+    existsReply = 0
+    await getQueue('conn-1', url, 'ghost', 'bull', undefined, { allowMissing: true })
+    expect(queueInstances[0]?.opts).toMatchObject({ skipMetasUpdate: true })
+  })
+
+  it('reads the queue instead when the Redis user may not run EXISTS', async () => {
+    const { getQueue } = await importFreshRedis()
+    existsReply = new Error("NOPERM User x has no permissions to run the 'exists' command")
+    await expect(getQueue('conn-1', url, 'ghost')).rejects.toThrow('does not exist')
+    metaReply = { version: 'bullmq:5' }
+    expect((await getQueue('conn-1', url, 'emails')).name).toBe('emails')
+    expect(metaReads).toEqual(['bull:ghost:meta', 'bull:emails:meta'])
+  })
+
+  it('reports any other failure as it is', async () => {
+    const { getQueue } = await importFreshRedis()
+    existsReply = new Error('The private Redis connector is offline.')
+    await expect(getQueue('conn-1', url, 'emails')).rejects.toBe(existsReply)
+    expect(metaReads).toEqual([])
   })
 })

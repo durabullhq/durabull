@@ -51,6 +51,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useConnectionAlertEvents } from '@/hooks/use-alerts'
 import { useJobRetryDialog } from '@/hooks/use-job-retry-dialog'
 import { useJob, useJobLogs, useRemoveJobs } from '@/hooks/use-queues'
+import { isQueueNotFound } from '@/lib/api'
 import { cn, formatDateWithTimezone, formatDuration } from '@/lib/utils'
 
 const jobSearchSchema = z.object({
@@ -302,7 +303,7 @@ function JobDetailPage() {
       <EmptyState
         icon={AlertCircle}
         tone="danger"
-        title="Job not found"
+        title={isQueueNotFound(error) ? 'Queue not found' : 'Job not found'}
         description={error.message}
         actions={
           <Button

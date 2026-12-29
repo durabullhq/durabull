@@ -570,6 +570,7 @@ function QueueDetailPage() {
     (queue?.jobCounts.active ?? 0)
   // A backlog with nobody to work it is the one worker fact worth colouring.
   const isUnattended = !queueLoading && workerCount === 0 && backlogCount > 0
+  const hasQueue = queue !== undefined && !queueError
   const isPaused = queue?.isPaused ?? false
   const isTogglingPause = pauseMutation.isPending || resumeMutation.isPending
   const flowControlsSummary = formatFlowControlsSummary(queue?.flowControls)
@@ -628,7 +629,7 @@ function QueueDetailPage() {
         />
       ),
       actions:
-        canOperate && !queueError ? (
+        canOperate && hasQueue ? (
           <>
             <Button
               variant="outline"
@@ -688,7 +689,7 @@ function QueueDetailPage() {
           </>
         ) : undefined,
       mobileActions:
-        canOperate && !queueError ? (
+        canOperate && hasQueue ? (
           <>
             <DropdownMenuItem onClick={() => setAddJobDialogOpen(true)}>
               <Plus />
@@ -743,6 +744,7 @@ function QueueDetailPage() {
       isTogglingPause,
       isUnattended,
       flowControlsSummary,
+      hasQueue,
       queueError,
       queueLoading,
       queueName,

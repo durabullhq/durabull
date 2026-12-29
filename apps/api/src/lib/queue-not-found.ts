@@ -7,8 +7,10 @@ import { HTTPException } from 'hono/http-exception'
 export class QueueNotFoundError extends HTTPException {
   readonly code = 'not_found'
 
-  constructor(queueName: string) {
-    const message = `Queue "${queueName}" does not exist on this connection.`
+  constructor(
+    queueName: string,
+    message = `Queue "${queueName}" does not exist on this connection.`
+  ) {
     super(404, {
       message,
       res: Response.json({ error: message, code: 'queue_not_found', message }, { status: 404 }),
