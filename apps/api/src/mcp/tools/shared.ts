@@ -7,7 +7,7 @@ import { getMcpRequestContext } from '@durabull/mcp'
 import type { Job } from 'bullmq'
 
 import { toRedisConnectionOptions } from '../../lib/connection-options'
-import { getQueue } from '../../lib/redis'
+import { type GetQueueOptions, getQueue } from '../../lib/redis'
 import { resolveConnectionForPrincipal } from '../connections/resolve-connection'
 
 export { toIsoString, toRecord } from './format'
@@ -45,13 +45,18 @@ export type ResolvedToolConnection = NonNullable<
 >
 
 /** Opens (or reuses) the BullMQ Queue handle for a resolved connection. */
-export function getQueueForConnection(connection: ResolvedToolConnection, queueName: string) {
+export function getQueueForConnection(
+  connection: ResolvedToolConnection,
+  queueName: string,
+  queueOptions?: GetQueueOptions
+) {
   return getQueue(
     connection.id,
     connection.url,
     queueName,
     connection.prefix,
-    toRedisConnectionOptions(connection.allowSelfSignedCerts)
+    toRedisConnectionOptions(connection.allowSelfSignedCerts),
+    queueOptions
   )
 }
 

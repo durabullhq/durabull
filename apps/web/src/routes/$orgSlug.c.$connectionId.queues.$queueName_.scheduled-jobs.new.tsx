@@ -1,15 +1,18 @@
 import { trackEvent } from '@durabull/analytics/browser'
 import { AnalyticsEvents } from '@durabull/analytics/events'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { AlertCircle, ArrowLeft } from 'lucide-react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useAppTopBar } from '@/components/app-top-bar'
 import { useConnection } from '@/components/connection-provider'
 import { PageTitle } from '@/components/page-title'
 import { ScheduledJobForm } from '@/components/scheduled-job-form'
+import { Button } from '@/components/ui/button'
+import { EmptyState } from '@/components/ui/empty-state'
 import { RoleLoadError, ViewOnlyPage } from '@/components/view-only'
 import { useCreateScheduledJob, useQueueScheduledJobs } from '@/hooks/use-queues'
-import { ApiError } from '@/lib/api'
+import { ApiError, isQueueNotFound } from '@/lib/api'
 
 export const Route = createFileRoute(
   '/$orgSlug/c/$connectionId/queues/$queueName_/scheduled-jobs/new'
@@ -20,7 +23,7 @@ export const Route = createFileRoute(
 function NewScheduledJobPage() {
   const { orgSlug, connectionId, queueName } = Route.useParams()
   const navigate = useNavigate()
-  const { data: scheduledJobs } = useQueueScheduledJobs(queueName)
+  const { data: scheduledJobs, error: queueError } = useQueueScheduledJobs(queueName)
   const createScheduledJobMutation = useCreateScheduledJob()
   const { canOperate, error: roleError } = useConnection()
 
@@ -66,6 +69,28 @@ function NewScheduledJobPage() {
 
   useAppTopBar(topBarConfig)
 
+  if (queueError && isQueueNotFound(queueError)) {
+    return (
+      <EmptyState
+        icon={AlertCircle}
+        tone="danger"
+        title="Queue not found"
+        description={queueError.message}
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              navigate({ to: '/$orgSlug/c/$connectionId', params: { orgSlug, connectionId } })
+            }
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Back to queues
+          </Button>
+        }
+      />
+    )
+  }
   if (canOperate === undefined && roleError) return <RoleLoadError message={roleError.message} />
   if (canOperate === undefined) return null
   if (canOperate === false) {

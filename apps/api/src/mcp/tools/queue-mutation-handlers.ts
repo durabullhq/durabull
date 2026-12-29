@@ -17,7 +17,8 @@ const defaultDeps: QueueMutationHandlerDeps = {
 
 /**
  * Pausing a queue that BullMQ has never seen would create queue metadata in Redis, so both
- * mutations require the queue to be present in the discovery index first.
+ * mutations require the queue to be present in the discovery index first. The index can be out of
+ * date, so opening the queue then checks Redis itself.
  */
 async function loadIndexedQueue(deps: QueueMutationHandlerDeps, input: QueueMutationHandlerInput) {
   const connection = await deps.requireConnectionForPrincipal(input.principal, input.connectionId)

@@ -123,6 +123,10 @@ mock.module('ioredis', () => ({
       this.emit('end')
     }
 
+    async exists() {
+      return 1
+    }
+
     async scan(...args: Array<string | number>): Promise<[string, string[]]> {
       scanCalls.push(args)
       return ['0', []]

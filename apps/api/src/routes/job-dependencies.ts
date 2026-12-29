@@ -30,7 +30,9 @@ const app = new Hono().get(
     const resolveReference = async (key: string) => {
       const reference = parseJobReference(key, prefix)
       if (!reference) return { key, queueName: null, jobId: null, status: 'outside-connection' }
-      const relatedQueue = await getQueueFromContext(c, reference.queueName)
+      const relatedQueue = await getQueueFromContext(c, reference.queueName, {
+        allowMissing: true,
+      })
       const status = await relatedQueue.getJobState(reference.jobId)
       return { key, ...reference, status }
     }

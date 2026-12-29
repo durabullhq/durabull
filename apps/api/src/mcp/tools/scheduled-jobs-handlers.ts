@@ -119,7 +119,9 @@ export function createListScheduledJobsHandler(deps: ScheduledJobsHandlerDeps = 
       if (!indexed) break
       queuesScanned += 1
 
-      const queue = await deps.getQueueForConnection(connection, indexed.name)
+      const queue = await deps.getQueueForConnection(connection, indexed.name, {
+        allowMissing: true,
+      })
       const all = await schedulersForQueue(queue, indexed.name)
       const remaining = pageSize - scheduledJobs.length
       const slice = all.slice(offset, offset + remaining)

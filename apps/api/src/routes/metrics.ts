@@ -201,7 +201,8 @@ const app = new Hono()
           connectionUrl,
           queueName,
           connectionPrefix,
-          redisOptions
+          redisOptions,
+          { allowMissing: true }
         )
         const nativeMetrics = await collectQueueNativeMetrics(queue, {
           queueName,

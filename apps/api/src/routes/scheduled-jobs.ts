@@ -1,8 +1,8 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { describeActivity } from '../activity/middleware'
-import { discoverQueues, getQueue } from '../lib/redis'
 import { getConnectionRedisOptions } from '../lib/connection-options'
+import { discoverQueues, getQueue } from '../lib/redis'
 import {
   buildScheduledJobCreateInput,
   buildScheduledJobUpdateInput,
@@ -103,7 +103,8 @@ const app = new Hono()
         connectionUrl,
         queueName,
         connectionPrefix,
-        redisOptions
+        redisOptions,
+        { allowMissing: true }
       )
       const schedulers = await queue.getJobSchedulers()
 

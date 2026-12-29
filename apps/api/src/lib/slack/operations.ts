@@ -7,6 +7,7 @@ import type { Job, Queue } from 'bullmq'
 import { isResourceSuspended } from '../../billing/entitlements'
 import { toRedisConnectionOptions } from '../connection-options'
 import { isSuspendedAsUnreachable } from '../connection-outage-state'
+import { QueueNotFoundError } from '../queue-not-found'
 import { getQueue } from '../redis'
 
 /** Bounds a Slack lookup to a predictable Redis cost. */
@@ -64,14 +65,22 @@ export async function requireUsableConnection(
   return connection
 }
 
-export function openQueue(connection: RedisConnection, queueName: string): Promise<Queue> {
-  return getQueue(
-    connection.id,
-    connection.url,
-    queueName,
-    connection.prefix,
-    toRedisConnectionOptions(connection.allowSelfSignedCerts)
-  )
+export async function openQueue(connection: RedisConnection, queueName: string): Promise<Queue> {
+  try {
+    return await withRedisTimeout(
+      getQueue(
+        connection.id,
+        connection.url,
+        queueName,
+        connection.prefix,
+        toRedisConnectionOptions(connection.allowSelfSignedCerts)
+      ),
+      'open queue'
+    )
+  } catch (error) {
+    if (error instanceof QueueNotFoundError) throw new SlackOperationError(error.message)
+    throw error
+  }
 }
 
 export async function listUsableConnections(organizationId: string): Promise<RedisConnection[]> {

@@ -12,6 +12,7 @@ import { ConnectorError, type ConnectorProblem } from '../connector/tunnel-strea
 import { assertDemoQueue, demoRedisOptions } from '../demo/registry'
 import { buildIoRedisConnectionOptions, type RedisConnectionOptions } from './connection-options'
 import { OutageLog } from './outage-log'
+import { QueueNotFoundError } from './queue-not-found'
 import { listQueueWorkers } from './queue-workers'
 import {
   assertRedisTarget,
@@ -732,14 +733,38 @@ export async function debugGetBullKeys(
 }
 
 /**
- * Get or create a Queue instance for the given connection and queue name.
+ * BullMQ keeps the `meta` key as long as a queue is there, also when it is empty, and discovery
+ * goes by the same key.
+ */
+async function assertQueueExists(redis: Redis, prefix: string, name: string): Promise<void> {
+  const key = `${prefix}:${name}:meta`
+  const exists = await redis.exists(key).then(
+    (count) => count > 0,
+    // A Redis user may lack EXISTS, but none can use BullMQ without HGETALL.
+    async () => Object.keys(await redis.hgetall(key)).length > 0
+  )
+  if (!exists) throw new QueueNotFoundError(name)
+}
+
+export interface GetQueueOptions {
+  /**
+   * Hand out the queue without asking whether it exists. Only for reading, such as for a list of
+   * queues of which one was just deleted: most changes to a missing queue would create it.
+   */
+  allowMissing?: boolean
+}
+
+/**
+ * Get the shared BullMQ handle of a queue that exists in Redis. Throws `QueueNotFoundError` if it
+ * does not: names come from URLs and tool calls, and Durabull must never create a queue.
  */
 export async function getQueue(
   connectionId: string,
   connectionUrl: string,
   name: string,
   prefix = 'bull',
-  options?: RedisConnectionOptions
+  options?: RedisConnectionOptions,
+  { allowMissing = false }: GetQueueOptions = {}
 ): Promise<Queue> {
   assertDemoQueue(connectionUrl, name)
   const connectionKey = redisFailureKey(connectionId, connectionUrl, options)
@@ -758,17 +783,25 @@ export async function getQueue(
   }
 
   const cachedQueue = findCached()
+  const cachedRedis = redisConnections.get(connectionKey)?.redis
   sweepIdleRedis()
-  if (cachedQueue) return cachedQueue
+  if (cachedQueue && cachedRedis) {
+    // It may have been deleted since it was opened.
+    if (!allowMissing) await assertQueueExists(cachedRedis, prefix, name)
+    return cachedQueue
+  }
 
   assertNotBackingOff(connectionKey, connectionId, undefined)
   const redis = await getRedis(connectionId, connectionUrl, undefined, options)
-  // Another caller may have built this queue while the client was connecting
+  if (!allowMissing) await assertQueueExists(redis, prefix, name)
+  // Another caller may have built this queue in the meantime
   const concurrentQueue = findCached()
   if (concurrentQueue) return concurrentQueue
 
   // Given a client instance, BullMQ sends its commands through it and never closes it.
-  const queue = new Queue(name, { connection: redis, prefix })
+  // Without `skipMetasUpdate` it writes the `meta` key right here, which creates a missing queue and
+  // overwrites the event limit of an existing one.
+  const queue = new Queue(name, { connection: redis, prefix, skipMetasUpdate: true })
 
   // Connection errors reach every queue on the client, which has already logged and acted on them.
   queue.on('error', (error) => {

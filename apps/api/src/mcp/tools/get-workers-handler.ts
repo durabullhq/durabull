@@ -69,7 +69,8 @@ export async function getWorkersHandler(
       connection.url,
       queueName,
       connection.prefix,
-      redisOptions
+      redisOptions,
+      { allowMissing: !input.queueName }
     )
     let queueWorkers: Array<Record<string, string>>
     try {
