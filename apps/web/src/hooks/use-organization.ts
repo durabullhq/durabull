@@ -202,6 +202,8 @@ export function useInvitationById(invitationId: string) {
       return data as InvitationDetails
     },
     enabled: !!invitationId,
+    // Signing out on the invitation page, to accept as somebody else, must not reload the page.
+    meta: { sameForEveryUser: true },
     retry: false, // Don't retry on error - invitation might not exist
     staleTime: 60000, // Cache for 1 minute
   })
