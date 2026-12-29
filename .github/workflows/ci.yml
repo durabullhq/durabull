@@ -423,6 +423,8 @@ jobs:
         run: bun run --cwd tooling/unified-app build:image
         env:
           DURABULL_BUILD_ID: ${{ github.sha }}
+          # Reads the release notes for the changelog page. Read-only, and not part of the image.
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Run it like Render does, including a deploy
         run: bun tooling/unified-app/scripts/smoke.ts
