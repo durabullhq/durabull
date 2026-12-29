@@ -34,6 +34,24 @@ describe('listQueueWorkers', () => {
     }
   })
 
+  it('counts those in database 0 where the server refuses the one in the address', async () => {
+    let asked = 0
+    let error = new Error('Connection is closed.')
+    const select = async () => {
+      asked += 1
+      throw error
+    }
+    const client = Promise.resolve({ options: { db: 3 }, select })
+    const queue = { getWorkers: async () => workers, client } as unknown as Queue
+    // A lost connection is no refusal.
+    expect(await listQueueWorkers(queue)).toEqual([workers[1]!])
+
+    error = new Error('ERR SELECT is not allowed in cluster mode')
+    expect(await listQueueWorkers(queue)).toEqual([workers[0]!])
+    expect(await listQueueWorkers(queue)).toEqual([workers[0]!])
+    expect(asked).toBe(2)
+  })
+
   it('keeps workers of a server that does not name the database', async () => {
     const [worker] = await listQueueWorkers(
       queueWith([{ id: '1', addr: '10.0.0.1:5000' }], { db: 3 })

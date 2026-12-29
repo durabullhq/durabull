@@ -7,6 +7,12 @@ export const NO_VISIT = {
   message: 'This demo has ended.',
 } as const
 
+export const NO_OTHER_VISIT = {
+  error: 'No new demo is available right now. This one goes on.',
+  code: 'demo_busy',
+  message: 'No new demo is available right now. This one goes on.',
+} as const
+
 export const RESTRICTED = {
   error: 'Not part of the demo',
   code: 'demo_restricted',

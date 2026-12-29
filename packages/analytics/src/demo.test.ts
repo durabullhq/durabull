@@ -58,18 +58,61 @@ describe('events of the page on the demo hostname', () => {
     }
   })
 
-  it.each(['$identify', '$groupidentify', '$create_alias', '$set'])('never sends %s', (name) => {
+  it.each([
+    '$identify',
+    '$groupidentify',
+    '$create_alias',
+    '$set',
+    '$autocapture',
+    '$rageclick',
+    '$snapshot',
+    'an event nobody has thought of here',
+  ])('never sends %s', (name) => {
     expect(send(name, common)).toBeNull()
   })
 
-  it('keeps the click on signing up, and what PostHog records by itself', () => {
+  it('leaves what a visitor typed out of every address', () => {
+    const page = 'https://demo.example.com/demo-abc/c/1b2c/queues/emails/jobs/typed-id'
+    const typed = {
+      ...common,
+      title: 'typed-title',
+      $host: 'demo.example.com',
+      $current_url: `${page}?name=typed-name&data=typed-data#typed-hash`,
+      $pathname: '/demo-abc/c/1b2c/queues/emails/jobs/typed-id',
+      $prev_pageview_pathname: '/demo-abc/c/1b2c/queues/emails/jobs/typed-id',
+      $session_entry_url: 'https://example.com/pricing?q=typed-query',
+      $referrer: '$direct',
+    }
+    for (const name of ['$pageview', '$pageleave', '$exception', 'queue_paused']) {
+      const sent = send(name, typed)
+      expect(JSON.stringify(sent)).not.toContain('typed-')
+      expect(sent?.properties).toMatchObject({
+        $current_url:
+          'https://demo.example.com/$orgSlug/c/$connectionId/queues/$queueName/jobs/$jobId',
+        $session_entry_url: 'https://example.com/pricing',
+        $referrer: '$direct',
+      })
+    }
+  })
+
+  it('leaves out the id of a schedule, which a visitor chooses', () => {
+    const list = '/demo-abc/c/1b2c/queues/emails/scheduled-jobs'
+    const pathOf = (path: string) => send('$pageview', { ...common, path })?.properties.path
+    expect(pathOf(`${list}/typed-id`)).toEndWith('/scheduled-jobs/$schedulerId')
+    expect(pathOf(`${list}/new`)).toEndWith('/scheduled-jobs/new')
+  })
+
+  it('keeps the click on signing up, and errors without their message', () => {
     expect(send('demo_signup_clicked', { ...common, demo_placement: 'banner' })).toMatchObject({
       event: 'demo_signup_clicked',
       properties: { surface: 'demo', demo_placement: 'banner' },
     })
-    expect(send('$exception', { ...common, $exception_list: [1] })).toMatchObject({
+    const error = { type: 'TypeError', stacktrace: { frames: [] } }
+    expect(
+      send('$exception', { ...common, $exception_list: [{ ...error, value: 'No queue typed' }] })
+    ).toMatchObject({
       event: '$exception',
-      properties: { surface: 'demo', $exception_list: [1] },
+      properties: { surface: 'demo', $exception_list: [{ ...error, value: '' }] },
     })
     expect(toDemoEvent(null)).toBeNull()
   })

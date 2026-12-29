@@ -12,6 +12,7 @@ import { env } from '@durabull/env'
 import type { Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { TokenBucketStore } from '../middleware/token-bucket'
+import type { EndReason } from './accounts'
 
 /** Somebody opening a demo, as far as the statistics are concerned (docs/demo-analytics.md). */
 export interface DemoOpening {
@@ -114,7 +115,7 @@ export function recordVisitRefused(
 export function recordVisitEnded(
   opening: DemoOpening,
   visit: {
-    reason: string
+    reason: EndReason
     engagedMs: number
     changes: number
     agent: 'none' | 'offered' | 'used'

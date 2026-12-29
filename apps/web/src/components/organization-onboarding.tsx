@@ -227,7 +227,7 @@ export function OrganizationOnboarding({
         )}
       </Panel>
 
-      <DemoLink orgSlug={orgSlug} surface="onboarding" />
+      <DemoLink orgSlug={orgSlug} placement="onboarding" />
 
       {isAuthless ? null : (
         <>

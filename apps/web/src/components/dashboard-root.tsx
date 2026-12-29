@@ -92,7 +92,10 @@ export function DashboardRoot() {
         persistence: 'localStorage+cookie',
         cross_subdomain_cookie: true,
         debug: config.environment === 'development',
-        ...(config.demo ? { before_send: toDemoEvent } : {}),
+        // Clicks and recordings would contain what a visitor typed. `toDemoEvent` drops them as well.
+        ...(config.demo
+          ? { before_send: toDemoEvent, autocapture: false, disable_session_recording: true }
+          : {}),
         loaded: (posthog) => {
           try {
             posthog.register(telemetryRuntimeContext)

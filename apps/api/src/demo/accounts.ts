@@ -247,6 +247,11 @@ export class DemoAccounts implements DemoDirectory {
     return this.gauge.read() === 'none' ? null : 'pressure'
   }
 
+  /** Whether a visit could be followed by another one now. Its own place becomes free for that. */
+  mayStartOver(): boolean {
+    return this.refusal(null) === null
+  }
+
   /** Null when every account is taken or the server has enough to do. */
   async open(
     client: string | null,

@@ -7,6 +7,8 @@ import { DemoKvStore, findKvBinary } from './kv-store'
 import { setDemoDirectory } from './registry'
 import { createDemoAuthHandler, createDemoRoutes } from './routes'
 
+const ANALYTICS_LIMIT_MS = 2_000
+
 /**
  * Accounts that visitors of the public site can borrow (docs/adr/0004). This module is only loaded
  * where `DURABULL_DEMO_HOST` is set.
@@ -29,7 +31,8 @@ export async function startDemo(config: DemoConfig) {
   }
   onServerShutdown(async () => {
     await accounts.stop()
-    await demoAnalyticsSent()
+    // Background jobs are only handed over after this, and a PostHog that hangs must not delay that.
+    await Promise.race([demoAnalyticsSent(), Bun.sleep(ANALYTICS_LIMIT_MS)])
   })
 
   return {

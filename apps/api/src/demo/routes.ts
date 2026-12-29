@@ -6,7 +6,7 @@ import { trustedClientIp } from '../middleware/rate-limit'
 import { TokenBucketStore } from '../middleware/token-bucket'
 import type { DemoAccounts, DemoVisit } from './accounts'
 import { type DemoEntry, readOpening, recordVisitRefused } from './analytics'
-import { demoCookieName, NO_VISIT, RESTRICTED } from './answers'
+import { demoCookieName, NO_OTHER_VISIT, NO_VISIT, RESTRICTED } from './answers'
 import type { DemoConfig } from './config'
 import { demoSession, isDemoRequest } from './visitor'
 
@@ -43,12 +43,19 @@ export function createDemoRoutes(accounts: DemoAccounts, config: DemoConfig) {
   const startOrigins = allowedStartOrigins(config)
   const browserDemo = new URL(BROWSER_DEMO_PATH, env.APP_BASE_URL ?? config.origin).toString()
 
-  const open = async (c: Context, entry: DemoEntry): Promise<DemoVisit | null> => {
-    const opening = readOpening(c, entry)
+  const clientOf = (c: Context) => {
     const address = trustedClientIp((name) => c.req.header(name))
     // One household has more IPv6 addresses than there are demo accounts.
-    const client = address && addressKey(address)
-    if (client && !starts.take(client, STARTS).allowed) {
+    return address && addressKey(address)
+  }
+  const startsTooOften = (client: string | null) =>
+    client !== null && !starts.take(client, STARTS).allowed
+
+  const open = async (c: Context, entry: DemoEntry): Promise<DemoVisit | null> => {
+    const opening = readOpening(c, entry)
+    const client = clientOf(c)
+    // Starting over has counted already, before the visit ended.
+    if (entry !== 'restart' && startsTooOften(client)) {
       recordVisitRefused(opening, 'too_often', accounts.active)
       return null
     }
@@ -85,6 +92,10 @@ export function createDemoRoutes(accounts: DemoAccounts, config: DemoConfig) {
       })
       .post('/restart', async (c) => {
         const previous = c.get('demoVisit')
+        // Whoever cannot get another one keeps the one they have.
+        if (previous && (!accounts.mayStartOver() || startsTooOften(clientOf(c)))) {
+          return c.json(NO_OTHER_VISIT, 429)
+        }
         // First, or a visitor could not start over while every account is taken.
         if (previous) await accounts.end(previous, 'restart')
         const visit = await open(c, previous ? 'restart' : 'demo_page')

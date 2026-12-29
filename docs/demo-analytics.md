@@ -28,14 +28,16 @@ and `deployment`, `distribution` and the organization are left out. So an insigh
 `queue_paused` or Cloud users (`docs/telemetry-dimensions.md`) never contains a visitor.
 
 Never sent: anything a visitor typed, names of queues or jobs in product events, ids of the demo account
-in product events, and the agent token. Pages are counted by route. PostHog's own fields contain the
-address of the page, as they do in the dashboard.
+in product events, and the agent token. Pages are counted by route, and
+the addresses in PostHog's own fields are reduced to it. PostHog's recordings, its events about clicks and the
+messages of errors are left out, because they can quote what was typed. Whatever is not on the list in
+`packages/analytics/src/demo.ts` is not sent.
 
 ## Events
 
 | Event | From | When | Properties |
 | --- | --- | --- | --- |
-| `demo_opened` | Browser | A button that opens a demo was clicked | `demo_kind` (`live`, `browser`), `demo_placement` (`hero`) on the site, `surface` in the app |
+| `demo_opened` | Browser | A button that opens a demo was clicked | `demo_kind` (`live`, `browser`), `demo_placement` (`hero` on the site, `no_connection` or `onboarding` in the app) |
 | `demo_visit_started` | Server | A live account was lent | `demo_entry` (`site`, `demo_page`, `restart`), `demo_accounts_in_use`, `demo_linked` |
 | `demo_visit_refused` | Server | Somebody got the browser demo instead | `demo_reason` (`full`, `same_address`, `too_often`, `pressure`, `busy`, `unavailable`, `failed`), and as above |
 | `demo_visit_ended` | Server | The account was deleted | `demo_reason` (`left`, `restart`, `idle`, `time`, ...: `EndReason` in `accounts.ts`), `demo_engaged_minutes`, `demo_changes`, `demo_agent` (`none`, `offered`, `used`) |
@@ -44,13 +46,13 @@ address of the page, as they do in the dashboard.
 | `demo_signup_clicked` | Browser | "Create a free account" in a live demo | `demo_placement` (`banner`, `start`, `ended`) |
 | `user_created` | Server | An account exists, by email, Google or GitHub | `auth_method` |
 | `connection_created` | Browser | A customer connected a Redis | `success` |
-| `user_checkout_completed` | Server | Somebody came back from a completed checkout | `plan`, `billing_interval`, `trial` |
+| `user_checkout_completed` | Server | Somebody came back from Checkout and had paid | `plan`, `billing_interval`, `trial` |
 
 - Count signups with `user_created`. `user_signed_up` is sent by the form, and with Google and GitHub
   that is the click, before an account exists.
 - `demo_engaged_minutes` ends with the last sign of somebody being there, not with the visit, which goes
   on for 30 idle minutes. The page reports such a sign once a minute at most, so it can be a minute short.
-- `demo_changes` counts changes that worked. `demo_action` also has those that did not, with
+- `demo_changes` counts changes in the dashboard that worked, not those of an agent, which `demo_agent` tells. `demo_action` also has those that did not, with
   `success = false`.
 - `demo_linked = false` is a visit without a PostHog cookie. It counts as a visit but cannot be linked
   to a signup.
@@ -79,7 +81,7 @@ every organization its owner belongs to.
   the demo did nothing. "Demo against no demo" therefore flatters the demo.
 - **Live against browser demo** is the comparison that tells whether the live one is worth it. Both are
   behind the same button. While live accounts are switched on, the browser demo is what people get who
-  were turned away; before that, it is what everybody gets. That time is the baseline.
+  were turned away (`demo_visit_refused`, which the dashboard counts as such); before that, it is what everybody gets. That time is the baseline.
 - **Signup rate by time spent in the demo** should rise if the demo itself convinces people.
 - Proof would be an experiment: show the live demo to one half of the visitors at random and the
   browser demo to the other.

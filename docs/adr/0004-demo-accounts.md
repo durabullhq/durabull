@@ -55,7 +55,7 @@ container with 0.5 CPU and 512 MB, and it stays the only thing that is deployed.
 | Reach the store through a customer's connection | It has no port, and addresses of socket files are refused for all connections |
 | Make the server call another server | No allowed route does so; deliveries are simulated |
 | Read secrets through the store | It is started without the environment, and the server's memory is closed to other processes of the same user |
-| Fill the memory | 8 KB per change, 2 MB and 1,500 jobs per visit, 40 rules and schedules, 100 finished jobs that a schedule may keep. A visit ends when it has more than 4,000 keys, and the one that stored the most ends when the store is 80 % full |
+| Fill the memory | 8 KB per change, 2 MB and 1,500 jobs per visit, 40 rules and schedules, 100 finished jobs that a schedule may keep. A visit ends when it has more than 4,000 keys, and the one that has sent the most in changes ends when the store is 80 % full |
 | Fill the database, or keep the alerts of customers waiting | 300 incidents per visit and 25 for each queue, rule and minute. Customers go first in every line |
 | Block the server with a schedule | Its next date is looked for step by step. One that skips months, or never comes, takes a hundred times as long and is refused |
 | Keep the server busy | 200 reads and then 2.5 a second, 30 changes and then one every two seconds. Searches and large answers count for more |

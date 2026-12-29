@@ -7,14 +7,14 @@ import { demoHref } from '@/lib/demo'
 
 interface DemoLinkProps {
   orgSlug: string
-  surface: 'no_connection' | 'onboarding'
+  placement: 'no_connection' | 'onboarding'
 }
 
 /**
  * Offers the demo to someone who has not connected Redis yet. Desktop and
  * single-user installs run next to a Redis already, so they get no link.
  */
-export function DemoLink({ orgSlug, surface }: DemoLinkProps) {
+export function DemoLink({ orgSlug, placement }: DemoLinkProps) {
   const { isAuthless, envConnections } = useAppMode()
   if (isAuthless || envConnections) return null
   return (
@@ -24,8 +24,8 @@ export function DemoLink({ orgSlug, surface }: DemoLinkProps) {
         href={demoHref(orgSlug)}
         onClick={() =>
           trackEvent(AnalyticsEvents.DEMO_OPENED, {
-            surface,
             [AnalyticsProperties.DEMO_KIND]: 'browser',
+            [AnalyticsProperties.DEMO_PLACEMENT]: placement,
           })
         }
       >

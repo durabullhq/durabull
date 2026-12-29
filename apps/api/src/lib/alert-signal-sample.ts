@@ -202,7 +202,9 @@ async function readWorkerNames(queue: Pick<Queue, 'client'>): Promise<WorkerName
     // In a Redis Cluster this lists one node. It is the right one: workers block on a key of
     // their queue, so they are connected to the node that also answers for the queue here.
     const list = await client.client('LIST')
-    return typeof list === 'string' ? countWorkerNames(list, databaseOf(client)) : 'unsupported'
+    return typeof list === 'string'
+      ? countWorkerNames(list, await databaseOf(client))
+      : 'unsupported'
   } catch (error) {
     if (!(error instanceof Error) || error.name !== 'ReplyError') return 'failed'
     return /NOPERM|permission|not allowed/i.test(error.message) ? 'forbidden' : 'unsupported'

@@ -16,6 +16,7 @@ import { demoRedisUrl } from '@durabull/utils/demo-account'
 import { Redis } from 'ioredis'
 import { __alertMonitorTestUtils } from '../lib/alert-monitor'
 import { ALLOWED } from './gate'
+import { PressureGauge } from './pressure'
 import { demoRedisOptions } from './registry'
 import { APP, DEMO, hasKvStore, send, startTestServer, type TestServer, visit } from './test-server'
 
@@ -446,6 +447,21 @@ describe.skipIf(!hasKvStore)('lending demo accounts', () => {
       headers: { Cookie: cookie, Origin: DEMO },
     })
     expect(await demoOrganizations()).toBe(0)
+  })
+
+  it('keeps the running demo when there is no other to start over with', async () => {
+    const ann = await visit(server)
+    const pressure = spyOn(PressureGauge.prototype, 'read').mockReturnValue('tight')
+    try {
+      const refused = await ann.call('POST', '/api/demo/restart')
+      expect(refused.status).toBe(429)
+      expect(refused.body.message).toContain('This one goes on')
+      expect((await ann.call('GET', '/api/connections')).status).toBe(200)
+    } finally {
+      pressure.mockRestore()
+    }
+    expect((await ann.call('POST', '/api/demo/restart')).body.url).toStartWith(`${DEMO}/demo-`)
+    await ann.call('POST', '/api/auth/sign-out')
   })
 
   it('leads to the demo in the browser when every account is taken', async () => {

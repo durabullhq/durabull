@@ -88,7 +88,8 @@ const sql = (
 const HOME = `event = '$pageview' AND properties.surface = 'docs' AND properties.$pathname = '/'`
 const SIGNED_UP = `event = '${Events.USER_CREATED}'`
 const LIVE = `event = '${Events.DEMO_VISIT_STARTED}'`
-const BROWSER = `event = '${Events.DEMO_OPENED}' AND properties.${Properties.DEMO_KIND} = 'browser'`
+/** Also what people get who wanted a live one and were turned away. */
+const BROWSER = `(event = '${Events.DEMO_OPENED}' AND properties.${Properties.DEMO_KIND} = 'browser' OR event = '${Events.DEMO_VISIT_REFUSED}')`
 const CONNECTED = `event = '${Events.CONNECTION_CREATED}' AND toString(properties.success) = 'true'`
 const PAID = `event = '${Events.USER_CHECKOUT_COMPLETED}'`
 
@@ -115,7 +116,7 @@ FROM (
     countIf(${CONNECTED}) > 0 AS connected,
     countIf(${PAID}) > 0 AS paid
   FROM events
-  WHERE event IN ('$pageview', '${Events.USER_CREATED}', '${Events.DEMO_VISIT_STARTED}', '${Events.DEMO_OPENED}', '${Events.CONNECTION_CREATED}', '${Events.USER_CHECKOUT_COMPLETED}')
+  WHERE event IN ('$pageview', '${Events.USER_CREATED}', '${Events.DEMO_VISIT_STARTED}', '${Events.DEMO_OPENED}', '${Events.DEMO_VISIT_REFUSED}', '${Events.CONNECTION_CREATED}', '${Events.USER_CHECKOUT_COMPLETED}')
     AND {filters}
   GROUP BY person_id
   HAVING countIf(${HOME}) > 0 AND ${COULD_SIGN_UP}
@@ -136,7 +137,7 @@ FROM (
     ${beforeSignup(LIVE)} AS used_live,
     ${beforeSignup(BROWSER)} AS used_browser
   FROM events
-  WHERE event IN ('${Events.USER_CREATED}', '${Events.DEMO_VISIT_STARTED}', '${Events.DEMO_OPENED}')
+  WHERE event IN ('${Events.USER_CREATED}', '${Events.DEMO_VISIT_STARTED}', '${Events.DEMO_OPENED}', '${Events.DEMO_VISIT_REFUSED}')
     AND {filters}
   GROUP BY person_id
   HAVING countIf(${SIGNED_UP}) > 0

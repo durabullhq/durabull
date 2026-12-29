@@ -269,6 +269,13 @@ export function normalizeRoutePath(pathOrUrl: unknown): string | null {
       continue
     }
 
+    // Whoever creates a schedule chooses its id.
+    if (segment === 'scheduled-jobs' && next && next !== 'new') {
+      segments[index + 1] = '$schedulerId'
+      index++
+      continue
+    }
+
     if (segment === 'alerts' && next && next !== 'new') {
       segments[index + 1] = '$ruleId'
       index++

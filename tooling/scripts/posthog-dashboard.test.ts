@@ -91,3 +91,16 @@ it('finds its insights by name, so every name is there once', () => {
   const names = demoDashboard.insights.map(({ name }) => name)
   expect(new Set(names).size).toBe(names.length)
 })
+
+it('counts whoever was turned away as somebody who got the browser demo', () => {
+  const queries = demoDashboard.insights
+    .map(({ query }) => (query.source as { query?: string }).query ?? '')
+    .filter((query) => query.includes('used_browser'))
+  expect(queries).toHaveLength(2)
+  for (const query of queries) {
+    expect(query).toMatch(/event IN \([^)]*'demo_visit_refused'/)
+    expect(query).toContain(
+      "minIf(timestamp, (event = 'demo_opened' AND properties.demo_kind = 'browser' OR event = 'demo_visit_refused'))"
+    )
+  }
+})

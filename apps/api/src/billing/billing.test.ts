@@ -27,6 +27,7 @@ import { evaluateMcpBillingPolicy } from '../mcp/policy/mcp-billing-guard'
 import { createBillingOrganizationPolicy } from './auth-policy'
 import {
   CheckoutRefusedError,
+  cancelCheckoutAttempt,
   canStartTrial,
   confirmCheckoutReturn,
   startCheckout,
@@ -143,7 +144,8 @@ class FakeGateway implements BillingGateway {
   }
   async expireCheckoutSession(id: string) {
     const session = this.sessions.get(id)
-    if (session) this.sessions.set(id, { ...session, status: 'expired' })
+    // Stripe refuses to expire one that is complete.
+    if (session?.status === 'open') this.sessions.set(id, { ...session, status: 'expired' })
   }
   portalCalls: Array<{ customerId: string; returnUrl: string; flow?: PortalFlow | null }> = []
   invoices = new Map<string, InvoiceSummary[]>()
@@ -513,7 +515,10 @@ describe('Cloud billing', () => {
     expect((refused as CheckoutRefusedError).reason).toBe('subscription_exists')
   })
 
-  it('records who paid as the person the browser identifies', async () => {
+  it.each([
+    ['comes back after paying', (id: string) => confirmCheckoutReturn(AUTHLESS_ORG_ID, id)],
+    ['presses Back after paying', () => cancelCheckoutAttempt(AUTHLESS_ORG_ID)],
+  ])('records who paid as the person the browser identifies: %s', async (_, comeBack) => {
     const posthog = recordPosthogForTests()
     try {
       await startCheckout({
@@ -535,7 +540,7 @@ describe('Cloud billing', () => {
       expect(await purchases()).toHaveLength(0)
 
       gateway.sessions.set(session.id, { ...session, status: 'complete' })
-      await confirmCheckoutReturn(AUTHLESS_ORG_ID, session.id)
+      expect(await comeBack(session.id)).toEqual({ status: 'complete' })
       expect(await purchases()).toMatchObject([
         {
           properties: {
