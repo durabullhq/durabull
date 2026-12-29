@@ -90,3 +90,27 @@ Keep planning notes separate from the public documentation.
 
 Before submitting, review `git diff` and `git status` for unrelated edits, secrets, and generated
 artifacts. For changed instructions, verify them from a clean setup where practical.
+
+## Release a version
+
+Every merge to `main` deploys Durabull Cloud. Self-hosted, desktop and Homebrew users get a version
+only when a maintainer releases one, about once a week, or right away for a security fix.
+
+[Release Please](https://github.com/googleapis/release-please) keeps a pull request open named
+`chore(main): release <version>`. It collects what was merged since the last version: `feat:` raises
+the minor version, `fix:` the patch version, and a `!` as in `feat!:` the major version. Other types
+such as `chore:`, `ci:` and `docs:` are not listed and do not start a release on their own.
+
+1. Edit the notes in the description of that pull request, not in `CHANGELOG.md`. They become the
+   GitHub release. Remove what is not announced yet, and add upgrade notes. Do this last, because the
+   next merge to `main` writes the description again.
+2. If there are database migrations, test an upgrade from the previous version.
+3. Merge it. This tags the version and publishes the release, and the tag starts the Docker,
+   desktop and Homebrew workflows.
+
+Do not change the version in `package.json` or `.release-please-manifest.json` by hand.
+
+The workflow uses a GitHub App, because tags made with the default Actions token start no other
+workflows. The app is installed on this repository only, with read and write access to contents,
+issues and pull requests. Its client ID is the variable `RELEASE_APP_CLIENT_ID` and its private key
+the secret `RELEASE_APP_PRIVATE_KEY`. Without the variable, the workflow does nothing.

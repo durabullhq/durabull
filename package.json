@@ -47,7 +47,6 @@
     "prod": "bun run build && bun apps/api/src/index.ts",
     "prod:start": "bun apps/api/src/index.ts",
     "docker:build": "docker build -t durabull .",
-    "release": "release-it",
     "test:e2e": "cd apps/web && bun run test:e2e",
     "test:e2e:ui": "cd apps/web && bun run test:e2e:ui",
     "test:e2e:debug": "cd apps/web && bun run test:e2e:debug",
@@ -68,7 +67,6 @@
     "@biomejs/biome": "^2.0.0",
     "@types/bun": "^1.5.0",
     "react-doctor": "0.5.4",
-    "release-it": "^19.2.4",
     "turbo": "^2.3.3",
     "typescript": "^5.7.2"
   },
