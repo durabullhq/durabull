@@ -23,6 +23,7 @@ import {
 import { failedJobGroupsFixture } from './failed-job-groups'
 import { jobDependenciesFixture } from './job-dependencies'
 import { queueHistoryFixture } from './queue-history'
+import { releases } from './releases'
 
 export type FixtureState =
   | 'ready'
@@ -545,6 +546,16 @@ export const githubStargazers = 2_480
 export const worker = setupWorker(
   http.get('https://api.github.com/repos/:owner/:repo', () =>
     HttpResponse.json({ stargazers_count: githubStargazers })
+  ),
+  http.get('https://api.github.com/repos/:owner/:repo/releases', () =>
+    HttpResponse.json(
+      releases.map(({ tag, publishedAt, notes, url }) => ({
+        tag_name: tag,
+        published_at: publishedAt,
+        body: notes,
+        html_url: url,
+      }))
+    )
   ),
   http.all('*/api/*', async ({ request }) => {
     const url = new URL(request.url)
